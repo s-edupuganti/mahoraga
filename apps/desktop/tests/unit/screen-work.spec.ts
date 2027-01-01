@@ -1469,6 +1469,41 @@ test("a message that steers ends the work at once, also under an open question",
   expect(pi.requests.chat.at(-1)?.text).not.toContain("said no");
 });
 
+test("work that ends by itself under an open question is not a no", async () => {
+  let worker: AgentSession | undefined;
+  const pi = await startPi({
+    choice: EYES,
+    level: "look",
+    answer: (_message, signal) =>
+      new Promise((done) => signal?.addEventListener("abort", () => done(false))),
+    chat: [handOver, { text: "All right." }],
+    eyes: [look, act("click 1 2")],
+    whenStarted: (session) => (worker = session),
+  });
+  const runner = pi.session.extensionRunner;
+  const check = runner.emitToolCall.bind(runner);
+  const answers: unknown[] = [];
+  runner.emitToolCall = async (event) => {
+    const answer = await check(event);
+    if (answer) answers.push(answer);
+    return answer;
+  };
+  const running = pi.session.prompt("Work.");
+  await until(() => pi.asked.length === 1);
+  pi.state.choice = undefined;
+  await worker?.agent.transformContext?.([]);
+  await running;
+  expect(pi.steps).toEqual(["look"]);
+  expect(pi.result()).toContain("changed the screen model");
+  expect(answers).toEqual([
+    {
+      block: true,
+      reason:
+        "This screen step was not run, because the run ended before the question was answered.",
+    },
+  ]);
+});
+
 const oldName = 'type "old.rtf"';
 const correction = "Use revised.rtf instead";
 const rawType = (line: string): Call => ({ tool: screen("act"), args: { lines: [line] } });

@@ -564,9 +564,11 @@ export function createMahoragaExtension(options: {
           );
         }
         if (steer?.aborted) return SUPERSEDED_STEP;
-        if (approved !== true || signal?.aborted || unanswered) {
-          return unanswered ? nobodyAnsweredReason(surface) : userSaidNoReason(surface);
+        if (unanswered) return nobodyAnsweredReason(surface);
+        if (signal?.aborted) {
+          return notRunReason(surface, "the run ended before the question was answered.");
         }
+        if (approved !== true) return userSaidNoReason(surface);
         return askUntilCovered(needed);
       };
       hold.take(first.step);
