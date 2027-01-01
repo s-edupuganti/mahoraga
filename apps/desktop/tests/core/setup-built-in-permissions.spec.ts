@@ -14,7 +14,13 @@ import {
 const ARTIFACTS = resolve(__dirname, "../../../../.artifacts/setup-built-in-permissions");
 const NEITHER: BuiltInPermissions = { appControl: "none", screenRecording: "off" };
 
-async function launch(driver: string | undefined): Promise<DesktopHarness> {
+/** Only the file counts here: what it would say comes from the stand-in for the permissions. */
+const HELPER = process.execPath;
+
+async function launch(
+  driver: string | undefined,
+  helperPath: string | undefined = HELPER,
+): Promise<DesktopHarness> {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
@@ -26,6 +32,7 @@ async function launch(driver: string | undefined): Promise<DesktopHarness> {
     envOverrides: {
       MAHORAGA_SETUP: "1",
       MAHORAGA_SCREEN_DRIVER: driver,
+      MAHORAGA_SCREEN_HELPER_PATH: helperPath,
       MAHORAGA_LEVEL: undefined,
     },
   });
@@ -324,7 +331,7 @@ test("a late, missing or failed answer is never shown as what macOS says now", a
       expect(await helper.did()).toEqual(["open screenRecording"]);
     });
 
-    await test.step("a helper that takes no commands says why, and once", async () => {
+    await test.step("a helper that refuses is said in plain words, and once", async () => {
       const reason = "macOS cannot say which program is at the other end of its connection";
       await helper.source.evaluate((source, refused) => {
         const answer = { appControl: "unknown", screenRecording: "unknown", refused } as const;
@@ -332,13 +339,38 @@ test("a late, missing or failed answer is never shown as what macOS says now", a
         source.askFor = () => Promise.reject(new Error("The helper refused."));
       }, reason);
       await helper.comeBack();
-      const said = `Mahoraga Screen takes no commands now, because ${reason}. Quit Mahoraga and open it again. If that does not help, install it again.`;
+      const said =
+        "The screen driver did not start: it cannot confirm that Mahoraga is unchanged. Quit and reopen Mahoraga. If that does not help, install it again.";
       await expect(step.getByRole("alert")).toHaveText(said);
       await expect(status).toHaveText("Screen Recording Not known");
       await step.getByRole("button", { name: "Open App control settings" }).click();
       await expect(step.getByRole("alert")).toHaveText(said);
       await capture(page, "refused");
+      await setLanguage(page, "zh-CN");
+      await expect(step.getByRole("alert")).toHaveText(
+        "屏幕驱动程序没有启动，因为它无法确认 Mahoraga 未被改动。请退出 Mahoraga 后重新打开；如果仍然不行，请重新安装。",
+      );
     });
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a build without the helper says so, and a press does not hide that", async () => {
+  const harness = await launch("builtin", "");
+  try {
+    const page = await harness.firstWindow();
+    const { screen, step } = partsOf(page);
+    const helper = await helperOf(harness);
+    await helper.source.evaluate((source) => {
+      source.askFor = () => Promise.reject(new Error("The helper did not start."));
+    });
+    const said = "The screen driver is missing from this copy of Mahoraga. Install Mahoraga again.";
+    await expect(step.getByRole("alert")).toHaveText(said);
+    await screen.getByRole("button", { name: "Allow Screen Recording" }).click();
+    await expect(screen.getByRole("button")).toHaveAccessibleName("Open Screen Recording settings");
+    await expect(step.getByRole("alert")).toHaveText(said);
+    await capture(page, "missing");
   } finally {
     await harness.close();
   }

@@ -51,11 +51,13 @@ import { freefallInstallerFor } from "./freefall/install";
 import { createScreenSetup } from "./freefall/setup";
 import { createActivityLog } from "./application/activity-log";
 import { openRunLog } from "./platform/run-log";
+import { findStartProblem } from "./platform/start-problem";
 import { createFreefallExtension } from "./freefall/extension";
 import { createBuiltInScreenExtension } from "./screen-driver/extension";
 import {
   builtInScreenHelperPath,
   createBuiltInScreenDriver,
+  permissionsForSetup,
   type BuiltInScreenDriver,
 } from "./screen-driver/host";
 import { createHelperPermissions } from "./screen-driver/permissions";
@@ -1015,7 +1017,10 @@ const logFolder = process.env.PI_APP_USER_DATA_DIR?.trim()
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
   // app.quit() before ready can leave a windowless macOS process alive.
-  // Duplicate instances have no store or windows, so exit immediately.
+  // Duplicate instances have no store or windows, so exit immediately. The lock is also refused
+  // when its file could not be made, and then no other copy shows a window.
+  const problem = findStartProblem(configuredUserDataDir);
+  if (problem) dialog.showErrorBox(problem.title, problem.content);
   app.exit(0);
 }
 
@@ -1130,7 +1135,22 @@ app
       resourcesPath: process.resourcesPath,
       env: process.env,
     });
-    const builtInScreen = usesBuiltInScreen ? createBuiltInScreenDriver({ helperPath }) : undefined;
+    const builtInPermissions = builtInPermissionsFor({
+      env: process.env,
+      debugged,
+      helper: createHelperPermissions({
+        helperPath,
+        openExternal: (url) => shell.openExternal(url),
+        onProblem: (message) => writeLog("screen-driver.permissions", { problem: message }),
+      }),
+    });
+    const builtInScreen = usesBuiltInScreen
+      ? createBuiltInScreenDriver({
+          helperPath,
+          macOS: process.getSystemVersion(),
+          permissions: builtInPermissions,
+        })
+      : undefined;
     builtInScreenDriver = builtInScreen;
     builtInScreen?.subscribe((state) => writeLog("screen-driver.state", { status: state.status }));
     builtInScreen?.start();
@@ -1165,15 +1185,6 @@ app
       onPageEnded(contents, screenBar.pageEnded),
     );
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
-    const builtInPermissions = builtInPermissionsFor({
-      env: process.env,
-      debugged,
-      helper: createHelperPermissions({
-        helperPath,
-        openExternal: (url) => shell.openExternal(url),
-        onProblem: (message) => writeLog("screen-driver.permissions", { problem: message }),
-      }),
-    });
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
       ConstructorParameters<typeof DesktopAppStore>[0]["driverOptions"]
@@ -1428,7 +1439,9 @@ app
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),
         }),
-        builtInPermissions,
+        builtInPermissions: builtInScreen
+          ? permissionsForSetup(builtInScreen, builtInPermissions)
+          : builtInPermissions,
         screenBar,
         stoppedScreen,
         lostScreen,

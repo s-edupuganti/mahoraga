@@ -347,7 +347,7 @@ test("a yes to a drive step or to ordinary writing does not open the settings", 
 test("the question shows the command as well as the file", async () => {
   const harness = await load("write");
   await harness.call("bash", { command: `rm ${mcpJson}` });
-  expect(harness.asked[0]).toContain(`may change ${mcpJson}.`);
+  expect(harness.asked[0]).toContain(`may change “${mcpJson}”.`);
   expect(harness.steps).toEqual([`rm ${mcpJson}`]);
   await harness.call("write", { path: mcpJson });
   expect(harness.steps[1]).toBeUndefined();

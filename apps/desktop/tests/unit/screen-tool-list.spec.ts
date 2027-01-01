@@ -2,6 +2,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Tool } from "@earendil-works/pi-ai";
+import { NOTHING_KNOWN } from "../../contracts/built-in-permissions";
 import { builtInScreenTool, builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { OFFERED_FIELDS, shortenScreenTools } from "../../electron/mahoraga/screen-tool-fields";
 import { createBuiltInScreenExtension } from "../../electron/screen-driver/extension";
@@ -126,6 +127,7 @@ async function ask(call?: { readonly tool: string; readonly args: Record<string,
             mcp: { command: process.execPath, args: ["-e", PEER, SAVED_LIST] },
           }),
           subscribe: () => () => undefined,
+          check: () => Promise.resolve(NOTHING_KNOWN),
         },
         () => "drive",
       ),

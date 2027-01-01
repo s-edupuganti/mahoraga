@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { NOTHING_KNOWN } from "../../contracts/built-in-permissions";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { createBuiltInScreenExtension } from "../../electron/screen-driver/extension";
@@ -36,6 +37,7 @@ async function session(first: BuiltInScreenState) {
       did.push(`registered ${String(config.command)}`);
       servers.set(name, config);
     },
+    getMcpServers: () => [...servers].map(([name, config]) => ({ name, config })),
     unregisterMcpServer: (name: string) => {
       did.push("unregistered");
       servers.delete(name);
@@ -44,6 +46,7 @@ async function session(first: BuiltInScreenState) {
   await createBuiltInScreenExtension(
     {
       state: () => state,
+      check: () => Promise.resolve(NOTHING_KNOWN),
       subscribe: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);

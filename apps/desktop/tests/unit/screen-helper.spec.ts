@@ -1,9 +1,14 @@
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -14,8 +19,10 @@ import { expect, test } from "@playwright/test";
 import { buildSync } from "esbuild";
 import { NOTHING_KNOWN } from "../../contracts/built-in-permissions";
 import {
+  driverEnvironment,
   driversStarted,
   endAll,
+  runs,
   standInDriver,
   stepsDone,
   stillRunning,
@@ -24,7 +31,10 @@ import {
 /**
  * The real helper beside a stand-in for the driver, started by a stand-in for Mahoraga: Electron's
  * main program as `Mahoraga.app`, running as plain Node and signed ad hoc, as `package:dir` signs.
- * Nothing here may send the words `control` or `screen`: taken, they make macOS ask the person.
+ * Nothing here may send the word `control`: taken, it makes macOS ask the person. The helper is built
+ * with a stand-in for the mouse, the keyboard and the question for screen recording: it reads `held`
+ * and `listed` in the home folder and writes `let-go` and `asked` there. Every home folder is the test's own, and nothing runs in a folder of the
+ * person's: the helper answers for itself, so macOS would ask whether it may look into Documents.
  */
 test.skip(process.platform !== "darwin", "the screen helper is a macOS program");
 test.describe.configure({ mode: "serial" });
@@ -32,6 +42,7 @@ test.describe.configure({ mode: "serial" });
 const ELECTRON = resolve(__dirname, "../../../../node_modules/electron");
 const ELECTRON_APP = join(ELECTRON, "dist", "Electron.app");
 const HELPER = "Mahoraga Screen.app/Contents/MacOS/mahoraga-screen";
+const LAUNCHER = "Helpers/cua-launch-helper";
 const TAKEN = { status: 0, stdout: '{"jsonrpc":"2.0","id":1,"result":{}}\n', stderr: "" };
 const refused = (reason: string) => ({
   status: 77,
@@ -41,9 +52,9 @@ const refused = (reason: string) => ({
 const OTHER_PROGRAM = "the program at the other end of its connection is not Mahoraga.app";
 const NO_CONNECTION = "its commands do not come over a connection from Mahoraga";
 
-/** Only answers. Where a test needs one that works for long, it becomes that one. */
+/** Only answers. Where a test's home folder has a driver that works for long, it becomes that one. */
 const DRIVER = `#!/bin/sh
-[ -n "$STAND_IN_DRIVER" ] && exec "$STAND_IN_DRIVER"
+[ -x "$HOME/driver" ] && exec "$HOME/driver"
 while read -r line; do
   case "$line" in
     *'"id":2'*) echo '{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"accessibility_scope":"all_apps","screen_recording":true}}}' ;;
@@ -83,6 +94,7 @@ if (held) spawn("/bin/sleep", ["60"], { stdio: ["ignore", "ignore", "ignore", ch
 `;
 
 let folder: string;
+let home: string;
 let app: string;
 let helper: string;
 
@@ -91,7 +103,8 @@ const program = (bundle: string, name: string) => join(bundle, "Contents", "MacO
 function runAsNode(executable: string, args: readonly string[], env = {}): string {
   const { stdout, stderr, error } = spawnSync(executable, args, {
     encoding: "utf8",
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", ...env },
+    cwd: home,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", HOME: home, ...env },
     timeout: 30_000,
     killSignal: "SIGKILL",
   });
@@ -132,13 +145,20 @@ interface Work {
 
 /** Runs `use` while Mahoraga has a helper with a driver that reads nothing while it works. */
 async function whileItWorks(
-  options: { readonly detached: boolean; readonly held?: boolean },
+  options: {
+    readonly detached: boolean;
+    readonly held?: boolean;
+    readonly env?: Readonly<Record<string, string>>;
+  },
   use: (work: Work) => Promise<void>,
 ): Promise<void> {
   const at = realpathSync(mkdtempSync(join(folder, "work-")));
-  const asked = JSON.stringify({ command: helper, ...options });
+  standInDriver(at);
+  const { env, ...started } = options;
+  const asked = JSON.stringify({ command: helper, ...started });
   const mahoraga = spawn(program(app, "Mahoraga"), [join(folder, "pass-on.cjs"), asked], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", STAND_IN_DRIVER: standInDriver(at) },
+    cwd: at,
+    env: { ...process.env, ...env, ELECTRON_RUN_AS_NODE: "1", HOME: at },
     stdio: ["pipe", "pipe", "inherit"],
     detached: true,
   });
@@ -160,13 +180,19 @@ async function whileItWorks(
   }
 }
 
-const call = (id: number, name: string, text = "") => ({
+const call = (id: number, name: string, text = "", programs: readonly Program[] = []) => ({
   id,
   method: "tools/call",
-  params: { name, arguments: { text } },
+  params: { name, arguments: { text, programs } },
 });
+interface Program {
+  readonly args: readonly string[];
+  readonly detached: boolean;
+}
 const inAStep = (at: string) =>
   expect.poll(() => stepsDone(at), { timeout: 20_000 }).toBeGreaterThan(0);
+const letGo = (at: string) =>
+  existsSync(join(at, "let-go")) ? readFileSync(join(at, "let-go"), "utf8").split("\n") : [];
 const bothEnd = (at: string) =>
   expect.poll(() => stillRunning(at), { timeout: 20_000 }).toEqual([]);
 
@@ -175,6 +201,8 @@ test.beforeAll(async () => {
   const compiler = spawnSync("xcrun", ["--find", "swiftc"], { timeout: 20_000 });
   test.skip(compiler.status !== 0, "swiftc is not available");
   folder = realpathSync(mkdtempSync(join(tmpdir(), "screen-helper-")));
+  home = join(folder, "home");
+  mkdirSync(home);
   writeFileSync(join(folder, "start.cjs"), START);
   writeFileSync(join(folder, "pass-on.cjs"), PASS_ON);
   const { buildScreenHelper, driverNotices, driverPrograms } =
@@ -208,9 +236,11 @@ test.beforeAll(async () => {
   const inside = join(app, "Contents", "Helpers", "Mahoraga Screen.app");
   const fromSource = join(folder, "checkout", "built", "Mahoraga Screen.app");
   await Promise.all([
-    buildScreenHelper({ app: inside, findDriver }),
-    buildScreenHelper({ app: fromSource, findDriver, fromSource: true }),
+    buildScreenHelper({ app: inside, findDriver, standInInput: true }),
+    buildScreenHelper({ app: fromSource, findDriver, fromSource: true, standInInput: true }),
   ]);
+  // A program like the real one. Nothing here starts it.
+  copyFileSync(program(inside, "mahoraga-screen"), join(inside, "Contents", LAUNCHER));
   execFileSync("codesign", ["--force", "--deep", "--sign", "-", app], { stdio: "pipe" });
 });
 
@@ -336,6 +366,50 @@ test("setup reads the permissions through the same check, and learns why it is r
   });
 });
 
+test("the page with the list opens once macOS has listed Mahoraga, or after a limit", () => {
+  const asker = bundle(
+    "ask.cjs",
+    `
+      import { existsSync, rmSync, writeFileSync } from "node:fs";
+      import { createHelperPermissions } from "./electron/screen-driver/permissions";
+      const at = (name) => process.env.HOME + "/" + name;
+      const until = async (reached) => {
+        while (!reached()) await new Promise((resolve) => setTimeout(resolve, 10));
+      };
+      const ask = async (name) => {
+        const order = [];
+        const asking = createHelperPermissions({
+          helperPath: ${JSON.stringify(helper)},
+          openExternal: async () => void order.push("opened"),
+          onProblem: (problem) => order.push(problem),
+          timeoutMs: 90_000,
+        }).askFor("screenRecording");
+        await until(() => existsSync(at("asked")));
+        order.push("asked");
+        if (name === "listed") {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          order.push("listed");
+          writeFileSync(at("listed"), "");
+        }
+        await asking;
+        for (const file of ["asked", "listed"]) rmSync(at(file), { force: true });
+        return order;
+      };
+      const run = async () => {
+        const listed = await ask("listed");
+        writeFileSync(at("never-listed"), "");
+        console.log(JSON.stringify({ listed, never: await ask("never") }));
+      };
+      run().then(() => process.exit(0));
+    `,
+  );
+  const at = realpathSync(mkdtempSync(join(folder, "ask-")));
+  expect(JSON.parse(runAsNode(program(app, "Mahoraga"), [asker], { HOME: at }))).toEqual({
+    listed: ["asked", "listed", "opened"],
+    never: ["asked", "opened"],
+  });
+});
+
 test("a cancelled step ends driver and helper in the middle of it, however much waits for them", async () => {
   await whileItWorks({ detached: true }, async ({ at, mahoraga, say, heard }) => {
     // The same word in what is typed is no cancel.
@@ -404,7 +478,8 @@ test("Stop in a thread ends the helper and a driver that reads nothing, and the 
       run().then(() => process.exit(0));
     `,
   );
-  const env = { STAND_IN_DRIVER: standInDriver(at) };
+  standInDriver(at);
+  const env = { HOME: at };
   try {
     expect(JSON.parse(runAsNode(program(app, "Mahoraga"), [thread, at, helper], env))).toEqual({
       results: [
@@ -419,10 +494,204 @@ test("Stop in a thread ends the helper and a driver that reads nothing, and the 
   }
 });
 
-test("without a driver beside it the helper ends with a reason", () => {
-  const driver = join(app, "Contents", "Helpers", "Mahoraga Screen.app/Contents/MacOS/cua-driver");
-  rmSync(driver);
-  expect(start(program(app, "Mahoraga"), helper)).toEqual({
+/** What a browser is here: it writes down its process and the one it started. */
+function browser(at: string, name: string, detached = true): Program {
+  const script = `/bin/sleep 60 & echo "$$ $!" >> "${at}/browsers"; wait`;
+  const profile = join(profiles(at), name);
+  mkdirSync(join(profile, "Default"), { recursive: true });
+  writeFileSync(join(profile, "Default", "Cookies"), "");
+  return { args: ["-c", script, "Browser", `--user-data-dir=${profile}`], detached };
+}
+const profiles = (at: string) => join(at, "Library/Application Support/CuaDriver/BrowserProfiles");
+const browsers = (at: string) =>
+  existsSync(join(at, "browsers"))
+    ? readFileSync(join(at, "browsers"), "utf8").trim().split("\n")
+    : [];
+const THROWAWAY = "isolated-0b0f6b0e-7a44-4f0e-9a51-0f6f9f1f0a11";
+const OTHER_THROWAWAY = "isolated-5d8c2a90-1c1e-4b43-8f5e-2f1b7c9d3e22";
+
+test("what the driver pressed is let go of once it was ended in the middle of a step, and nothing is pressed", async () => {
+  const held = ["button 0", "button 2", "key 7", "key 55", "key 56", "key 57"].join("\n");
+  // Left and middle button up, the key up, and then the modifier keys. Caps Lock stays as it is.
+  const ups = [
+    "button 0: event 2, flags 0",
+    "button 2: event 26, flags 0",
+    "key 7: event 11, flags 0",
+    "key 55: event 12, flags 0",
+    "key 56: event 12, flags 0",
+    "",
+  ];
+  const ways: Record<string, (work: Work) => unknown> = {
+    "a cancel": ({ say }) =>
+      say({ method: "notifications/cancelled", params: { requestId: 1, reason: "Aborted" } }),
+    "the end of Mahoraga": ({ mahoraga }) => mahoraga.kill("SIGKILL"),
+    "a helper that is asked to end": ({ at }) =>
+      process.kill(driversStarted(at)[0]![1]!, "SIGTERM"),
+    "the end of the driver itself": ({ at }) => process.kill(driversStarted(at)[0]![0]!, "SIGKILL"),
+  };
+  for (const [way, end] of Object.entries(ways)) {
+    await whileItWorks({ detached: true }, async (work) => {
+      writeFileSync(join(work.at, "held"), held);
+      work.say(call(1, "run_steps"));
+      await inAStep(work.at);
+      expect(letGo(work.at), way).toEqual([]);
+      end(work);
+      await bothEnd(work.at);
+      expect(letGo(work.at), way).toEqual(ups);
+    });
+    // The person may hold something themselves, and a driver that waits holds nothing.
+    await whileItWorks({ detached: true }, async (work) => {
+      writeFileSync(join(work.at, "held"), held);
+      work.say(call(1, "click"));
+      await expect.poll(work.heard, { timeout: 20_000 }).toContain("click is done");
+      end(work);
+      await bothEnd(work.at);
+      expect(letGo(work.at), `${way}, between steps`).toEqual([]);
+    });
+  }
+});
+
+for (const way of ["is ended", "crashes"]) {
+  test(`when the driver ${way}, a browser that it opened for itself ends too, and the person's own does not`, async () => {
+    await whileItWorks({ detached: true }, async ({ at, say, heard }) => {
+      const pids = () => browsers(at).map((line) => line.split(" ").map(Number));
+      // Not the driver's, in everything else the same on purpose. An app that the driver has macOS
+      // open is not its child either.
+      const own = browser(at, OTHER_THROWAWAY);
+      spawn("/bin/sh", own.args, { cwd: at, stdio: "ignore", detached: true });
+      await expect.poll(pids).toHaveLength(1);
+      const [persons = []] = pids();
+      try {
+        const opened = [
+          browser(at, THROWAWAY),
+          browser(at, "for-later"),
+          browser(at, "isolated-by-name"),
+          browser(at, "no-group-of-its-own", false),
+        ];
+        say(call(1, "browser_prepare", "", opened));
+        await expect.poll(pids, { timeout: 20_000 }).toHaveLength(5);
+        await expect.poll(heard, { timeout: 20_000 }).toContain("browser_prepare is done");
+        const drivers = pids().slice(1).flat();
+        expect(drivers.every(runs)).toBe(true);
+
+        const [driver = 0, helperPid = 0] = driversStarted(at)[0] ?? [];
+        expect(Math.min(driver, helperPid)).toBeGreaterThan(1);
+        if (way === "crashes") process.kill(driver, "SIGKILL");
+        // As Pi ends a helper that takes its time: everything in its group.
+        else process.kill(-helperPid, "SIGTERM");
+        await bothEnd(at);
+        await expect.poll(() => drivers.filter(runs), { timeout: 20_000 }).toEqual([]);
+        expect(persons.map(runs)).toEqual([true, true]);
+        expect(readdirSync(profiles(at)).sort()).toEqual(
+          ["for-later", "isolated-by-name", "no-group-of-its-own", OTHER_THROWAWAY].sort(),
+        );
+      } finally {
+        for (const pid of pids().flat().filter(runs)) process.kill(pid, "SIGKILL");
+      }
+    });
+  });
+}
+
+test("a driver that ends in order has seen to its browser itself, and the helper leaves that alone", async () => {
+  await whileItWorks({ detached: true }, async ({ at, mahoraga, say, heard }) => {
+    say(call(1, "browser_prepare", "", [browser(at, THROWAWAY)]));
+    await expect.poll(() => browsers(at), { timeout: 20_000 }).toHaveLength(1);
+    await expect.poll(heard, { timeout: 20_000 }).toContain("browser_prepare is done");
+    const left = browsers(at).join(" ").split(" ").map(Number);
+    try {
+      mahoraga.stdin?.end();
+      await bothEnd(at);
+      expect(left.every(runs)).toBe(true);
+      expect(readdirSync(profiles(at))).toEqual([THROWAWAY]);
+    } finally {
+      for (const pid of left.filter(runs)) process.kill(pid, "SIGKILL");
+    }
+  });
+});
+
+test("the driver gets a short list of variables, and no key, token or proxy of Mahoraga's", async () => {
+  const env = {
+    USER: "someone",
+    LOGNAME: "someone",
+    SHELL: "/bin/zsh",
+    TMPDIR: realpathSync(tmpdir()),
+    LANG: "de_DE.UTF-8",
+    LC_ALL: "de_DE.UTF-8",
+    LC_CTYPE: "UTF-8",
+    TZ: "Europe/Berlin",
+  };
+  const secret = {
+    ANTHROPIC_API_KEY: "a key",
+    GITHUB_TOKEN: "a token",
+    HTTPS_PROXY: "http://someone:password@127.0.0.1:9",
+    PATH: `${process.env.PATH}:/opt/of/the/person`,
+    CUA_DRIVER_PERMISSION_MODE: "unrestricted",
+    CUA_DRIVER_BROWSER_PROFILE_ROOT: "/elsewhere",
+    LC_SOMETHING: "else",
+  };
+  await whileItWorks({ detached: true, env: { ...env, ...secret } }, async ({ at, say }) => {
+    say(call(1, "run_steps"));
+    await inAStep(at);
+    const got = Object.entries(driverEnvironment(at)).filter(
+      // The shell that stands in for the driver adds these, and macOS adds the last one.
+      ([name]) => !["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"].includes(name),
+    );
+    expect(Object.fromEntries(got)).toEqual({
+      ...env,
+      HOME: at,
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+      CUA_DRIVER_EMBEDDED: "1",
+      CUA_DRIVER_HOST_BUNDLE_ID: "dev.mahoraga.desktop.screen",
+      CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT: "1",
+      DO_NOT_TRACK: "1",
+      CUA_TELEMETRY: "0",
+    });
+  });
+});
+
+test("a helper whose own programs were changed since it was signed does not start the driver", () => {
+  const mahoraga = program(app, "Mahoraga");
+  const inside = join(app, "Contents", "Helpers", "Mahoraga Screen.app", "Contents");
+  const sign = (file: string) =>
+    execFileSync("codesign", ["--force", "--sign", "-", file], { stdio: "pipe" });
+  const changes: Record<string, (file: string) => void> = {
+    "is gone": (file) => rmSync(file),
+    "is another one, in order by itself": (file) => {
+      appendFileSync(file, "\n");
+      sign(file);
+    },
+    // Its signature stays as it is, and only a look at every part of it finds this.
+    "has one other byte": (file) => {
+      const bytes = readFileSync(file);
+      bytes[20_000] = bytes[20_000]! ^ 1;
+      writeFileSync(file, bytes);
+    },
+  };
+  for (const [name, change] of [
+    ["MacOS/cua-driver", "is gone"],
+    ["MacOS/cua-driver", "is another one, in order by itself"],
+    [LAUNCHER, "has one other byte"],
+  ] as const) {
+    const file = join(inside, name);
+    const aside = join(folder, "aside");
+    renameSync(file, aside);
+    try {
+      copyFileSync(aside, file);
+      changes[change]!(file);
+      expect(start(mahoraga, helper), `${name} ${change}`).toEqual(
+        refused("the screen helper or its driver has been changed since it was signed"),
+      );
+    } finally {
+      renameSync(aside, file);
+    }
+  }
+  expect(start(mahoraga, helper)).toEqual(TAKEN);
+});
+
+test("without a driver beside it a helper from source ends with a reason", () => {
+  const built = join(folder, "checkout", "built", HELPER);
+  rmSync(join(dirname(built), "cua-driver"));
+  expect(start(program(ELECTRON_APP, "Electron"), built)).toEqual({
     status: 71,
     stdout: "",
     stderr: "mahoraga-screen: could not start the driver: No such file or directory\n",

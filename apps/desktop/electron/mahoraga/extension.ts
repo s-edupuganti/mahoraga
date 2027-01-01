@@ -19,7 +19,7 @@ import type {
   ScreenCompanion,
   Surface,
 } from "../../contracts/mahoraga";
-import type { AskedStep, ScreenNames } from "../../contracts/built-in-screen-words";
+import { type AskedStep, quoted, type ScreenNames } from "../../contracts/built-in-screen-words";
 import { builtInScreenPictures, builtInScreenTool } from "../../contracts/screen-driver-tools";
 import {
   FREEFALL_STOPPED_NOTE,
@@ -50,6 +50,7 @@ import { handOverGuide, screenGuide } from "./screen-guide";
 import { checkReplay, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
 import { screenHelperServers } from "./screen-helper-servers";
+import { createScreenHold, usesScreen } from "./screen-hold";
 import { createScreenNames } from "./screen-names";
 import type { StoppedScreen } from "./stopped-screen";
 import {
@@ -143,7 +144,7 @@ function ownSettingsQuestion(
 ): Question {
   return {
     title: `Allow a change to ${owner}'s own settings?`,
-    message: `This step may change ${path}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.`,
+    message: `This step may change ${quoted(path)}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.`,
     step: typeof command === "string" ? command : undefined,
   };
 }
@@ -193,13 +194,21 @@ export function createMahoragaExtension(options: {
   // Order looks, mode changes and inputs so evidence cannot outlive a later screen step.
   let clock = 0;
   let modeSetAt = 0;
+  // Input, and a known mode that ended. A look alone changes nothing, whoever took it.
+  let changes = 0;
   const setMode = (mode: ScreenMode | undefined, at = ++clock) => {
+    if (screenMode !== undefined && mode !== screenMode) changes++;
     screenMode = mode;
     modeSetAt = at;
   };
+  const screenHold = createScreenHold();
   // Freefall starts again in a mode of its own choosing.
-  options.screen.subscribe(() => setMode(undefined));
+  options.screen.subscribe(() => {
+    setMode(undefined);
+    screenHold.forgetJob();
+  });
   return (pi) => {
+    const hold = screenHold.forThread(pi);
     const fast = fastScreenTools(pi);
     const seenNames = createScreenNames();
     const helperServers = screenHelperServers(options.screenHelper);
@@ -260,6 +269,8 @@ export function createMahoragaExtension(options: {
       returns.dispatched(event, screenMode);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
       if (next) transition = next;
+      hold.dispatched(event, step);
+      if (usesScreen(step)) changes++;
       const screenTool = screenToolName(toolName);
       if (changesScreenMode(screenTool, input)) {
         setMode(undefined);
@@ -273,6 +284,7 @@ export function createMahoragaExtension(options: {
     pi.on("tool_result", (event, ctx) => {
       reply.script.received(event.toolCallId);
       seenNames.received(event);
+      const heldByAnother = hold.received(event);
       const screenTool = screenToolName(event.toolName);
       const startMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
@@ -307,8 +319,10 @@ export function createMahoragaExtension(options: {
         const reported = screenOutcomeOf({ ...step, input: undefined });
         if (reported !== "unclear" && !receipt?.refused) notes.push(RETURN_UNCONFIRMED);
       }
+      const said = heldByAnother ? [] : event.content;
+      if (heldByAnother) notes.push(heldByAnother);
       const content = notes.length
-        ? [...event.content, ...notes.map((text) => ({ type: "text" as const, text }))]
+        ? [...said, ...notes.map((text) => ({ type: "text" as const, text }))]
         : event.content;
       let details = stepMode ? withScreenMode(event.details, stepMode) : undefined;
       if (event.parentToolCallId !== undefined) {
@@ -398,8 +412,7 @@ export function createMahoragaExtension(options: {
       const askedFor = request;
       const previous = transition;
       const check = checkReplay(previous, event, screenMode);
-      const askedAfter = clock;
-      const lastMode = modeSetAt;
+      const askedAfter = changes;
       const everyTime =
         everyTimeReason(event.toolName, event.input, () => pi.getAllTools()) ?? check?.reason;
       // Never remembered: a yes to one settings change or delete must not open the next.
@@ -429,7 +442,8 @@ export function createMahoragaExtension(options: {
       };
       const first = judge();
       if (first.decision !== "block") {
-        const reason = first.returnHold ?? actRefusal(event);
+        const reason =
+          hold.refusal(event.toolName, first.step) ?? first.returnHold ?? actRefusal(event);
         if (reason) return { block: true, reason };
         // Nested actions (including screen_do) pass this hook at execution.
         if (
@@ -445,6 +459,7 @@ export function createMahoragaExtension(options: {
         }
       }
       if (first.decision === "allow") {
+        hold.take(first.step);
         letRun(event, first.step, check?.next);
         return undefined;
       }
@@ -507,8 +522,7 @@ export function createMahoragaExtension(options: {
         if (
           (check && askedFor !== request) ||
           current?.reason !== check?.reason ||
-          (check?.reason &&
-            (previous !== transition || askedAfter !== clock || lastMode !== modeSetAt))
+          (check?.reason && (previous !== transition || askedAfter !== changes))
         ) {
           return notRunReason(
             "screen",
@@ -541,6 +555,7 @@ export function createMahoragaExtension(options: {
         }
         return askUntilCovered(needed);
       };
+      hold.take(first.step);
       // One question at a time, so a yes also answers a step of its kind that a script asked with it.
       const answer = lastQuestion.then(() => askUntilCovered());
       lastQuestion = answer.catch(() => undefined);

@@ -17,6 +17,12 @@ const REQUEST_WORD: Record<BuiltInPermission, string> = {
   screenRecording: "screen",
 };
 
+/** The helper takes up to 3 seconds of these to wait until macOS has listed Mahoraga. */
+const ASK_TIMEOUT_MS = 8_000;
+
+const NOT_ASKED =
+  "Mahoraga could not ask macOS for this. Press the button again to open System Settings, and allow it there.";
+
 const NOT_INSTALLED = "Mahoraga’s screen helper is not part of this build.";
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -150,6 +156,8 @@ function askDriver(helperPath: string, tool: string, timeoutMs: number): Promise
   });
 }
 
+const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 export function createHelperPermissions(options: {
   readonly helperPath: string | undefined;
   readonly openExternal: (url: string) => Promise<void>;
@@ -169,14 +177,19 @@ export function createHelperPermissions(options: {
       try {
         return permissionsFromDriver(await askDriver(installed(), "check_permissions", timeoutMs));
       } catch (error) {
-        onProblem?.(error instanceof Error ? error.message : String(error));
+        onProblem?.(describe(error));
         return error instanceof HelperRefused
           ? { ...NOTHING_KNOWN, refused: error.reason }
           : NOTHING_KNOWN;
       }
     },
     async askFor(which) {
-      await request(installed(), REQUEST_WORD[which], timeoutMs);
+      try {
+        await request(installed(), REQUEST_WORD[which], options.timeoutMs ?? ASK_TIMEOUT_MS);
+      } catch (error) {
+        onProblem?.(describe(error));
+        throw new Error(NOT_ASKED);
+      }
       await openSettingsFor(which);
     },
     openSettingsFor,
