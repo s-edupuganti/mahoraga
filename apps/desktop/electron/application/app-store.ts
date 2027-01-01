@@ -2495,7 +2495,6 @@ export class DesktopAppStore {
       await this.refreshState({
         selectedWorkspaceId: persisted.selectedWorkspaceId,
         selectedSessionId: persisted.selectedSessionId,
-        composerDraft: persisted.composerDraft,
         clearLastError: true,
         refreshWorktrees: true,
         hydrateSelectedSession: false,
@@ -2606,6 +2605,15 @@ export class DesktopAppStore {
       if (draft) {
         this.sessionState.composerDraftsBySession.set(key, draft);
       }
+    }
+    // It belongs to the thread that was open, which may be gone when one is shown. Older
+    // versions saved it only here.
+    const { selectedWorkspaceId, selectedSessionId, composerDraft } = persisted;
+    if (selectedWorkspaceId && selectedSessionId && composerDraft) {
+      this.sessionState.composerDraftsBySession.set(
+        sessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }),
+        composerDraft,
+      );
     }
     this.sessionState.extensionFlagsBySession.clear();
     for (const [key, flags] of Object.entries(persisted.extensionFlagsBySession ?? {})) {
