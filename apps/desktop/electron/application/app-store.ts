@@ -141,7 +141,11 @@ import {
 import { withReturnedText } from "../../contracts/composer-commands";
 import { extensionToolLabels } from "../../contracts/tool-labels";
 import { quarantinePersistedComposerAttachments } from "../ipc/composer-attachment-pixels";
-import { SessionStateMap, type QueuedComposerEditState } from "../conversation/session-state-map";
+import {
+  SessionStateMap,
+  workspaceIdOf,
+  type QueuedComposerEditState,
+} from "../conversation/session-state-map";
 import {
   createEmptyExtensionUiState,
   serializeExtensionUiState,
@@ -2721,7 +2725,13 @@ export class DesktopAppStore {
         ? await this.workspaceOwner.syncAndListWorktrees(workspacesSnapshot.workspaces)
         : (await this.catalogStore.worktrees.listWorktrees()).worktrees;
 
-      await this.pruneStaleSessionSubscriptions(sessionsSnapshot.sessions);
+      await this.pruneStaleSessionSubscriptions(
+        sessionsSnapshot.sessions,
+        new Set([
+          ...workspacesSnapshot.workspaces.map(({ workspaceId }) => workspaceId),
+          ...(options.deletedWorkspaceId ? [options.deletedWorkspaceId] : []),
+        ]),
+      );
       await this.ensureSubscriptionsForSessions(sessionsSnapshot.sessions);
 
       const selectedWorkspaceId = resolveSelectedWorkspaceIdFromCatalog(
@@ -2950,21 +2960,22 @@ export class DesktopAppStore {
 
   private async pruneStaleSessionSubscriptions(
     sessions: readonly SessionCatalogEntry[],
+    listedWorkspaceIds: ReadonlySet<string>,
   ): Promise<void> {
     const activeKeys = new Set(sessions.map((session) => sessionKey(session.sessionRef)));
-    const persistedUiChanged = this.sessionState.prune(activeKeys);
+    const persistedUiChanged = this.sessionState.prune(activeKeys, listedWorkspaceIds);
     for (const key of this.sessionSchemaInfoCache.keys()) {
       if (!activeKeys.has(key)) {
         this.sessionSchemaInfoCache.delete(key);
       }
     }
     this.pruneOrphanedUiState(activeKeys, persistedUiChanged);
-    await this.pruneOrphanedAttachmentFiles(activeKeys);
+    await this.pruneOrphanedAttachmentFiles(activeKeys, listedWorkspaceIds);
   }
 
   /** Drop ui-state entries for sessions that no longer exist in the catalog. */
-  private pruneOrphanedUiState(activeKeys: Set<string>, alreadyChanged = false): void {
-    let changed = this.sessionState.prunePersistedUiState(activeKeys) || alreadyChanged;
+  private pruneOrphanedUiState(activeKeys: Set<string>, alreadyChanged: boolean): void {
+    let changed = alreadyChanged;
     for (const key of this.taskWorkbenchTemplatesBySession.keys()) {
       if (!activeKeys.has(key)) {
         this.taskWorkbenchTemplatesBySession.delete(key);
@@ -2976,10 +2987,16 @@ export class DesktopAppStore {
     }
   }
 
-  private async pruneOrphanedAttachmentFiles(activeKeys: Set<string>): Promise<void> {
+  /** Those of a folder that is not listed stay, as the text in the same box does. */
+  private async pruneOrphanedAttachmentFiles(
+    activeKeys: Set<string>,
+    listedWorkspaceIds: ReadonlySet<string>,
+  ): Promise<void> {
     const keys = await this.attachmentStore.listKeys();
     await Promise.all(
-      keys.filter((key) => !activeKeys.has(key)).map((key) => this.attachmentStore.remove(key)),
+      keys
+        .filter((key) => !activeKeys.has(key) && listedWorkspaceIds.has(workspaceIdOf(key)))
+        .map((key) => this.attachmentStore.remove(key)),
     );
   }
 

@@ -90,6 +90,7 @@ export async function removeWorktree(
       selectedSessionId,
       clearLastError: true,
       refreshWorktrees: false,
+      deletedWorkspaceId: worktree?.path,
     });
   });
 }

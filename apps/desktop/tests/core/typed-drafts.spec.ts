@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
 import type { ComposerImageAttachment } from "../../contracts/desktop-state";
 import {
+  chooseThreadGrouping,
   clickSession,
   commitAllInGitRepo,
   createNamedThread,
@@ -1195,6 +1196,121 @@ for (const how of [
       await harness.close();
     }
   });
+
+/** As a person does it, with the menu beside the folder. */
+async function removeFolder(window: Page, name: string): Promise<void> {
+  await window.getByRole("button", { name: `Workspace actions for ${name}` }).click();
+  const asked = window.waitForEvent("dialog").then((dialog) => dialog.accept());
+  const menu = window.locator(".workspace-menu");
+  await Promise.all([asked, menu.getByRole("button", { name: "Remove", exact: true }).click()]);
+  await expect(window.getByRole("button", { name: `Workspace actions for ${name}` })).toHaveCount(
+    0,
+  );
+}
+
+test("what is typed in a thread comes back with its folder, and only what is still wanted", async () => {
+  test.setTimeout(90_000);
+  const { folders, inData, open, saved } = await mac("stays", "goes");
+  const [stays, goes] = folders as [string, string];
+  let harness = await open();
+  try {
+    let window = await harness.firstWindow();
+    const composer = () => window.getByTestId("composer");
+    const write = async (title: string, name: string, text: string) => {
+      await createNamedThread(window, title, { workspaceName: name });
+      await composer().fill(text);
+      await expect.poll(saved).toContain(text);
+    };
+    /** The threads that pictures are kept for. */
+    const withPicture = async () => {
+      const files = (await readdir(inData("attachments"))).filter((name) => name.endsWith(".json"));
+      const kept = files.map((name) => readFile(join(inData("attachments"), name), "utf8"));
+      const isKept = (await Promise.all(kept)).map((text) => text.includes(TINY_PNG_BASE64));
+      return files.filter((_, at) => isKept[at]).map((name) => decodeURIComponent(name));
+    };
+    await write("Other", "stays", "Written in the other folder");
+    await write("Deleted", "goes", "Written in a thread that is deleted");
+    await pasteTinyPng(window, "composer");
+    await expect(attached(window)).toHaveCount(1);
+    await write("Cleared", "goes", "Written and cleared");
+    await composer().fill("");
+    await expect.poll(saved).not.toContain("Written and cleared");
+    await write("Drafted", "goes", "Not sent yet");
+    await pasteTinyPng(window, "composer");
+    await expect(attached(window)).toHaveCount(1);
+    await expect.poll(withPicture).toHaveLength(2);
+    await chooseThreadGrouping(window, "workspace");
+    const { workspaces } = await getDesktopState(window);
+    const deleted = workspaces
+      .flatMap(({ sessions }) => sessions)
+      .find(({ title }) => title === "Deleted")!;
+
+    await removeFolder(window, "goes");
+    await selectSession(window, "Other");
+    await expect(composer()).toHaveValue("Written in the other folder");
+    await window.evaluate((path) => globalThis.window.piApp!.addWorkspacePath(path), goes);
+    await selectSession(window, "Drafted");
+    await expect(composer()).toHaveValue("Not sent yet");
+    await expect(attached(window)).toHaveCount(1);
+
+    // And the app is closed before it is added again, and one of its threads deleted elsewhere.
+    await removeFolder(window, "goes");
+    await harness.close();
+    const ofPi = inData("agent/sessions");
+    const files = await readdir(ofPi, { recursive: true });
+    const [file] = files.filter((name) => name.includes(deleted.id));
+    await rm(join(ofPi, file!));
+    harness = await open([stays]);
+    window = await harness.firstWindow();
+    await selectSession(window, "Other");
+    await expect(composer()).toHaveValue("Written in the other folder");
+    await expect(window.locator(".session-row__select", { hasText: "Drafted" })).toHaveCount(0);
+    await window.evaluate((path) => globalThis.window.piApp!.addWorkspacePath(path), goes);
+    await selectSession(window, "Cleared");
+    await expect(composer()).toHaveValue("");
+    await selectSession(window, "Drafted");
+    await expect(composer()).toHaveValue("Not sent yet");
+    await expect(attached(window)).toHaveCount(1);
+    await expect.poll(saved).not.toContain("Written in a thread that is deleted");
+    await expect.poll(withPicture).toEqual([expect.not.stringContaining(deleted.id)]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("what is typed in a thread goes with its worktree", async () => {
+  const { folders, inData, open, saved } = await mac("first");
+  await writeFile(join(folders[0]!, "a.txt"), "a");
+  await initGitRepo(folders[0]!);
+  await commitAllInGitRepo(folders[0]!, "a");
+  const harness = await open();
+  try {
+    const window = await harness.firstWindow();
+    const [own] = (await getDesktopState(window)).workspaces;
+    await window.evaluate(
+      (workspaceId) => globalThis.window.piApp!.createWorktree({ workspaceId }),
+      own!.id,
+    );
+    const { worktreesByWorkspace, workspaces } = await getDesktopState(window);
+    const [worktree] = worktreesByWorkspace[own!.id]!;
+    await createNamedThread(window, "Drafted", {
+      workspaceName: workspaces.find(({ id }) => id !== own!.id)!.name,
+    });
+    await window.getByTestId("composer").fill("Only for the worktree");
+    await pasteTinyPng(window, "composer");
+    await expect(attached(window)).toHaveCount(1);
+    await expect.poll(saved).toContain("Only for the worktree");
+    await expect.poll(() => readdir(inData("attachments"))).not.toEqual([]);
+    await window.evaluate((input) => globalThis.window.piApp!.removeWorktree(input), {
+      workspaceId: own!.id,
+      worktreeId: worktree!.id,
+    });
+    await expect.poll(saved).not.toContain("Only for the worktree");
+    await expect.poll(() => readdir(inData("attachments"))).toEqual([]);
+  } finally {
+    await harness.close();
+  }
+});
 
 for (const then of ["something else is typed", "it is sent"] as const)
   test(`a click on the open thread brings nothing old back into its box when ${then}`, async () => {
