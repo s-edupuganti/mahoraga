@@ -503,6 +503,13 @@ await test(
     continueRun.release();
     await Promise.all([sending, stopping]);
     await h.until(() => h.rawEvents.some((event) => event.type === "agent_settled"));
+    // The run is over once its last steps were told.
+    await h.until(
+      () =>
+        h.events
+          .flatMap((event) => (event.type === "sessionUpdated" ? [event.snapshot] : []))
+          .at(-1)?.status === "idle",
+    );
     assert.equal(requests, 1, "the stopped run is not continued");
     const replies = h.runtime.session.messages.filter((message) => message.role === "assistant");
     assert.deepEqual(
@@ -550,7 +557,13 @@ await test(
     assert.equal((await restarted.openSession(h.ref)).archivedAt, undefined);
 
     // The next run clears it, in memory and in the catalog.
+    const completed = new Promise<void>((resolve) => {
+      restarted.subscribe(h.ref, ({ type }) => {
+        if (type === "runCompleted") resolve();
+      });
+    });
     await restarted.sendUserMessage(h.ref, { text: "Finish the review" });
+    await completed;
     const finished = await restarted.openSession(h.ref);
     assert.equal(finished.status, "idle");
     assert.equal(finished.lastRunOutcome, "completed");
