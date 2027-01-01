@@ -19,6 +19,8 @@ import {
   CHROME_READ,
   CHROME_WINDOWS,
   CLICKED,
+  INTERRUPTED,
+  KEYS_SENT,
   NAMED,
   PERMISSIONS,
   SAVE_CHOSEN,
@@ -299,10 +301,31 @@ test("a row that is running, failed, held back or unclear does not read as done"
   expect(row("invoke_menu", SAVE, userSaidNoReason("screen"), "error")).toBe(
     "Not done: choose “File > Save…” from the menus",
   );
-  expect(row("click", CLICK, "Refused: the window is not there.")).toBe(
-    "Screen step: click an element",
-  );
+  expect(row("click", CLICK, "Refused: the window is not there.")).toBe("Failed: click an element");
+  expect(row("click", CLICK, "Partly done: clicked.")).toBe("Partly done: click an element");
   expect(row("click", CLICK)).toBe("Screen step: click an element");
+});
+
+test("a row whose step got no answer does not say that it failed", () => {
+  const late = "MCP request timed out after 120000ms";
+  const steps = { steps: [{ tool: "click", args: CLICK }] };
+  expect(row("click", CLICK, late, "error")).toBe("Screen step: click an element");
+  expect(row("run_steps", steps, late, "error")).toBe("Screen steps: click an element");
+  expect(row("get_window_state", CHROME, late, "error")).toBe("Failed: look at a window");
+});
+
+test("the row of a batch that broke off says that it was partly done", () => {
+  const steps = { steps: [{ press_key: { key: "b" } }, { press_key: { key: "i" } }] };
+  const error = `press_key ERROR (action): ${INTERRUPTED}`;
+  const ran = `1. press_key ok: ${KEYS_SENT[0]}`;
+  const head = (at: number) =>
+    `run_steps: step ${at} of 2 failed; ${at - 1} step(s) ran before it, ${2 - at} not run`;
+  expect(row("run_steps", steps, `${head(2)}\n${ran}\n2. ${error}`, "error")).toBe(
+    "Partly done: press “b”; press “i”",
+  );
+  expect(row("run_steps", steps, `${head(1)}\n1. ${error}`, "error")).toBe(
+    "Failed: do 2 steps: press “b”; press “i”",
+  );
 });
 
 test("a batch row lists its steps without claiming that they all ran", () => {
@@ -346,23 +369,24 @@ test("a batch row reads as done only when the driver says every step asked went 
     expect(row("run_steps", two, text), text).toBe(notDone);
   }
   expect(row("run_steps", two, bothDone, "error")).toMatch(/^Failed: /);
-  for (const unsure of ["Sent, but probably had no effect:", "Partly done:", "Refused:"]) {
+  const partly = "Partly done: click an element; press “return”";
+  for (const [lead, second, alone] of [
+    ["Sent, but probably had no effect:", notDone, "Screen steps: click an element"],
+    ["Partly done:", partly, "Partly done: click an element"],
+    ["Refused:", partly, "Failed: do 1 step: click an element"],
+  ] as const) {
     expect(
-      row(
-        "run_steps",
-        two,
-        bothDone.replace("y ok: Sent, effect not verified:", `y ok: ${unsure}`),
-      ),
-      unsure,
-    ).toBe(notDone);
+      row("run_steps", two, bothDone.replace("y ok: Sent, effect not verified:", `y ok: ${lead}`)),
+      lead,
+    ).toBe(second);
     expect(
       row(
         "run_steps",
         { steps: [step], observe: {} },
-        BATCH_DONE.replace("Sent, effect not verified:", unsure),
+        BATCH_DONE.replace("Sent, effect not verified:", lead),
       ),
-      unsure,
-    ).toBe("Screen steps: click an element");
+      lead,
+    ).toBe(alone);
   }
   expect(row("run_steps", two, bothDone.replace(/(2\. press_key ok): [^\n]*/, "$1"))).toBe(notDone);
 });

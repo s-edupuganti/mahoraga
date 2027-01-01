@@ -1,9 +1,10 @@
+import { type BuiltInResult, builtInReply, type BuiltInStep } from "./built-in-screen-reply";
 import { wasHeldBack } from "./held-step";
 import {
   BUILT_IN_SCREEN_BATCH_TOOL,
   BUILT_IN_SCREEN_TOOLS,
   batchStep,
-  builtInScreenStepKind,
+  builtInScreenLooks,
   builtInScreenTakeover,
   type Input,
   isRecord,
@@ -431,10 +432,6 @@ const TARGET_FIELDS = [
   ...["delivery_mode", "foreground_fallback", "screenshot_out_file", "debug_image_out"],
 ];
 
-function onlyLooks(tool: string): boolean {
-  return builtInScreenStepKind(tool, {}) === "observe";
-}
-
 function readable(tool: string): string {
   return tool.replaceAll("_", " ").trim();
 }
@@ -523,7 +520,7 @@ function askedStep(
   const where = action.inWindow && !takesDesktop(input) ? ` in ${aim.window}` : "";
   const covered = [...ALWAYS_COVERED, ...TARGET_FIELDS, ...(action.covers ?? [])];
   const picture = pictureWords(input, exact, false);
-  const others = onlyLooks(tool)
+  const others = builtInScreenLooks(tool)
     ? ""
     : otherArguments(action.rest?.(input) ?? input, covered, exact);
   return `${now} ${rest}${where}${picture}${others}`;
@@ -636,7 +633,11 @@ export function builtInRequestWords(tool: string, asked: unknown, names: ScreenN
 type Step = Pick<TimelineToolCall, "input" | "status"> & Partial<Pick<TimelineToolCall, "output">>;
 
 const ROW_LIMIT = 100;
-const DELIVERED = /^(?:Sent, effect not verified: |✅ )/;
+const ROW_STARTS: Partial<Readonly<Record<BuiltInResult, string>>> = {
+  partly: "Partly done",
+  refused: "Failed",
+  failed: "Failed",
+};
 
 function resultText(output: unknown): string {
   const content = isRecord(output) ? output.content : undefined;
@@ -698,17 +699,12 @@ function rowBatch({ steps }: Input): string | undefined {
     .join("; ");
 }
 
-function finishedBatch({ steps }: Input, text: string): string | undefined {
-  if (!Array.isArray(steps) || steps.length === 0) return undefined;
-  const [first, ...lines] = text.split("\n");
-  if (first !== `run_steps: ${steps.length}/${steps.length} steps ok`) return undefined;
+function finishedBatch({ steps }: Input, told: readonly BuiltInStep[]): string | undefined {
+  if (!Array.isArray(steps)) return undefined;
   const words: string[] = [];
-  for (const [index, step] of steps.entries()) {
-    const read = batchStep(step);
-    if (!read) return undefined;
-    const start = `${index + 1}. ${read[0]} ok: `;
-    const said = lines.find((candidate) => candidate.startsWith(start))?.slice(start.length);
-    const done = said !== undefined && DELIVERED.test(said) && rowStep(...read, said, true);
+  for (const [index, { said }] of told.entries()) {
+    const read = batchStep(steps[index]);
+    const done = read && rowStep(...read, said, true);
     if (!done) return undefined;
     words.push(index === 0 ? done : lowerFirst(done));
   }
@@ -719,21 +715,31 @@ export function builtInRowWords(tool: string, { input: asked, status, output }: 
   const input = isRecord(asked) ? asked : {};
   const batch = tool === BUILT_IN_SCREEN_BATCH_TOOL;
   const text = status === "success" ? resultText(output) : "";
-  const done = !batch && status === "success" && (onlyLooks(tool) || DELIVERED.test(text));
-  const finished = batch ? finishedBatch(input, text) : undefined;
+  const reply =
+    status === "running" ? undefined : builtInReply(tool, input, output, status === "error");
+  const looked = status === "success" && builtInScreenLooks(tool);
+  const done = looked || reply?.came === "done";
+  const finished = batch && done && reply ? finishedBatch(input, reply.steps) : undefined;
   if (finished) return truncate(finished, ROW_LIMIT);
   const list = batch ? rowBatch(input) : undefined;
   const words = batch
     ? list && `Do ${countWords((input.steps as readonly unknown[]).length)}: ${list}`
     : rowStep(tool, input, text, done);
   if (words === undefined) return batch ? "Screen steps" : `Screen step: ${toolWords(tool)}`;
-  const row =
-    status === "error"
-      ? `${wasHeldBack(output) ? "Not done" : "Failed"}: ${lowerFirst(words)}`
-      : done || status === "running"
-        ? words
-        : batch
-          ? `Screen steps: ${list}`
-          : `Screen step: ${lowerFirst(words)}`;
+  const start =
+    status === "error" && wasHeldBack(output)
+      ? "Not done"
+      : reply
+        ? ROW_STARTS[reply.came]
+        : status === "error"
+          ? "Failed"
+          : undefined;
+  const row = start
+    ? `${start}: ${batch && reply?.came === "partly" ? list : lowerFirst(words)}`
+    : status === "running" || (done && !batch)
+      ? words
+      : batch
+        ? `Screen steps: ${list}`
+        : `Screen step: ${lowerFirst(words)}`;
   return truncate(row, ROW_LIMIT);
 }
