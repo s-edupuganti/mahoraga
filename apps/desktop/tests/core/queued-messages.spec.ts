@@ -323,6 +323,7 @@ test("queued edit and cancel keep their original session when navigation is alre
       .toBe("Bravo draft");
     const bravo = (await selectedSessionContext(window)).sessionRef;
     await selectSession(window, "Queue Alpha");
+    const alpha = (await selectedSessionContext(window)).sessionRef;
     await startReply();
     await queue("Edit Alpha queue");
     const [queuedMessage] = (await getDesktopState(window)).queuedComposerMessages;
@@ -356,7 +357,7 @@ test("queued edit and cancel keep their original session when navigation is alre
               ? desktopIpc.editQueuedComposerMessage
               : desktopIpc.cancelQueuedComposerEdit,
           bravo,
-          args: operation === "edit" ? [queuedMessage.id] : [],
+          args: operation === "edit" ? [alpha, queuedMessage.id] : [alpha],
         },
       );
       await expect(window.locator(".chat-header__title")).toHaveText("Queue Bravo");

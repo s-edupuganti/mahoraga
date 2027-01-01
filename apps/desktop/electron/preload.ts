@@ -591,29 +591,43 @@ contextBridge.exposeInMainWorld("piApp", {
       ipcRenderer.removeListener(desktopIpc.notificationPermissionStatusChanged, handler);
     };
   },
-  pickComposerAttachments: () =>
-    ipcRenderer.invoke(desktopIpc.pickComposerAttachments) as Promise<DesktopAppState>,
+  pickComposerAttachments: (target: WorkspaceSessionTarget) =>
+    ipcRenderer.invoke(desktopIpc.pickComposerAttachments, target) as Promise<DesktopAppState>,
   readClipboardImage: () =>
     ipcRenderer.sendSync(desktopIpc.readClipboardImage) as ClipboardImageRead,
-  addComposerAttachments: (attachments: readonly ComposerAttachment[]) =>
-    ipcRenderer.invoke(desktopIpc.addComposerAttachments, attachments) as Promise<DesktopAppState>,
-  removeComposerAttachment: (attachmentId: string) =>
+  addComposerAttachments: (
+    target: WorkspaceSessionTarget,
+    attachments: readonly ComposerAttachment[],
+  ) =>
+    ipcRenderer.invoke(
+      desktopIpc.addComposerAttachments,
+      target,
+      attachments,
+    ) as Promise<DesktopAppState>,
+  removeComposerAttachment: (target: WorkspaceSessionTarget, attachmentId: string) =>
     ipcRenderer.invoke(
       desktopIpc.removeComposerAttachment,
+      target,
       attachmentId,
     ) as Promise<DesktopAppState>,
-  editQueuedComposerMessage: (messageId: string) =>
-    ipcRenderer.invoke(desktopIpc.editQueuedComposerMessage, messageId) as Promise<DesktopAppState>,
-  cancelQueuedComposerEdit: () =>
-    ipcRenderer.invoke(desktopIpc.cancelQueuedComposerEdit) as Promise<DesktopAppState>,
-  removeQueuedComposerMessage: (messageId: string) =>
+  editQueuedComposerMessage: (target: WorkspaceSessionTarget, messageId: string) =>
     ipcRenderer.invoke(
-      desktopIpc.removeQueuedComposerMessage,
+      desktopIpc.editQueuedComposerMessage,
+      target,
       messageId,
     ) as Promise<DesktopAppState>,
-  steerQueuedComposerMessage: (messageId: string) =>
+  cancelQueuedComposerEdit: (target: WorkspaceSessionTarget) =>
+    ipcRenderer.invoke(desktopIpc.cancelQueuedComposerEdit, target) as Promise<DesktopAppState>,
+  removeQueuedComposerMessage: (target: WorkspaceSessionTarget, messageId: string) =>
+    ipcRenderer.invoke(
+      desktopIpc.removeQueuedComposerMessage,
+      target,
+      messageId,
+    ) as Promise<DesktopAppState>,
+  steerQueuedComposerMessage: (target: WorkspaceSessionTarget, messageId: string) =>
     ipcRenderer.invoke(
       desktopIpc.steerQueuedComposerMessage,
+      target,
       messageId,
     ) as Promise<DesktopAppState>,
   persistComposerDraft: (input: { readonly target: SessionRef; readonly draft: string }) =>
@@ -636,8 +650,8 @@ contextBridge.exposeInMainWorld("piApp", {
       pendingDraftFlushHandlers.delete(handler);
     };
   },
-  submitComposer: (text: string, options?: SubmitOptions) =>
-    ipcRenderer.invoke(desktopIpc.submitComposer, text, options) as Promise<SubmittedState>,
+  submitComposer: (target: WorkspaceSessionTarget, text: string, options?: SubmitOptions) =>
+    ipcRenderer.invoke(desktopIpc.submitComposer, target, text, options) as Promise<SubmittedState>,
   getSessionTree: (target: WorkspaceSessionTarget) =>
     ipcRenderer.invoke(desktopIpc.getSessionTree, target) as Promise<SessionTreeSnapshot>,
   navigateSessionTree: (

@@ -12,6 +12,8 @@ import {
   type ComposerImageAttachment,
   type DesktopAppState,
   type SessionRecord,
+  type WorkspaceRecord,
+  type WorkspaceSessionTarget,
 } from "../../../../contracts/desktop-state";
 import type { ClipboardImageRead } from "../../../../contracts/composer-attachments";
 import { updateSnapshot } from "../../../app/desktop-app-state";
@@ -31,6 +33,7 @@ interface UseSessionComposerParams {
   readonly api: PiDesktopApi | undefined;
   readonly snapshot: DesktopAppState | null;
   readonly setSnapshot: Dispatch<SetStateAction<DesktopAppState | null>>;
+  readonly selectedWorkspace: WorkspaceRecord | undefined;
   readonly selectedSession: SessionRecord | undefined;
   readonly composerDraft: string;
   readonly setComposerDraft: Dispatch<SetStateAction<string>>;
@@ -57,6 +60,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     api,
     snapshot,
     setSnapshot,
+    selectedWorkspace,
     selectedSession,
     composerDraft,
     setComposerDraft,
@@ -92,14 +96,14 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     setSubmittedAttachmentIds((current) => (current === submittedIds ? EMPTY_ID_SET : current));
   };
 
-  /** What Stop is for on this page, which main may have moved to another thread already. */
+  /** The thread that this page shows. Main may have moved the window to another one already. */
+  const shown: WorkspaceSessionTarget | null =
+    selectedWorkspace && selectedSession
+      ? { workspaceId: selectedWorkspace.id, sessionId: selectedSession.id }
+      : null;
   const stopTarget: RunTarget | null =
-    snapshot && selectedSession?.status === "running"
-      ? {
-          workspaceId: snapshot.selectedWorkspaceId,
-          sessionId: selectedSession.id,
-          runId: selectedSession.runId,
-        }
+    shown && selectedSession?.status === "running"
+      ? { ...shown, runId: selectedSession.runId }
       : null;
   const stopCurrentRun = () => {
     if (!api || !stopTarget) return;
@@ -114,7 +118,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   const changedMessageIdRef = useRef<string | undefined>(undefined);
 
   const submitComposerDraft = (options: { readonly deliverAs?: "steer" | "followUp" } = {}) => {
-    if (!api || !selectedSession) {
+    if (!api || !shown || !selectedSession) {
       return;
     }
 
@@ -178,7 +182,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     };
     void (async () => {
       const { notSent } = await updateSnapshot(setSnapshot, () =>
-        api.submitComposer(text, {
+        api.submitComposer(shown, text, {
           editing,
           ...(selectedSession.status === "running"
             ? { deliverAs: options.deliverAs ?? "followUp" }
@@ -197,10 +201,10 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   const handlePickAttachments = () => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
-    void updateSnapshot(setSnapshot, () => api.pickComposerAttachments()).catch(
+    void updateSnapshot(setSnapshot, () => api.pickComposerAttachments(shown)).catch(
       (error: unknown) => {
         console.error("[renderer] pickComposerAttachments failed", error);
       },
@@ -208,10 +212,10 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   const handleRemoveAttachment = (attachmentId: string) => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
-    void updateSnapshot(setSnapshot, () => api.removeComposerAttachment(attachmentId)).catch(
+    void updateSnapshot(setSnapshot, () => api.removeComposerAttachment(shown, attachmentId)).catch(
       (error: unknown) => {
         console.error("[renderer] removeComposerAttachment failed", error);
       },
@@ -219,11 +223,11 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   const handleEditQueuedMessage = (messageId: string) => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
     flushComposerDraft();
-    void updateSnapshot(setSnapshot, () => api.editQueuedComposerMessage(messageId))
+    void updateSnapshot(setSnapshot, () => api.editQueuedComposerMessage(shown, messageId))
       .then(() => {
         composerRef.current?.focus();
       })
@@ -233,11 +237,11 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   const handleCancelQueuedEdit = () => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
     flushComposerDraft();
-    void updateSnapshot(setSnapshot, () => api.cancelQueuedComposerEdit())
+    void updateSnapshot(setSnapshot, () => api.cancelQueuedComposerEdit(shown))
       .then(() => {
         composerRef.current?.focus();
       })
@@ -247,11 +251,11 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   const handleRemoveQueuedMessage = (messageId: string) => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
     flushComposerDraft();
-    void updateSnapshot(setSnapshot, () => api.removeQueuedComposerMessage(messageId)).catch(
+    void updateSnapshot(setSnapshot, () => api.removeQueuedComposerMessage(shown, messageId)).catch(
       (error: unknown) => {
         console.error("[renderer] removeQueuedComposerMessage failed", error);
       },
@@ -259,10 +263,10 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   const handleSteerQueuedMessage = (messageId: string) => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
-    void updateSnapshot(setSnapshot, () => api.steerQueuedComposerMessage(messageId)).catch(
+    void updateSnapshot(setSnapshot, () => api.steerQueuedComposerMessage(shown, messageId)).catch(
       (error: unknown) => {
         console.error("[renderer] steerQueuedComposerMessage failed", error);
       },
@@ -294,10 +298,9 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   async function addAttachmentsToSessionComposer(files: File[]) {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
-    const sessionId = shownSessionIdRef.current;
     const valid = await readComposerAttachmentsFromFiles(
       files,
       snapshot?.composerAttachments ?? [],
@@ -305,9 +308,9 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     if (valid.length === 0) {
       return;
     }
-    // Main adds them to the thread that is shown now, which can be one of another project.
-    if (shownSessionIdRef.current !== sessionId) throw new Error(ADDED_TOO_LATE);
-    void updateSnapshot(setSnapshot, () => api.addComposerAttachments(valid)).catch(
+    // Nobody would see them land in a thread that is not shown any more.
+    if (shownSessionIdRef.current !== shown.sessionId) throw new Error(ADDED_TOO_LATE);
+    void updateSnapshot(setSnapshot, () => api.addComposerAttachments(shown, valid)).catch(
       (error: unknown) => {
         console.error("[renderer] addComposerAttachments failed", error);
       },
@@ -351,11 +354,11 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     }
     const activeElement = document.activeElement;
     if (activeElement === composerRef.current) {
-      if (!api) {
+      if (!api || !shown) {
         return;
       }
       void updateSnapshot(setSnapshot, () =>
-        api.addComposerAttachments([clipboardImage.attachment]),
+        api.addComposerAttachments(shown, [clipboardImage.attachment]),
       ).catch((error: unknown) => {
         console.error("[renderer] addComposerAttachments failed", error);
       });
@@ -373,11 +376,11 @@ export function useSessionComposer(params: UseSessionComposerParams) {
         event,
         api?.readClipboardImage,
         (clipboardImage) => {
-          if (!api) {
+          if (!api || !shown) {
             return;
           }
           void updateSnapshot(setSnapshot, () =>
-            api.addComposerAttachments([clipboardImage]),
+            api.addComposerAttachments(shown, [clipboardImage]),
           ).catch((error: unknown) => {
             console.error("[renderer] addComposerAttachments failed", error);
           });

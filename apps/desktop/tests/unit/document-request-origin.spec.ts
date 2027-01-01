@@ -59,6 +59,7 @@ function fixture(status: "idle" | "running") {
     runtimeForWorkspace: () => undefined,
     recordUserMessageRecency: () => true,
     publishSelectedTranscriptFor: () => {},
+    isSelectedSession: () => true,
     clearConversationError: () => {},
     hasOtherWindows: () => false,
     schedulePersistUiState: () => {},
