@@ -414,6 +414,7 @@ export const zhCN: Partial<Messages> = {
   "queued.unsure": "Mahoraga 在发送此消息时关闭，因此不知道它是否已发送。再次发送前请先检查。",
   "queued.send": "发送",
   "forkWindow.notDone": "未创建新会话。",
+  "forkWindow.unsure": "未创建新会话，因为无法确定这是哪条已保存的消息。请重启 Mahoraga 后再试。",
   "forkWindow.begun": "新会话已在创建中，准备好后会自动打开。",
   "historyWindow.notDone": "分支没有切换。",
   "historyWindow.begun": "分支已在切换中，完成后此窗口会关闭。",

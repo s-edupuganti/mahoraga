@@ -1,11 +1,16 @@
+import { appendFile, readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import {
   createNamedThread,
+  emitTestSessionEvent,
+  getDesktopState,
+  getSelectedTranscript,
   selectSession,
   triggerApplicationMenuItem,
   type DesktopHarness,
 } from "../helpers/electron-app";
 import { scriptedApp } from "../helpers/scripted-app";
+import { appendMessagesToSessionFile, sessionFilePathFromCatalog } from "../helpers/session-file";
 import type { ScriptedChatRequest } from "../helpers/scripted-openai-server";
 
 /**
@@ -140,13 +145,99 @@ test("a message on the new branch can be forked from", async () => {
   expect(told.at(-1)).toEqual([...upTo(1), ...said(4), "Question 6"]);
 });
 
-async function fork(text: string) {
+const forkWindow = () => window.getByTestId("fork-modal");
+
+async function pressFork(text: string) {
   const answer = transcript().locator(".timeline-item--assistant", { hasText: text });
   await answer.hover();
   await answer.getByTestId("fork-from-message").click();
-  await window.getByTestId("fork-modal-confirm").click();
-  await expect(window.getByTestId("fork-modal")).toHaveCount(0);
 }
+
+async function fork(text: string) {
+  await pressFork(text);
+  await window.getByTestId("fork-modal-confirm").click();
+  await expect(forkWindow()).toHaveCount(0);
+}
+
+async function selected() {
+  const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+    await getDesktopState(window);
+  return { workspaceId, sessionId };
+}
+
+const threads = async () =>
+  (await getDesktopState(window)).workspaces.flatMap(({ sessions }) => sessions).length;
+
+/** Another program goes back to an answer in the open thread, and goes on from there. */
+async function anotherGoesOn(from: string, texts: readonly [string, string]) {
+  const file = await sessionFilePathFromCatalog(app.userDataDir, await selected());
+  const lines = (await readFile(file, "utf8")).split("\n");
+  const line = lines.find((each) => each.includes(`"role":"assistant"`) && each.includes(from));
+  const { id: parentId } = JSON.parse(line!) as { readonly id: string };
+  const timestamp = new Date().toISOString();
+  const place = { type: "custom", id: "another", parentId, timestamp, customType: "another" };
+  await appendFile(file, `${JSON.stringify(place)}\n`);
+  await appendMessagesToSessionFile(file, [
+    { role: "user", text: texts[0] },
+    { role: "assistant", text: texts[1] },
+  ]);
+}
+
+test("a fork is of the answer that was chosen, not of what another program put in its place", async () => {
+  const before = await selected();
+  await pressFork("Answer to 2");
+  const other = ["Question 2, otherwise", "Another answer to 2"] as const;
+  await anotherGoesOn("Answer to 1", other);
+  await window.getByTestId("fork-modal-confirm").click();
+  await expect(forkWindow()).toHaveCount(0);
+  await expect(window.getByText("Nothing was forked, because this chat has changed")).toBeVisible();
+  // The chat as it is now, to choose from again. The very same place has the other answer.
+  const now = [...upTo(1), ...other];
+  await shows(now);
+  expect(await selected()).toEqual(before);
+  expect(await threads()).toBe(1);
+
+  await fork("Another answer to 2");
+  await expect.poll(threads).toBe(2);
+  await shows(now);
+});
+
+test("an answer that both branches have is forked, whatever came after it", async () => {
+  await pressFork("Answer to 1");
+  await anotherGoesOn("Answer to 1", ["Question 2, otherwise", "Another answer to 2"]);
+  await window.getByTestId("fork-modal-confirm").click();
+  await expect.poll(threads).toBe(2);
+  await shows(upTo(1));
+});
+
+test("an answer whose place in the saved chat is not known is not forked", async () => {
+  const { workspaceId, sessionId } = await selected();
+  await emitTestSessionEvent(harness, {
+    type: "assistantDelta",
+    sessionRef: { workspaceId, sessionId },
+    timestamp: new Date().toISOString(),
+    text: "Nobody saved this",
+  });
+  await expect
+    .poll(async () => JSON.stringify(await getSelectedTranscript(window)))
+    .toContain("Nobody saved this");
+  await pressFork("Nobody saved this");
+  await expect(window.getByTestId("extension-notice")).toContainText("Nothing was forked");
+  await expect(forkWindow()).toHaveCount(0);
+  expect(await threads()).toBe(1);
+});
+
+test("the fork window belongs to the thread it was opened in", async () => {
+  const garden = await selected();
+  await fork("Answer to 2");
+  await expect.poll(threads).toBe(2);
+  // Both threads have this answer, under the same ID.
+  await pressFork("Answer to 1");
+  await expect(forkWindow()).toBeVisible();
+  await window.evaluate((target) => globalThis.window.piApp!.selectSession(target), garden);
+  await shows(upTo(3));
+  await expect(forkWindow()).toHaveCount(0);
+});
 
 test("the history window opens where the thread is, and choosing nothing changes nothing", async () => {
   const isAt = async (text: string) => {

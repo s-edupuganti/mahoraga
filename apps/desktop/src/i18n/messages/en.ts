@@ -156,6 +156,8 @@ export const en = {
     "Mahoraga closed while this was being sent, so it is not known whether it was. Check before you send it again.",
   "queued.send": "Send",
   "forkWindow.notDone": "Nothing was forked.",
+  "forkWindow.unsure":
+    "Nothing was forked, because it is not certain which saved message this is. Restart Mahoraga and try again.",
   "forkWindow.begun": "The new thread is already being made. It opens when it is ready.",
   "historyWindow.notDone": "The branch was not switched.",
   "historyWindow.begun":
