@@ -1736,7 +1736,6 @@ export class SessionSupervisor {
     if (news?.aside) this.notify(record, "warning", news.aside);
     // Whoever shows the thread has all of it before a message goes on from there.
     await record.eventQueue;
-    if (isLeft(next)) throw new Error(CLOSED_MEANWHILE);
     await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
     await this.queueStep(record, (current) => this.fillPiQueue(record, current));
   }

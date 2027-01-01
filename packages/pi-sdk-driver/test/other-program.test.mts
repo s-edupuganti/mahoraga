@@ -424,14 +424,18 @@ await test("the model and level that were chosen here stay", async (t) => {
   const choice = { provider: "sent-test", modelId: "second" };
   await thread.driver().setSessionModel(thread.ref, choice);
   const other = thread.another();
+  await thread.driver().setSessionThinkingLevel(thread.ref, "high");
   other.manager.appendModelChange("sent-test", "scripted");
+  other.manager.appendThinkingLevelChange("low");
   other.says("two", "Answer there");
   await thread.send("three");
   const { model } = thread.session();
   assert.deepEqual({ provider: model?.provider, modelId: model?.id }, choice);
   await until(() => thread.snapshot()?.config?.modelId === "second");
+  assert.equal((await stateOf(thread)).level, "high");
   await thread.restart();
   assert.equal(thread.session().model?.id, "second");
+  assert.equal(thread.session().thinkingLevel, "high");
 });
 
 await test("a new name, model or summary here does not hide what was added", async (t) => {
@@ -463,14 +467,14 @@ await test("the history shows what was added, and a switch there works", async (
 });
 
 /** Has something happen, once, when the thread is being opened again and was read already. */
-function whenOpenedAgain(thread: Awaited<ReturnType<typeof openThread>>, then: () => void) {
+function whenOpenedAgain(thread: Awaited<ReturnType<typeof openThread>>, then: () => unknown) {
   const { supervisor } = thread.driver() as unknown as {
     supervisor: { createAgentSessionRuntimeImpl: (options: unknown) => Promise<unknown> };
   };
   const create = supervisor.createAgentSessionRuntimeImpl;
   supervisor.createAgentSessionRuntimeImpl = async (options) => {
     supervisor.createAgentSessionRuntimeImpl = create;
-    then();
+    await then();
     return create(options);
   };
 }
@@ -612,7 +616,9 @@ for (const [what, { make, then }] of Object.entries(CHANGES)) {
     const thread = await endingThread(t);
     thread.goOnElsewhere();
     let changed: Promise<void> | undefined;
-    whenOpenedAgain(thread, () => (changed = make(thread)));
+    whenOpenedAgain(thread, () => {
+      changed = make(thread);
+    });
     const sending = thread.sending("three");
     await thread.ending.arrived;
     await changed;
@@ -667,6 +673,10 @@ await test("what an extension itself changes or says as it ends stays too", asyn
   });
   thread.goOnElsewhere();
   thread.ending.release();
+  // It opens the thread again, and changes nothing else.
+  await thread.driver().canSendAgain(thread.ref, "none");
+  const known = thread.session().messages.map((each) => "content" in each && each.content);
+  assert.ok(known.includes("Last words"));
   assert.equal(await thread.sending("three"), "sent");
   assert.deepEqual(await stateOf(thread), {
     name: "Name at the end",
@@ -674,8 +684,6 @@ await test("what an extension itself changes or says as it ends stays too", asyn
     level: "medium",
   });
   assert.deepEqual(await thread.both(), WITH_THREE);
-  const told = thread.session().messages.map((message) => "content" in message && message.content);
-  assert.ok(told.includes("Last words"));
 });
 
 await test("two changes at once wait for the same opening", async (t) => {
@@ -737,16 +745,14 @@ await test("a thread that is closed or removed while it is opened again is let g
       const letGo = () =>
         how === "closed" ? thread.close() : thread.driver().removeWorkspace(thread.ref.workspaceId);
       thread.goOnElsewhere();
-      let gone: Promise<void> | undefined;
-      if (when === "being read") whenOpenedAgain(thread, () => (gone = letGo()));
+      if (when === "being read") whenOpenedAgain(thread, letGo);
       const sending = thread.sending("three");
       if (when === "ending") {
         await thread.ending.arrived;
-        gone = letGo();
+        await letGo();
       }
       thread.ending.release();
       assert.match(await sending, /was closed meanwhile/, `${when}, ${how}`);
-      await gone;
       assert.equal(thread.asked.length, 1);
       assert.equal(existsSync(`${thread.path}.lease`), false, `${when}, ${how}`);
       if (how === "removed") continue;
