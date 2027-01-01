@@ -41,14 +41,17 @@ export const NO_ANSWER = /^MCP (?:request aborted|request timed out|connection c
 const MAY_HAVE_ACTED =
   "This screen step was ended before it was done, and it may have acted. Nobody knows how far it got. The screen driver starts again with the next step. Read the window again before you go on, and do not repeat the step unseen.";
 
+const NEVER_SENT =
+  "Stopped while the screen driver was starting again, so this step was never sent. Nothing was done on the screen.";
+
 /** Numbers the starts of a thread. Pi keeps a server whose settings are the same. */
 const START_NUMBER = "MAHORAGA_SCREEN_START";
 
 /**
  * Gives a thread the driver's tools once it uses the screen. Pi starts the helper when its server is
  * registered and ends it with the session, so a thread that never uses the screen has none. When a
- * step is stopped, Pi tells the helper, which ends itself and the driver. Pi starts a new one for
- * the next step.
+ * step is stopped, Pi tells the helper, which ends the driver and then itself. Pi starts a new one
+ * for the next step.
  */
 export function createBuiltInScreenExtension(
   driver: Pick<BuiltInScreenDriver, "state" | "subscribe">,
@@ -60,6 +63,8 @@ export function createBuiltInScreenExtension(
     let registered: number | undefined;
     let starts = 0;
     let settled: (() => void) | undefined;
+    /** Pi's servers right after the latest start, in the words in which Pi tells of that change. */
+    let change = "";
     const apply = (state: BuiltInScreenState) => {
       const ready = state.status === "ready";
       if (ready !== offered) {
@@ -79,6 +84,7 @@ export function createBuiltInScreenExtension(
           toolExposure: Object.fromEntries(HIDDEN_TOOLS.map((tool) => [tool, "hidden"])),
           timeout: ANSWER_LIMIT_SECONDS,
         });
+        change = JSON.stringify(pi.getMcpServers());
       } else if (registered !== undefined) {
         registered = undefined;
         pi.unregisterMcpServer(BUILT_IN_SCREEN_SERVER_NAME);
@@ -133,20 +139,44 @@ export function createBuiltInScreenExtension(
       apply(driver.state());
     });
     // Pi connects in its own handler, which comes first. After that the tools are there, or never.
+    // A change of another server is told while ours still connects.
     pi.on("mcp_servers_change", ({ servers }) => {
-      const ours = servers.find(({ name }) => name === BUILT_IN_SCREEN_SERVER_NAME)?.config;
-      if (ours && "env" in ours && ours.env?.[START_NUMBER] === String(starts)) settled?.();
+      if (JSON.stringify(servers) === change) settled?.();
     });
-    pi.on("tool_result", ({ toolName, input, isError, content }) => {
+    // Pi registers the driver's tools anew each time it has connected, and sends a step only then.
+    const connection = () => pi.getAllTools().find(({ name }) => name === START_TOOL)?.parameters;
+    const steps = new Map<string, { before: unknown; waiting: boolean; done(): void }>();
+    pi.on("tool_call", ({ toolCallId, toolName }, { signal }) => {
+      if (builtInScreenTool(toolName) === undefined) return;
+      const before = connection();
+      const stop = () => (step.waiting = connection() === before);
+      const done = () => signal?.removeEventListener("abort", stop);
+      const step = { before, waiting: false, done };
+      steps.set(toolCallId, step);
+      signal?.addEventListener("abort", stop, { once: true });
+    });
+    pi.on("tool_result", ({ toolCallId, toolName, input, isError, content }) => {
+      const step = steps.get(toolCallId);
+      steps.delete(toolCallId);
+      step?.done();
       const tool = builtInScreenTool(toolName);
       if (tool === undefined || !isError || builtInScreenStepKind(tool, input) === "observe") {
         return undefined;
       }
       const unanswered = content.some((part) => part.type === "text" && NO_ANSWER.test(part.text));
+      if (!unanswered) return undefined;
+      // Pi goes on connecting after Stop, and then sends nothing. So the connection is a new one, and
+      // was not there yet at Stop.
+      const neverSent = step?.waiting === true && connection() !== step.before;
+      // Without Pi's words, which count as a step that got no answer.
+      if (neverSent) return { content: [{ type: "text", text: NEVER_SENT }] };
       // First, because a row has place for the start only.
-      return unanswered
-        ? { content: [{ type: "text", text: MAY_HAVE_ACTED }, ...content] }
-        : undefined;
+      return { content: [{ type: "text", text: MAY_HAVE_ACTED }, ...content] };
+    });
+    // A step that was refused has no result.
+    pi.on("turn_end", () => {
+      for (const { done } of steps.values()) done();
+      steps.clear();
     });
     // The tools this took from the model. Unknown when Pi has just restored a thread's own list,
     // which lacks what an earlier run took.

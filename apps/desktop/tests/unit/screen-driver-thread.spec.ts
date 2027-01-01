@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
-import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "@playwright/test";
 import { BUILT_IN_SCREEN_TOOLS, builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { openScreenThread, type ScreenThread } from "../helpers/screen-thread";
@@ -128,6 +128,67 @@ test("Stop while the driver starts ends it, and the next try starts another", as
   await thread.use("start_session", "list_windows");
   expect(thread.results().at(-1)).toBe("list_windows is done");
   await expect.poll(() => stillRunning(folder).length, { timeout: 20_000 }).toBe(2);
+});
+
+test("a step that Stop kept from being sent has not acted, and the next one that is stopped may have", async () => {
+  await thread.use("start_session");
+  const stopInAStep = async () => {
+    const [started, done] = [driversStarted(folder).length, stepsDone(folder)];
+    const batch = thread.use("run_steps");
+    await expect.poll(() => stepsDone(folder), { timeout: 20_000 }).toBeGreaterThan(done);
+    await thread.session.abort();
+    await batch;
+    await noneRuns();
+    expect(thread.results().at(-1)).toContain(MAY_HAVE_ACTED);
+    return started;
+  };
+  // The second one starts the driver itself, and is stopped once it has been sent.
+  await stopInAStep();
+  await stopInAStep();
+
+  for (const [tool, answer] of [
+    ["click", /^Stopped .+ this step was never sent\. Nothing was done on the screen\.$/],
+    ["list_windows", /^MCP request aborted/],
+  ] as const) {
+    const started = driversStarted(folder).length;
+    file("slow");
+    const waiting = thread.use(tool);
+    await expect.poll(() => driversStarted(folder).length, { timeout: 20_000 }).toBe(started + 1);
+    const stopped = thread.session.abort();
+    rmSync(join(folder, "slow"));
+    await Promise.all([stopped, waiting]);
+    expect(thread.results().at(-1)).toMatch(answer);
+    // The driver that started meanwhile is used by the next step, and that one is sent.
+    expect(await stopInAStep()).toBe(started + 1);
+  }
+});
+
+test("another server that changes while the driver starts does not make the start look failed", async () => {
+  await thread.close();
+  let api: ExtensionAPI | undefined;
+  const told: string[] = [];
+  thread = await openScreenThread(folder, join(folder, "helper"), (pi) => {
+    api = pi;
+    // After the screen's own part has heard of the same change.
+    pi.on("mcp_servers_change", ({ servers }) => {
+      told.push(servers.map(({ name }) => name).join());
+    });
+  });
+  const other = { command: join(folder, "not there") };
+  api?.registerMcpServer("from_before", other);
+  await expect.poll(() => told, { timeout: 20_000 }).toEqual(["from_before"]);
+  file("slow");
+  const first = thread.use("start_session", "click");
+  await expect.poll(() => driversStarted(folder).length, { timeout: 20_000 }).toBe(1);
+  api?.registerMcpServer("new", other);
+  await expect.poll(() => told.length, { timeout: 20_000 }).toBe(2);
+  api?.unregisterMcpServer("from_before");
+  await expect.poll(() => told.length, { timeout: 20_000 }).toBe(3);
+  expect(thread.results()).toEqual([]);
+  rmSync(join(folder, "slow"));
+  await first;
+  expect(thread.results().at(-1)).toBe("click is done");
+  expect(driversStarted(folder)).toHaveLength(1);
 });
 
 test("a helper that refuses is said once it is tried, and tried again later", async () => {
