@@ -108,7 +108,7 @@ for (const [scenario, handoff, parent, parentStatus, child, childStatus] of [
       ]);
       await expect(actions.locator(".timeline-tool__meta-inline")).toHaveText([
         new RegExp(childStatus + "$"),
-        ...(held ? [/failed$/, /failed$/] : []),
+        ...(held ? [/Not run$/, /Not run$/] : []),
       ]);
       await expect(window.getByTestId("extension-dialog")).toHaveCount(0);
       await checkReceiver();

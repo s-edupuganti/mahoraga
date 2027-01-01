@@ -134,7 +134,7 @@ test("the agent cannot change its own settings without a yes, at write or at dri
       await expect(transcript).toContainText("Left alone.");
       expect(await savedLevel()).toBe("write");
       await expect(rows).toHaveCount(2);
-      await expect(rows.nth(1)).toContainText("failed");
+      await expect(rows.nth(1)).toContainText("You said no");
       await rows.nth(1).getByRole("button").first().click();
       await expect(rows.nth(1)).toContainText("The user said no to this shell step.");
     });
@@ -146,7 +146,7 @@ test("the agent cannot change its own settings without a yes, at write or at dri
       ).toBeVisible();
       await dialog.getByTestId("extension-dialog-cancel").click();
       await expect(rows).toHaveCount(3);
-      await expect(rows.nth(2)).toContainText("failed");
+      await expect(rows.nth(2)).toContainText("You said no");
       await expect(transcript.locator("[data-undo-mark]")).toHaveCount(0);
       expect(existsSync(mcpPath)).toBe(false);
     });
