@@ -295,6 +295,81 @@ test("what was written is kept beside a task that says the same or nearly the sa
   await expect(field("title")).toHaveValue("");
 });
 
+test("what was written on an earlier day is gone once it is saved as it is", async () => {
+  await open();
+  await openNew();
+  await field("title").fill("From yesterday");
+  await field("instruction").fill("Say hello");
+  await leave();
+  await window.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now() + 24 * 60 * 60 * 1000;
+  });
+  await openNew();
+  await expect(form()).toContainText(KEPT);
+  await save().click();
+  await expect(row("From yesterday")).toBeVisible();
+  await openNew();
+  await expect(field("title")).toHaveValue("");
+});
+
+test("what was written for another folder is gone once it is saved for a thread", async () => {
+  const other = await makeWorkspace("other-folder");
+  harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspace, other],
+    testMode: "background",
+  });
+  window = await harness.firstWindow();
+  await createNamedThread(window, "The thread");
+  const { selectedSessionId, selectedWorkspaceId, workspaces } = await getDesktopState(window);
+  const folder = workspaces.find(({ id }) => id !== selectedWorkspaceId)!.id;
+  await openNew();
+  await field("title").fill("For the other folder");
+  await field("instruction").fill("Say hello");
+  await field("workspace").selectOption(folder);
+  await leave();
+  await window.getByRole("button", { name: /^The thread/ }).click();
+  await openFromThread();
+  // Only a look at it does not change the folder that was chosen.
+  await leave();
+  await openNew();
+  await expect(field("workspace")).toHaveValue(folder);
+  await leave();
+  await window.getByRole("button", { name: /^The thread/ }).click();
+  await openFromThread();
+  await expect(field("workspace")).toHaveValue(selectedWorkspaceId);
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  expect((await tasks()).map(({ target }) => target)).toEqual([
+    { kind: "existing-thread", workspaceId: selectedWorkspaceId, sessionId: selectedSessionId },
+  ]);
+  await openNew();
+  await expect(field("title")).toHaveValue("");
+});
+
+test("changes that are saved as they are on a changed task do not come back", async () => {
+  await open();
+  await makeTask("First");
+  await openTask("First");
+  await field("title").fill("First, by me");
+  await leave();
+  const [{ id } = { id: "" }] = await tasks();
+  const byAgent = (patch: { title?: string; instruction?: string }) =>
+    window.evaluate(([id, patch]) => globalThis.window.piApp?.updateScheduledTask(id, patch), [
+      id,
+      patch,
+    ] as const);
+  await byAgent({ instruction: "By the agent" });
+  await openTask("First");
+  await expect(form()).toContainText(KEPT_CHANGES);
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  await byAgent({ title: "First, by the agent" });
+  await openTask("First, by the agent");
+  await expect(field("title")).toHaveValue("First, by the agent");
+  await expect(form()).not.toContainText("last time");
+});
+
 test("a form that cannot be stored says so, is there again, and can be saved", async () => {
   await open();
   await openNew();

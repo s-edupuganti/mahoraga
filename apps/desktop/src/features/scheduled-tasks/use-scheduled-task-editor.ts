@@ -24,6 +24,8 @@ interface OpenEditor {
   /** Another one for each time it is opened, so that it never goes on with the fields of another. */
   readonly id: number;
   readonly opened: OpenTaskForm;
+  /** What was kept then. The form can show it with another time, folder or thread. */
+  readonly kept?: OpenTaskForm;
   readonly submitting?: boolean;
   /** Whether it was closed too late to take the save back. */
   readonly hasBegun?: boolean;
@@ -73,6 +75,7 @@ export function useScheduledTaskEditor({
     setOpen({
       editor,
       id: timesOpened.current,
+      kept,
       opened: saved
         ? openTask(saved, kept)
         : openNewTask(
@@ -83,9 +86,20 @@ export function useScheduledTaskEditor({
     });
   };
 
-  const startOver = () => {
+  /** Whether what is kept is of this editor, or nothing. Another window can have written since. */
+  const isOwn = ({ editor, kept }: OpenEditor, form: TaskForm) => {
+    const taskId = taskIdOf(editor);
+    return (
+      !readKeptForm(taskId) ||
+      isStillKept(taskId, form) ||
+      (kept !== undefined && isStillKept(taskId, kept.form))
+    );
+  };
+
+  /** What another window wrote since is shown then, and not dropped unseen. */
+  const startOver = (form: TaskForm) => {
     if (!open) return;
-    forgetForm(taskIdOf(open.editor));
+    if (isOwn(open, form)) forgetForm(taskIdOf(open.editor));
     openEditor({ ...open.editor });
   };
 
@@ -112,8 +126,8 @@ export function useScheduledTaskEditor({
     const taskId = taskIdOf(editor);
     const input = inputOf(form, taskOf(editor));
     const sent = { start, form, tasksBefore: tasks.map(({ id }) => id) };
-    if (!taskId) keepForm(taskId, sent);
-    /** What was written since stays as it is. */
+    if (isOwn(open, form)) keepForm(taskId, sent);
+    /** What another window wrote, before or since, stays as it is. */
     const settle = (isSaved: boolean) => {
       if (!isStillKept(taskId, form)) return;
       if (isSaved) forgetForm(taskId);

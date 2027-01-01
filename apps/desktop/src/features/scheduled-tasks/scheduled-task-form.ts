@@ -36,7 +36,7 @@ export type TaskFormProblems = { readonly [Field in keyof TaskForm]?: MessageKey
 export interface OpenTaskForm {
   readonly start: TaskForm;
   readonly form: TaskForm;
-  /** For a new task of which Create was pressed: the tasks that were there before it. */
+  /** Once it was sent to be saved: the tasks that were there before. Only a new task needs it. */
   readonly tasksBefore?: readonly string[];
 }
 

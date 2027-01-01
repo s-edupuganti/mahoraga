@@ -544,6 +544,90 @@ test("a save does not drop what is written in another window meanwhile", async (
   await expect(taskTitle(second)).toHaveValue("The second");
 });
 
+for (const end of ["goes through", "is taken back"])
+  test(`a save that ${end} leaves what another window wrote before it`, async () => {
+    const second = await openWindow();
+    await second.getByTestId("sidebar-scheduled").click();
+    const openSecond = async () => {
+      await second.getByTestId("scheduled-task-create").click();
+      await second.getByTestId("scheduled-task-setup-manually").click();
+    };
+    await start("/work");
+    await openTask();
+    await taskTitle().fill("Of the first");
+    await window.getByTestId("scheduled-task-instruction").fill("Say hello");
+    await openSecond();
+    await expect(taskTitle(second)).toHaveValue("Of the first");
+    await taskTitle(second).fill("Of the second");
+    await second.keyboard.press("Escape");
+    await expect(editor(second)).toHaveCount(0);
+
+    await window.getByTestId("scheduled-task-save").click();
+    if (end === "is taken back") await window.keyboard.press("Escape");
+    else await finish();
+    await expect(editor()).toHaveCount(0);
+    if (end === "is taken back") await finish();
+    await whenDone(window);
+    expect(await tasks()).toEqual(end === "is taken back" ? [] : ["Of the first"]);
+    await openSecond();
+    await expect(taskTitle(second)).toHaveValue("Of the second");
+  });
+
+test("a save that is taken back is kept when another window emptied the form before it", async () => {
+  const second = await openWindow();
+  await second.getByTestId("sidebar-scheduled").click();
+  await start("/work");
+  await openTask();
+  await taskTitle().fill("Of the first");
+  await window.getByTestId("scheduled-task-instruction").fill("Say hello");
+  await second.getByTestId("scheduled-task-create").click();
+  await second.getByTestId("scheduled-task-setup-manually").click();
+  await editor(second).getByRole("button", { name: "Start over" }).click();
+  await expect(taskTitle(second)).toHaveValue("");
+
+  await window.getByTestId("scheduled-task-save").click();
+  await window.keyboard.press("Escape");
+  await expect(editor()).toHaveCount(0);
+  await finish();
+  await whenDone(window);
+  await openTask();
+  await expect(taskTitle()).toHaveValue("Of the first");
+});
+
+test("starting over, or saving a change, leaves what another window wrote since", async () => {
+  await saveTask("The task");
+  await expect(editor()).toHaveCount(0);
+  const second = await openWindow();
+  await second.getByTestId("sidebar-scheduled").click();
+  const row = second.getByTestId("scheduled-task-row");
+  const openSecond = () => row.getByRole("button", { name: "The task" }).first().click();
+  const writeSecond = async (title: string) => {
+    await openSecond();
+    await taskTitle(second).fill(title);
+    await second.keyboard.press("Escape");
+    await expect(editor(second)).toHaveCount(0);
+  };
+  await openTask();
+  await taskTitle().fill("Of the first");
+  await window.keyboard.press("Escape");
+  await openTask();
+  await writeSecond("Of the second");
+  // It is shown first, and then it can be dropped as well.
+  const undo = editor().getByRole("button", { name: "Undo the changes" });
+  await undo.click();
+  await expect(taskTitle()).toHaveValue("Of the second");
+  await undo.click();
+  await expect(taskTitle()).toHaveValue("The task");
+
+  await taskTitle().fill("The task of the first");
+  await writeSecond("Of the second again");
+  await window.getByTestId("scheduled-task-save").click();
+  await expect(editor()).toHaveCount(0);
+  expect(await tasks()).toEqual(["The task of the first"]);
+  await openTask();
+  await expect(taskTitle()).toHaveValue("Of the second again");
+});
+
 test("also over the list of tasks it says that a task was not saved", async () => {
   const second = await openWindow();
   await second.getByTestId("sidebar-scheduled").click();

@@ -31,7 +31,7 @@ interface ScheduledTaskEditorProps {
   readonly hasBegun?: boolean;
   readonly error?: string;
   readonly onClose: () => void;
-  readonly onStartOver: () => void;
+  readonly onStartOver: (form: TaskForm) => void;
   readonly onSubmit: (form: TaskForm) => void;
   readonly onOpenChat?: (target: { workspaceId: string; sessionId: string }) => void;
 }
@@ -174,7 +174,7 @@ export function ScheduledTaskEditor({
               className="button button--secondary"
               type="button"
               disabled={submitting}
-              onClick={onStartOver}
+              onClick={() => onStartOver(form)}
             >
               {task ? t("taskEditor.undoChanges") : t("taskEditor.startOver")}
             </button>
