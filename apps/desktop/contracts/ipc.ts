@@ -248,6 +248,7 @@ export const desktopIpc = {
   toggleWindowMaximize: "pi-gui:toggle-window-maximize",
   minimizeWindow: "pi-gui:minimize-window",
   closeWindow: "pi-gui:close-window",
+  searchThreads: "pi-gui:search-threads",
   listWorkspaceFiles: "pi-gui:list-workspace-files",
   readWorkspaceFile: "pi-gui:read-workspace-file",
   revealWorkspaceFile: "pi-gui:reveal-workspace-file",
@@ -413,6 +414,29 @@ export function formatShortcut(
 
 export function getSidePanelToggleShortcutLabel(platform: NodeJS.Platform): string {
   return platform === "darwin" ? "⌘⌥B" : "Ctrl+Alt+B";
+}
+
+/** The newest message in a thread that has the words of a search. */
+export interface ThreadSearchHit extends WorkspaceSessionTarget {
+  /** Its ID in the thread's file. */
+  readonly messageId: string;
+  readonly createdAt: string;
+  /** The sentence around the words, which are in the middle as they are written there. */
+  readonly excerpt: readonly [before: string, words: string, after: string];
+}
+
+export interface ThreadSearchAnswer {
+  readonly hits: readonly ThreadSearchHit[];
+  /** Whether every thread was looked through. */
+  readonly done: boolean;
+  /** How many threads could not be read. */
+  readonly unreadable: number;
+}
+
+/** What a search for these words finds: them, next to each other, in any case. */
+export function searchPattern(words: string): RegExp | undefined {
+  const parts = words.match(/\S+/g)?.map((word) => word.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"));
+  return parts && new RegExp(parts.join("\\s+"), "giu");
 }
 
 // A state push leaves out the model catalog (`runtimeByWorkspace`) when it is unchanged
@@ -1044,6 +1068,11 @@ export interface PiDesktopApi {
     readonly state: DesktopAppState;
     readonly result: NavigateSessionTreeResult;
   } | null>;
+  /**
+   * Looks for these words in what people and agents said in every thread. It answers soon with what
+   * it has: until `done`, ask again with the same words for more. Nobody asking ends the search.
+   */
+  searchThreads(words: string): Promise<ThreadSearchAnswer>;
   listWorkspaceFiles(
     workspaceId: string,
     options?: { readonly force?: boolean },
