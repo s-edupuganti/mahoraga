@@ -2040,6 +2040,8 @@ export class SessionSupervisor {
     if (!auth.ok) {
       throw new Error(auth.error);
     }
+    // Nobody asked for a closed thread to be opened for this, and its file can be somebody else's.
+    if (record.closed || !record.session || this.leasesClosed) throw new Error(CLOSED_MEANWHILE);
     // The thread has been opened again since, or is just now.
     if (record.opening || record.session !== session) {
       return this.setSessionModel(sessionRef, selection);

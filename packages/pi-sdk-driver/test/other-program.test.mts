@@ -794,8 +794,8 @@ await test("a thread that is closed while its extensions start anew gives its le
   assert.deepEqual(await thread.both(), WITH_THREE);
 });
 
-await test("a model whose key is still being looked up goes to the new session", async (t) => {
-  const thread = await endingThread(t);
+/** Holds the key of the next model that is chosen back. */
+function slowKey(t: TestContext, thread: Awaited<ReturnType<typeof openThread>>) {
   const { modelRuntime } = thread.session();
   const lookingUp = pause(t);
   const getAuth = modelRuntime.getAuth.bind(modelRuntime);
@@ -803,6 +803,12 @@ await test("a model whose key is still being looked up goes to the new session",
     await lookingUp.here();
     return getAuth(...args);
   }) as typeof getAuth;
+  return lookingUp;
+}
+
+await test("a model whose key is still being looked up goes to the new session", async (t) => {
+  const thread = await endingThread(t);
+  const lookingUp = slowKey(t, thread);
   const changing = CHANGES.model!.make(thread);
   await lookingUp.arrived;
   thread.goOnElsewhere();
@@ -812,6 +818,32 @@ await test("a model whose key is still being looked up goes to the new session",
   await changing;
   assert.deepEqual(await stateOf(thread), { ...BEFORE, model: "second" });
 });
+
+const GIVING_UP: Record<
+  string,
+  (thread: Awaited<ReturnType<typeof openThread>>) => Promise<unknown>
+> = {
+  closed: (thread) => thread.close(),
+  "closed with its project": (thread) => thread.driver().removeWorkspace(thread.ref.workspaceId),
+  "given back as the app quits": (thread) => {
+    thread.stopSending();
+    return thread.driver().releaseSessionLeases();
+  },
+};
+
+for (const [how, giveUp] of Object.entries(GIVING_UP))
+  await test(`a model whose key comes only after the thread was ${how} changes nothing`, async (t) => {
+    const thread = await openThread(t);
+    const lookingUp = slowKey(t, thread);
+    const changing = CHANGES.model!.make(thread);
+    await lookingUp.arrived;
+    await giveUp(thread);
+    const text = readFileSync(thread.path, "utf8");
+    lookingUp.release();
+    await assert.rejects(changing, /was closed meanwhile/);
+    assert.equal(readFileSync(thread.path, "utf8"), text);
+    assert.equal(existsSync(`${thread.path}.lease`), false);
+  });
 
 await test("a switch to another branch that an extension still looks at is not broken off", async (t) => {
   const looking = pause(t);
