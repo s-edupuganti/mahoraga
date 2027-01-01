@@ -5,6 +5,7 @@ Users create local on-device schedules from the Scheduled sidebar, a thread menu
 ## Sub-features
 
 - `scheduled-list`: open Scheduled, create a manual task, filter Active, persist after restart.
+- `scheduled-form`: what is written in the form is there again after it was closed in any way, after another page and after a restart, until it is saved or emptied. Create can always be pressed, and says beside each field what is missing.
 - `scheduled-interview`: Create with pi prefills the interview draft and does not send.
 - `scheduled-fire`: a due task sends its instruction and labels **Sent by scheduled task**.
 - `scheduled-tool`: `create_scheduled_task` / `list_scheduled_tasks` / `update_scheduled_task` mutate the same records. Settings > Skills and extensions > Extensions > pi-gui tools has an "Enable Scheduled tasks" switch; off, the agent has no scheduled-task tools. No spec turns it off.
@@ -23,6 +24,7 @@ Preconditions: isolated profile and fixture folder. Core coverage is credential-
 
 - **Run:** `PI_APP_TEST_LANE=core PI_APP_REAL_AUTH=0 pnpm --filter @pi-gui/desktop run test:e2e:runner -- apps/desktop/tests/core/scheduled-tasks.spec.ts apps/desktop/tests/core/scheduled-task-runtime-tools.spec.ts`. The core spec calls `list_scheduled_tasks` during a fired run; the unit spec covers list and Pause mid-run. Delete mid-run is not covered. No `prove.sh` lane drives scheduled tasks.
 - **List/create:** click Scheduled, Set up manually, fill title and instruction, Create. Active should show the row and next-run copy. Pause, then restart the same profile.
+- **Form:** `scheduled-task-form.spec.ts` drives it, also in Chinese and in a narrow window. What is kept lives in the renderer's `localStorage`, one entry for a new task and one for each task that is changed. A save that is taken back is in `waiting-windows.spec.ts`.
 - **Interview:** Create with pi. Composer must contain the interview prompt and the transcript must have no assistant row.
 - **Fire:** bind a due once/interval task to the selected thread, call the test-mode fire hook, require `sent-by-scheduled-task`.
 - **Tool:** `runScheduledTaskRuntimeTool` with `create_scheduled_task`, then `list_scheduled_tasks`. The snapshot must contain the new task id. No Electron spec calls `update_scheduled_task`; unit `apps/desktop/tests/unit/app-store-scheduled-tasks.spec.ts` covers it (schedule merges) and claim-before-delivery, via (from the repo root) `pnpm exec playwright test -c apps/desktop/playwright.config.ts apps/desktop/tests/unit/app-store-scheduled-tasks.spec.ts`. The test hook bypasses the pi-gui tools switch.
@@ -31,7 +33,7 @@ This is fixture-backed Electron proof, not real-provider interview execution. A 
 
 ## Gotchas
 
-- Tasks run only while pi-gui is open on this device.
+- Tasks run only while the app is open on this device. One that was missed runs once at the next start.
 - Fire of `new-thread` must not steal the selected session.
 - Pause, Delete and agent tools must not hang while a fired run is in progress.
 - Fire must not clear composer drafts, attachments, or queued follow-up edits.
