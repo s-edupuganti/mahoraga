@@ -462,7 +462,8 @@ export const zhCN: Partial<Messages> = {
   "modelFailure.declined": "{provider} 拒绝回答此消息。请换一种说法。",
   "modelFailure.unknown": "没有收到回答，Mahoraga 无法识别原因。",
   "modelFailure.retrying": "Mahoraga 正在自动重试…",
-  "modelFailure.stepsDone": "上面的步骤已完成，因此不会再次发送你的消息。请写下接下来要做什么。",
+  "modelFailure.stepsDone":
+    "智能体已经开始为你的消息执行步骤，因此不会再次发送。请写下接下来要做什么。",
   "modelFailure.sendAgain": "重新发送",
   "modelFailure.openProviders": "打开“提供方”",
   "modelFailure.details": "详细信息",

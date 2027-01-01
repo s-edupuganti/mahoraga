@@ -544,7 +544,7 @@ export const en = {
   "modelFailure.unknown": "No answer came, for a reason that Mahoraga does not recognize.",
   "modelFailure.retrying": "Mahoraga is trying again by itself…",
   "modelFailure.stepsDone":
-    "The steps above are done, so your message is not sent again. Write what should happen next.",
+    "The agent had already begun steps for your message, so it is not sent again. Write what should happen next.",
   "modelFailure.sendAgain": "Send again",
   "modelFailure.openProviders": "Open Providers",
   "modelFailure.details": "Details",

@@ -300,7 +300,7 @@ test("after a step was done the message is not offered again", async () => {
     await thread.send("Look at this");
     const row = () => thread.failure().locator("p");
     const words =
-      "Acme AI did not accept your key or sign-in. Check it in Providers. The steps above are done, so your message is not sent again. Write what should happen next.";
+      "Acme AI did not accept your key or sign-in. Check it in Providers. The agent had already begun steps for your message, so it is not sent again. Write what should happen next.";
     await expect(row()).toHaveText(words);
     await expect(thread.sendAgain()).toHaveCount(0);
     await thread.restart();
