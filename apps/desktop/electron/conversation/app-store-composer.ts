@@ -938,6 +938,8 @@ async function resendWithModel(
     await store.ensureSessionReady(sessionRef);
     // An extension can have gone to another branch, which only the driver knows.
     const canSend = await store.driver.canSendAgain(sessionRef, failure);
+    // To tell, it can have opened the thread again with what another program added.
+    await store.newsShown(sessionRef);
     if (!canSend || !unansweredMessage(rows(), failure)) throw new Error(NOT_LAST);
     const config = store.conversationState.sessionConfigBySession.get(key);
     if (config?.provider !== provider || config.modelId !== modelId) {
@@ -1152,11 +1154,14 @@ async function sendMessageToSession(
   } catch (error) {
     if (!isMessageSent(error)) {
       const transcript = store.conversationState.transcriptCache.get(key) ?? [];
+      // They are there already if the thread was shown anew meanwhile.
+      const isBack = again !== undefined && transcript.some(({ id }) => id === again);
       store.conversationState.transcriptCache.set(
         key,
-        transcript.flatMap((message) =>
-          message.id === optimisticMessageId ? rows.slice(kept) : [message],
-        ),
+        transcript.flatMap((message) => {
+          if (message.id !== optimisticMessageId) return [message];
+          return isBack ? [] : rows.slice(kept);
+        }),
       );
       store.publishSelectedTranscriptFor(sessionRef);
     }

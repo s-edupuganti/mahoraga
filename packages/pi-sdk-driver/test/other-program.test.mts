@@ -16,7 +16,7 @@ const textOf = (content: unknown): string =>
     ? content
     : (content as readonly { readonly text?: string }[]).map(({ text }) => text ?? "").join("");
 
-const answerOf = (text: string, stopReason: "stop" | "toolUse" = "stop") => ({
+const answerOf = (text: string, stopReason: "stop" | "toolUse" | "error" = "stop") => ({
   role: "assistant" as const,
   content: [{ type: "text" as const, text }],
   api: "openai-completions" as const,
@@ -31,6 +31,7 @@ const answerOf = (text: string, stopReason: "stop" | "toolUse" = "stop") => ({
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   },
   stopReason,
+  ...(stopReason === "error" ? { errorMessage: "401: refused" } : {}),
   timestamp: Date.now(),
 });
 
@@ -54,7 +55,7 @@ async function openThread(t: TestContext, extension?: Parameters<typeof setUp>[1
       const manager = SessionManager.open(file);
       const ask = (content: string) =>
         manager.appendMessage({ role: "user", content, timestamp: Date.now() });
-      const answer = (text: string, stopReason?: "toolUse") =>
+      const answer = (text: string, stopReason?: "toolUse" | "error") =>
         manager.appendMessage(answerOf(text, stopReason));
       return {
         manager,
@@ -163,6 +164,55 @@ await test("a message without an answer is told first, and a second try goes on"
   assert.match(await thread.sending("three"), NO_ANSWER);
   assert.equal(await thread.sending("three"), "sent");
   assert.deepEqual(thread.asked.at(-1), ["one", "two", "three"]);
+});
+
+await test("while the other program tries again after a failure, that is told first", async (t) => {
+  const { another, sending, both, asked } = await openThread(t);
+  const { manager, ask, answer } = another();
+  ask("two");
+  // Pi leaves the failed reply behind, and then waits before it asks again.
+  manager.appendContextEdit(answer("", "error"), null);
+  assert.match(await sending("three"), /has no answer yet, so nothing was sent/);
+  assert.equal(asked.length, 1);
+  answer("Answer to two");
+  assert.equal(await sending("three"), "sent");
+  assert.deepEqual(asked.at(-1), ["one", "two", "three"]);
+  assert.deepEqual((await both()).slice(-3), ["Answer to two", "three", "Answer 2"]);
+});
+
+await test("a message that failed here is not sent again once the other program went on", async (t) => {
+  const { another, driver, ref, sending, shown, said, asked, whenAsked, heard } =
+    await openThread(t);
+  whenAsked(async () => {
+    throw new Error("401: refused");
+  });
+  assert.equal(await sending("two"), "sent");
+  whenAsked(async () => undefined);
+  const failure = (await driver().getTranscript(ref)).at(-1)!.id;
+  assert.equal(await driver().canSendAgain(ref, failure), true);
+  another().says("three", "Answer to three");
+  heard.length = 0;
+  assert.equal(await driver().canSendAgain(ref, failure), false);
+  // The window has the thread as it is now, and can tell why.
+  assert.ok(heard.some(({ type }) => type === "transcriptReplaced"));
+  await assert.rejects(driver().sendUserMessage(ref, { text: "two", again: failure }));
+  assert.equal(asked.length, 2);
+  assert.deepEqual(await shown(), ["one", "Answer 1", "two", "three", "Answer to three"]);
+  // The reply that failed has no words.
+  assert.deepEqual(said(), ["one", "Answer 1", "two", "", "three", "Answer to three"]);
+});
+
+await test("a message that failed in the other program can be sent again here, once", async (t) => {
+  const { another, driver, ref, both, asked } = await openThread(t);
+  const { ask, answer } = another();
+  ask("two");
+  answer("", "error");
+  const failure = (await driver().getTranscript(ref)).at(-1)!;
+  assert.equal(failure.kind, "failure");
+  assert.equal(await driver().canSendAgain(ref, failure.id), true);
+  await driver().sendUserMessage(ref, { text: "two", again: failure.id });
+  assert.deepEqual(asked.at(-1), ["one", "two"]);
+  assert.deepEqual(await both(), ["one", "Answer 1", "two", "Answer 2"]);
 });
 
 await test("once the other program has its answer, nothing is told", async (t) => {

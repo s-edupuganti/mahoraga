@@ -14,6 +14,7 @@ import {
   writeProjectExtension,
 } from "../helpers/electron-app";
 import { startChatGptAccountServer } from "../helpers/chatgpt-account-server";
+import { appendMessagesToSessionFile, sessionFilePathFromCatalog } from "../helpers/session-file";
 
 const SCREENSHOT = resolve(__dirname, "../../../../.artifacts/mahoraga/model-refused.png");
 
@@ -54,7 +55,7 @@ async function launchSignedIn(options: {
       scrubProviderEnv: true,
       testMode: "background",
     });
-  return { server, launch, workspace };
+  return { server, launch, workspace, userDataDir };
 }
 
 const ASK = "Look at this";
@@ -66,7 +67,7 @@ const switchTo = (window: Page, model: string) =>
 /** A thread with one answered message, and one with a picture whose model was then refused. */
 async function refusedThread(extension?: string) {
   const refused: string[] = [];
-  const { server, launch, workspace } = await launchSignedIn({
+  const { server, launch, workspace, userDataDir } = await launchSignedIn({
     defaultModel: "gpt-5.5",
     listed: ["gpt-5.5", "gpt-5.6-sol", "gpt-6-astra"],
     refused,
@@ -89,6 +90,7 @@ async function refusedThread(extension?: string) {
   await expect(switchTo(window, "GPT-6 Astra")).toBeVisible();
   return {
     window: () => window,
+    userDataDir,
     refused,
     badge: () => window.locator(".composer__bar .model-selector__badge").first(),
     rows: () => window.getByTestId("transcript").locator(".timeline-item--user"),
@@ -219,6 +221,32 @@ test("when an extension took the thread to another branch, the switch sends noth
     await expect(window.getByTestId("composer-error-banner")).toContainText(
       "so it was not sent again",
     );
+    await expect(thread.badge()).toHaveText("OpenAI · GPT-5.5");
+    expect(thread.asked()).toEqual([["gpt-5.5", 1, 1]]);
+  } finally {
+    await thread.close();
+  }
+});
+
+test("when another program went on with the thread, the switch shows that, sends nothing and keeps the model", async () => {
+  const thread = await refusedThread();
+  try {
+    const window = thread.window();
+    const { selectedWorkspaceId, selectedSessionId } = await getDesktopState(window);
+    const file = await sessionFilePathFromCatalog(thread.userDataDir, {
+      workspaceId: selectedWorkspaceId,
+      sessionId: selectedSessionId,
+    });
+    await appendMessagesToSessionFile(file, [
+      { role: "user", text: "Said elsewhere" },
+      { role: "assistant", text: "Answered elsewhere" },
+    ]);
+    await switchTo(window, "GPT-6 Astra").click();
+    await expect(window.getByTestId("composer-error-banner")).toContainText(
+      "so it was not sent again",
+    );
+    await expect(thread.rows()).toHaveText([/Hello/, /Look at this/, /Said elsewhere/]);
+    await expect(window.getByTestId("transcript")).toContainText("Answered elsewhere");
     await expect(thread.badge()).toHaveText("OpenAI · GPT-5.5");
     expect(thread.asked()).toEqual([["gpt-5.5", 1, 1]]);
   } finally {

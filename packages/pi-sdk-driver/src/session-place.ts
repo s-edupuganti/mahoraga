@@ -141,7 +141,15 @@ const isTold = (entry: SessionEntry) =>
 
 /** Whether a run goes on at this end of a thread, or was broken off. Nothing tells which. */
 function isUnanswered(branch: readonly SessionEntry[]): boolean {
-  const last = branch.filter((entry) => isTold(entry) && entry.type !== "custom_message").at(-1);
+  // Pi leaves a failed reply behind when it is about to ask again.
+  const left = new Set(
+    branch.flatMap((entry) =>
+      entry.type === "context_edit" && entry.replacement === null ? [entry.targetId] : [],
+    ),
+  );
+  const last = branch
+    .filter((entry) => isTold(entry) && entry.type !== "custom_message" && !left.has(entry.id))
+    .at(-1);
   if (last?.type !== "message") return false;
   const { message } = last;
   return (

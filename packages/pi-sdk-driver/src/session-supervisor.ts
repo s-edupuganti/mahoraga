@@ -2111,7 +2111,7 @@ export class SessionSupervisor {
 
   /** Asks the open session, for its file does not tell to which branch it went. */
   async canSendAgain(sessionRef: SessionRef, failure: string): Promise<boolean> {
-    const { sessionManager } = this.requireSession(await this.ensureRecord(sessionRef));
+    const { sessionManager } = this.requireSession(await this.ensureCurrent(sessionRef));
     return unansweredMessage(sessionManager, failure) !== undefined;
   }
 
