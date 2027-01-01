@@ -119,15 +119,19 @@ export function createBuiltInScreenDriver(options: {
   };
   const learn = (seen: BuiltInPermissions) => {
     if (seen.refused !== undefined) return set({ status: "refused" });
+    // No answer is no news. Only what was seen without asking can have ended since.
+    const seenByItself = current.status === "not-installed" || current.status === "macos-too-old";
+    if (!seenByItself && PERMISSIONS.every((which) => seen[which] === "unknown")) return;
     let changed = false;
     for (const which of PERMISSIONS) {
       const said = seen[which];
-      // No answer is no news, and no reason to end a driver that works.
       if (said === "unknown") continue;
       changed ||= known[which] !== undefined && known[which] !== said;
       known[which] = said;
     }
-    const missing = PERMISSIONS.filter((which) => seen[which] === "off" || seen[which] === "none");
+    const missing = PERMISSIONS.filter(
+      (which) => known[which] === "off" || known[which] === "none",
+    );
     if (missing.length > 0) set({ status: "needs-permission", missing });
     else if (changed || current.status !== "ready") start();
   };
