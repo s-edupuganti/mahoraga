@@ -36,6 +36,7 @@ import { SentAnnotations } from "./annotations/sent-annotations";
 import { ExtensionCardItem, type RunExtensionAction } from "./extension-card";
 import { ImageAttachmentThumb } from "./image-attachment-thumb";
 import { MessageMarkdown } from "./message-markdown";
+import { failureReason, ModelFailureRow } from "./model-failure";
 import { RunningLabel } from "./running-label";
 import { StoppedScreenNotice } from "./stopped-screen-notice";
 import { stringifyToolValue, toolOutputImages } from "./tool-output-images";
@@ -100,8 +101,14 @@ export function TimelineItem({
           onOpenAnnotation={onOpenAnnotation}
         />
       );
-    case "activity":
-      return <TimelineActivityItem item={item} />;
+    case "activity": {
+      const reason = failureReason(item);
+      return reason ? (
+        <ModelFailureRow item={item} reason={reason} />
+      ) : (
+        <TimelineActivityItem item={item} />
+      );
+    }
     case "tool":
       return (
         <TimelineToolCallItem

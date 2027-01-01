@@ -20,7 +20,12 @@ import type {
   ScreenCompanion,
   Surface,
 } from "../../contracts/mahoraga";
-import { type AskedStep, quoted, type ScreenNames } from "../../contracts/built-in-screen-words";
+import {
+  type AskedStep,
+  quoted,
+  type ScreenElementsDetails,
+  type ScreenNames,
+} from "../../contracts/built-in-screen-words";
 import { builtInScreenPictures, builtInScreenTool } from "../../contracts/screen-driver-tools";
 import {
   FREEFALL_STOPPED_NOTE,
@@ -53,7 +58,7 @@ import { checkReplay, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
 import { screenHelperServers } from "./screen-helper-servers";
 import { createScreenHold, usesScreen } from "./screen-hold";
-import { createScreenNames } from "./screen-names";
+import { createScreenNames, stepElements } from "./screen-names";
 import type { StoppedScreen } from "./stopped-screen";
 import {
   changesScreenMode,
@@ -273,6 +278,7 @@ export function createMahoragaExtension(options: {
     const stepModes = new Map<string, ScreenMode>();
     const lookStarts = new Map<string, number>();
     const innerOutputs = new Map<string, NestedOutput>();
+    const elementsOf = new Map<string, ScreenElementsDetails>();
     let reply = screenReply();
     const letRun = (event: ToolCallEvent, step: ToolCallClass, next?: Transition) => {
       const reason = options.lastCheck?.(
@@ -281,6 +287,8 @@ export function createMahoragaExtension(options: {
       );
       if (reason !== undefined) return reason;
       const { toolCallId, toolName, input } = event;
+      const elements = stepElements(toolName, input, seenNames);
+      if (elements) elementsOf.set(toolCallId, elements);
       reply.script.dispatched(event, step);
       returns.dispatched(event, screenMode);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
@@ -351,6 +359,11 @@ export function createMahoragaExtension(options: {
           details = { ...(details ?? (event.details as object | undefined)), nestedOutputs };
         }
       }
+      const elements = elementsOf.get(event.toolCallId);
+      elementsOf.delete(event.toolCallId);
+      if (elements) {
+        details = { ...(details ?? (event.details as object | undefined)), ...elements };
+      }
       if (!details && !notes.length) return undefined;
       return {
         ...(notes.length ? { content } : {}),
@@ -417,6 +430,7 @@ export function createMahoragaExtension(options: {
       endedQuestions.clear();
       stepModes.clear();
       innerOutputs.clear();
+      elementsOf.clear();
     });
     pi.on("tool_call", async (event, ctx) => {
       const refusal =

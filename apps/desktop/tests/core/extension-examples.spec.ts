@@ -219,7 +219,7 @@ test("the actual PR Review example records a Pi review, opens files, prepares a 
         .locator(".timeline-item--assistant .message__content")
         .filter({ hasText: "Fixture review recorded." }),
     ).toBeVisible();
-    await expect(window.getByTestId("send")).not.toHaveAttribute("aria-label", "Stop run");
+    await expect(window.getByTestId("stop")).toHaveCount(0);
     // Background windows may keep a completed result unread; both are idle states.
     await expect(window.locator(".session-row--active")).toHaveAttribute(
       "data-sidebar-indicator",

@@ -50,7 +50,7 @@ test("real stream stays pinned, then a wheel unsticks without snap-back", async 
       "Do not use tools. Write 50 numbered lines about keeping a chat timeline stuck to new tokens, at least 10 words per line. Begin with SCROLL_BEGIN and finish with SCROLL_DONE.",
     );
     await composer.press("Enter");
-    await expect(window.getByTestId("send")).toHaveAttribute("aria-label", "Stop run", {
+    await expect(window.getByTestId("stop")).toBeVisible({
       timeout: 30_000,
     });
 
@@ -70,8 +70,7 @@ test("real stream stays pinned, then a wheel unsticks without snap-back", async 
       )
       .toBe(true);
 
-    const stillRunning = await window.getByTestId("send").getAttribute("aria-label");
-    expect(stillRunning).toBe("Stop run");
+    expect(await window.getByTestId("stop").count()).toBe(1);
     const midRemaining = (await getTimelineScrollMetrics(window)).remainingFromBottom;
     expect(
       midRemaining,

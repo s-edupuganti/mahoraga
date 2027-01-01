@@ -203,6 +203,11 @@ export class PiSdkDriver implements SessionDriver {
     this.runtimeSupervisor.removeWorkspace(workspaceId);
   }
 
+  /** Whether `sendUserMessage` with this failure as `again` would find the thread ending with it. */
+  canSendAgain(sessionRef: SessionRef, failure: string): Promise<boolean> {
+    return this.supervisor.canSendAgain(sessionRef, failure);
+  }
+
   getTranscript(sessionRef: SessionRef) {
     return this.supervisor.getTranscript(sessionRef);
   }

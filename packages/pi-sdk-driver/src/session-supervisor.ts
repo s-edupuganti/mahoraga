@@ -56,6 +56,7 @@ import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { isMessageSent, sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
+import { describeModelFailure, failureId } from "./model-failure.js";
 import { cannotGoOn, cannotKeep, cannotSaveAnew } from "./disk-errors.js";
 import { copySession, viewSession } from "./session-history.js";
 import { openHeldSession, prepareHeldFile } from "./session-opening.js";
@@ -163,7 +164,7 @@ import {
   type PiCreateAgentSessionOptions,
   type PiModelInfo,
 } from "./npm-package-fallback.js";
-import { sendOnce, sentMessageExtension } from "./sent-message.js";
+import { sendOnce, sentMessageExtension, unansweredMessage } from "./sent-message.js";
 
 type RuntimeModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
 
@@ -1421,7 +1422,11 @@ export class SessionSupervisor {
           sendOnce(
             session,
             promptText,
-            { ...(images && images.length > 0 ? { images } : {}), source: "interactive" },
+            {
+              ...(images && images.length > 0 ? { images } : {}),
+              source: "interactive",
+              again: input.again,
+            },
             () => {
               // pi does not get the message then. It stays busy, which nobody sees any more.
               if (this.sendsNoMore) throw new Error(QUITTING);
@@ -2102,6 +2107,12 @@ export class SessionSupervisor {
       });
     record.reloadInFlight = turn;
     return turn;
+  }
+
+  /** Asks the open session, for its file does not tell to which branch it went. */
+  async canSendAgain(sessionRef: SessionRef, failure: string): Promise<boolean> {
+    const { sessionManager } = this.requireSession(await this.ensureRecord(sessionRef));
+    return unansweredMessage(sessionManager, failure) !== undefined;
   }
 
   async getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot> {
@@ -3427,6 +3438,19 @@ export class SessionSupervisor {
       case "compaction_end":
         this.refreshUsage(record);
         return [sessionUpdatedEvent(record)];
+      case "auto_retry_start":
+        return toDriverEvents(
+          {
+            type: "runRetrying" as const,
+            sessionRef: record.ref,
+            timestamp,
+            error: describeModelFailure(
+              { message: event.errorMessage, code: "ERROR" },
+              { provider: record.session?.model?.provider },
+            ),
+          },
+          record,
+        );
       case "entry_appended":
         if (isExtensionCardEntry(event.entry) || isExtensionPinEntry(event.entry)) {
           return [
@@ -3487,12 +3511,9 @@ export class SessionSupervisor {
         record.cancellationRequested = false;
         record.runAwaitingSettle = false;
         record.stopBeforeSettle = false;
-        this.markStoppedReply(
-          record,
-          stopped && record.session
-            ? newestReplyEntryId(record.session.sessionManager.getBranch())
-            : undefined,
-        );
+        const reply =
+          record.session && newestReplyEntryId(record.session.sessionManager.getBranch());
+        this.markStoppedReply(record, stopped ? reply : undefined);
         const runId = record.runningRunId;
         record.runningRunId = undefined;
         record.status = outcome?.status === "failed" ? "failed" : "idle";
@@ -3523,6 +3544,7 @@ export class SessionSupervisor {
                 sessionRef: record.ref,
                 timestamp,
                 error: outcome.error,
+                ...(outcome.error.modelFailure && reply ? { failureId: failureId(reply) } : {}),
               },
           record,
           runId,

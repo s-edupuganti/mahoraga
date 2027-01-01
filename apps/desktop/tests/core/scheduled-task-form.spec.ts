@@ -5,6 +5,7 @@ import { LOCALE_STORAGE_KEY } from "../../src/i18n/preference";
 import type { ScheduledTaskRecord } from "../../contracts/scheduled-tasks";
 import {
   createNamedThread,
+  fireDueScheduledTasks,
   getDesktopState,
   launchDesktop,
   makeUserDataDir,
@@ -12,6 +13,7 @@ import {
   seedAgentDir,
   type DesktopHarness,
 } from "../helpers/electron-app";
+import { scriptedApp } from "../helpers/scripted-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
 const WHEN_THEY_RUN =
@@ -541,6 +543,110 @@ test("an error from elsewhere in the app is not shown as one of the form", async
   await expect(window.locator(".error-banner")).toContainText("must be scheduled in the future");
   await expect(form()).not.toContainText("must be scheduled in the future");
 });
+
+async function makeOneTimeTask() {
+  await openNew();
+  await field("title").fill("Only once");
+  await field("instruction").fill("Do it once");
+  await field("frequency").selectOption("once");
+  await save().click();
+  await expect(form()).toHaveCount(0);
+}
+
+async function fire(at: string) {
+  return (await fireDueScheduledTasks(harness, at)).scheduledTasks[0]!;
+}
+
+test("a completed one-time task runs once more when given a new time", async () => {
+  const { launch, server } = await scriptedApp("reschedule-once", () => ({ text: "Done." }));
+  try {
+    harness = await launch();
+    window = await harness.firstWindow();
+    await makeOneTimeTask();
+
+    const date = `${new Date().getFullYear() + 1}-01-15`;
+    const menu = row("Only once").getByRole("button", { name: "Actions for Only once" });
+    await menu.click();
+    await window.getByRole("button", { name: "Pause", exact: true }).click();
+    await expect(row("Only once")).toContainText("· Paused");
+    await openTask("Only once");
+    await field("once-at").fill(`${date}T09:00`);
+    await save().click();
+    await expect(form()).toHaveCount(0);
+    await expect(row("Only once")).toContainText("· Paused");
+    await menu.click();
+    await window.getByRole("button", { name: "Resume", exact: true }).click();
+    await expect(row("Only once")).not.toContainText("· Paused");
+
+    const first = await fire(new Date(`${date}T09:00`).toISOString());
+    expect(first.status).toBe("completed");
+    expect(first.runs.map((run) => run.outcome)).toEqual(["started"]);
+
+    await openTask("Only once");
+    await field("title").fill("Renamed");
+    await save().click();
+    await expect(form()).toHaveCount(0);
+    expect((await tasks())[0]?.status).toBe("completed");
+
+    await openTask("Renamed");
+    const later = `${date}T10:00`;
+    const due = new Date(later).toISOString();
+    await field("once-at").fill(later);
+    await save().click();
+    await expect(form()).toHaveCount(0);
+    expect((await tasks())[0]).toMatchObject({ id: first.id, status: "active", nextRunAt: due });
+    await field("filter-active").click();
+    await expect(row("Renamed")).toBeVisible();
+
+    expect((await fire(new Date(Date.parse(due) - 1).toISOString())).runs).toEqual(first.runs);
+    const second = await fire(due);
+    expect(second.status).toBe("completed");
+    expect(second.nextRunAt).toBeUndefined();
+    expect(second.runs).toEqual([...first.runs, expect.objectContaining({ outcome: "started" })]);
+    expect((await fire(due)).runs).toEqual(second.runs);
+  } finally {
+    await harness?.close();
+    await server.close();
+  }
+});
+
+for (const frequency of ["daily", "weekly", "interval"] as const) {
+  test(`a completed one-time task can become a repeating task (${frequency})`, async () => {
+    const { launch, server } = await scriptedApp(`reschedule-${frequency}`, () => ({
+      text: "Done.",
+    }));
+    try {
+      harness = await launch();
+      window = await harness.firstWindow();
+      await makeOneTimeTask();
+      const first = await fire((await tasks())[0]!.nextRunAt!);
+      expect(first.status).toBe("completed");
+
+      await openTask("Only once");
+      await field("frequency").selectOption(frequency);
+      await save().click();
+      await expect(form()).toHaveCount(0);
+      const changed = (await tasks())[0]!;
+      expect(changed).toMatchObject({
+        id: first.id,
+        status: "active",
+        schedule: { kind: frequency },
+        runs: first.runs,
+      });
+      expect(changed.completedAt).toBeUndefined();
+      await field("filter-active").click();
+      await expect(row("Only once")).toBeVisible();
+
+      const next = await fire(changed.nextRunAt!);
+      expect(next.runs).toEqual([...first.runs, expect.objectContaining({ outcome: "started" })]);
+      expect(next.status).toBe("active");
+      expect(Date.parse(next.nextRunAt!)).toBeGreaterThan(Date.parse(changed.nextRunAt!));
+    } finally {
+      await harness?.close();
+      await server.close();
+    }
+  });
+}
 
 test("the form and the list say when tasks run, and that is what happens", async () => {
   test.setTimeout(120_000);

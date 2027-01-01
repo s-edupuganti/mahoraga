@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type {
@@ -52,6 +52,45 @@ export interface PruneOrphanedWorktreesResult {
 export interface GitWorkspaceInspection {
   readonly canonicalPath: string;
   readonly commonDir: string;
+}
+
+/** Looks at these folders again, and keeps which of them no worktree can be made from. */
+export async function lookForGit(
+  withoutGit: Set<string>,
+  folders: readonly { readonly id: string; readonly path: string }[],
+): Promise<void> {
+  await Promise.all(
+    folders.map(async ({ id, path }) => {
+      if (await hasNoGit(path)) withoutGit.add(id);
+      else withoutGit.delete(id);
+    }),
+  );
+}
+
+/**
+ * Whether a folder is surely in no Git repository, so that no worktree can be made from it. Looks for
+ * `.git` where git itself does, and does not ask git: a Mac without developer tools has none.
+ */
+async function hasNoGit(folder: string): Promise<boolean> {
+  try {
+    for (let at = await realpath(folder); !(await holdsGit(at)); at = dirname(at)) {
+      if (dirname(at) === at) return true;
+    }
+    return false;
+  } catch {
+    // What is away or cannot be read is not known.
+    return false;
+  }
+}
+
+async function holdsGit(folder: string): Promise<boolean> {
+  try {
+    await lstat(join(folder, ".git"));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 export class GitWorktreeManager {

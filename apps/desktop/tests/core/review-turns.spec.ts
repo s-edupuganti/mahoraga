@@ -67,7 +67,7 @@ async function expectCompleted(window: Page, text: string): Promise<void> {
   await expect(
     window.locator(".timeline-item--assistant .message__content").filter({ hasText: text }),
   ).toBeVisible();
-  await expect(window.getByTestId("send")).not.toHaveAttribute("aria-label", "Stop run");
+  await expect(window.getByTestId("stop")).toHaveCount(0);
   await expect(window.locator(".session-row--active")).toHaveAttribute(
     "data-sidebar-indicator",
     "none",

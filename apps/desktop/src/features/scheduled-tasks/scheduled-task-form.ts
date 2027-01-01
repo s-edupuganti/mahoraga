@@ -111,7 +111,7 @@ function whereOf({ workspaceId, targetKind, sessionId }: TaskForm): string {
 }
 
 /** The fields that say when it runs. Those that the frequency does not use are left out. */
-function whenOf({ frequency, onceAt, clock, days, minutes }: TaskForm): string {
+export function whenOf({ frequency, onceAt, clock, days, minutes }: TaskForm): string {
   const when = { once: onceAt, daily: clock, weekly: [clock, ...days], interval: Number(minutes) };
   return JSON.stringify([frequency, when[frequency]]);
 }

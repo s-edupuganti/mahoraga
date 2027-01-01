@@ -13,8 +13,13 @@ export interface ScriptedChatRequest {
   readonly toolNames: readonly string[];
 }
 
-/** One model reply: plain text, or a single tool call that pi runs before asking again. */
+/**
+ * One model reply: plain text, a single tool call that pi runs before asking again, an error as the
+ * provider tells it, or a connection that breaks off.
+ */
 export type ScriptedReply =
+  | { readonly status: number; readonly error: Readonly<Record<string, unknown>> }
+  | { readonly breaksOff: true }
   | {
       readonly text: string;
       /** The answer stays unfinished, as while a model is still writing it. */
@@ -75,6 +80,15 @@ export async function startScriptedOpenAiServer(
       requests.push(scripted);
       const next = await reply(scripted);
       if (response.destroyed) return;
+      if ("breaksOff" in next) {
+        request.socket.destroy();
+        return;
+      }
+      if ("status" in next) {
+        response.writeHead(next.status, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ error: next.error }));
+        return;
+      }
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       const chunk = (delta: unknown, finishReason: string | null) =>
         response.write(

@@ -306,6 +306,67 @@
   margin-top: 2px;
 }
 
+/* Why no answer came, and what to do about it. */
+.model-failure {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted-strong);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.model-failure p {
+  margin: 0;
+}
+
+.model-failure__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.model-failure__actions .button {
+  min-height: 28px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.model-failure__toggle {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted-soft);
+  font: inherit;
+  cursor: pointer;
+}
+
+.model-failure__toggle:hover {
+  color: var(--muted-strong);
+  text-decoration: underline;
+}
+
+.model-failure__toggle:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 3px;
+  border-radius: var(--radius-xs);
+}
+
+.model-failure__details {
+  max-height: 220px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  color: var(--muted-strong);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .timeline-activity__label {
   color: inherit;
 }

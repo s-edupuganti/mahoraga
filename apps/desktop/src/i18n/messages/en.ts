@@ -145,6 +145,14 @@ export const en = {
   "windowControls.minimize": "Minimize window",
   "windowControls.maximize": "Maximize or restore window",
   "windowControls.close": "Close window",
+  "newThread.label": "New thread",
+  "newThread.title": "What would you like to do?",
+  "newThread.placeholder": "Ask a question or describe a task. Type / for commands",
+  "newThread.examples": "Things to try",
+  "newThread.example.ask": "Help me plan my week",
+  "newThread.example.files": "Tell me what is in this folder",
+  "newThread.example.command": "Check how much disk space is free",
+  "newThread.example.screen": "Work out 18% of 240 in Calculator",
   "composer.diskFull":
     "There is no room left on the disk, so the end of this chat may not be saved yet. Make some room, then send your next message.",
   "timeline.unreportedStep":
@@ -381,6 +389,7 @@ export const en = {
   "settings.shortcuts.send": "Send message, or queue it during a run",
   "settings.shortcuts.steer": "Steer the running agent",
   "settings.shortcuts.newLine": "New line",
+  "settings.shortcuts.stop": "Stop the running agent",
   "settings.shortcuts.toggleTerminal": "Toggle terminal",
   "settings.shortcuts.newTerminalTab": "New terminal tab",
   "settings.shortcuts.toggleReview": "Toggle review",
@@ -577,6 +586,34 @@ export const en = {
   "modelRefused.pickAnother": "Choose another model below.",
   "modelRefused.switch": "Switch to {model}",
   "modelRefused.switchAndResend": "Switch to {model} and send again",
+  "modelFailure.noKey": "{provider} has no key or sign-in here yet. Add one in Providers.",
+  "modelFailure.keyRefused":
+    "{provider} did not accept your key or sign-in. Check it in Providers.",
+  "modelFailure.signInFailed":
+    "{provider} could not renew your sign-in. Sign in again in Providers.",
+  "modelFailure.notAllowed": "{provider} did not allow this request. Check your account there.",
+  "modelFailure.noCredit":
+    "{provider} says your credit or spending limit is used up. Check your account there.",
+  "modelFailure.limitReached":
+    "{provider} says you have reached your usage limit for now. Wait until it resets, or choose another model.",
+  "modelFailure.tooManyRequests":
+    "{provider} got too many requests in a short time and needs a moment.",
+  "modelFailure.serverFailed": "{provider} has a problem right now and could not answer.",
+  "modelFailure.notReached": "{provider} could not be reached. Check your internet connection.",
+  "modelFailure.timedOut": "{provider} did not answer in time.",
+  "modelFailure.brokeOff": "{provider} was cut off before the answer was complete.",
+  "modelFailure.modelMissing":
+    "{provider} says your account cannot use this model. Choose another one.",
+  "modelFailure.tooLarge":
+    "{provider} says this thread is too large for the model. Start a new one, or choose another model.",
+  "modelFailure.declined": "{provider} declined to answer this message. Say it in other words.",
+  "modelFailure.unknown": "No answer came, for a reason that Mahoraga does not recognize.",
+  "modelFailure.retrying": "Mahoraga is trying again by itself…",
+  "modelFailure.stepsDone":
+    "The agent had already begun steps for your message, so it is not sent again. Write what should happen next.",
+  "modelFailure.writeAgain": "To try again, write your message once more.",
+  "modelFailure.openProviders": "Open Providers",
+  "modelFailure.details": "Details",
   "waitingAttachments.noRoom":
     "No room in this message for these pictures. They join when it is sent or when you remove others.",
   "waitingAttachments.remove": "Remove {name}",

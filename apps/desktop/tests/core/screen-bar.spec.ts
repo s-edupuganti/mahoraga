@@ -87,7 +87,7 @@ const pressStopOf = ({ electronApp }: DesktopHarness, thread: string) =>
       const bar = document.querySelector(".screen-bar");
       const [name, stop] = bar
         ? [bar.querySelector(".screen-bar__thread"), bar.querySelector(".screen-bar__stop")]
-        : [document.querySelector(".chat-header__title"), document.querySelector("[data-testid=send]")];
+        : [document.querySelector(".chat-header__title"), document.querySelector("[data-testid=stop]")];
       if (!stop || name?.textContent !== ${JSON.stringify(title)}) return false;
       stop.click();
       return true;
@@ -299,7 +299,7 @@ test("Stop on the bar stops the run that is acting", async () => {
     await app.expectBar();
     await app.bar.getByRole("button", { name: "Stop", exact: true }).click();
     await app.expectBack();
-    await expect(app.page.getByTestId("send")).toHaveAttribute("aria-label", "Send message");
+    await expect(app.page.getByTestId("stop")).toHaveCount(0);
     await expect(app.page.getByTestId("transcript")).toContainText("Open Calculator.");
     await expect(app.page.getByTestId("transcript")).not.toContainText(DONE);
   } finally {
@@ -328,7 +328,7 @@ test("terminal work gives the window back while the run goes on, and the next sc
     ...[ACT, LOOK, commandUntil("second-done")],
   ]);
   const expectStillRunning = async () => {
-    await expect(app.page.getByTestId("send")).not.toHaveAttribute("aria-label", "Send message");
+    await expect(app.page.getByTestId("stop")).toBeVisible();
     await expect(app.page.getByTestId("transcript")).not.toContainText(DONE);
   };
   try {
@@ -589,7 +589,10 @@ test("Stop from a page that still shows an earlier bar stops no other thread, an
 /** Makes the pages that open from now on fail, and counts the small windows that were tried. */
 async function breakPages(
   { electronApp }: DesktopHarness,
-  broken: { readonly how: "crash" | "do not load"; readonly pages: "bars" | "all" },
+  broken: {
+    readonly how: "crash" | "do not load" | "break off halfway";
+    readonly pages: "bars" | "all";
+  },
 ) {
   await electronApp.evaluate(({ app }, { how, pages }) => {
     const tried = { bars: 0 };
@@ -601,6 +604,8 @@ async function breakPages(
         if (isBar) tried.bars += 1;
         if (!isBar && pages === "bars") return;
         if (how === "crash") contents.once("dom-ready", () => contents.forcefullyCrashRenderer());
+        // The page has come, but it is empty: none of its scripts ran.
+        else if (how === "break off halfway") contents.once("did-navigate", () => contents.stop());
         else setImmediate(() => contents.stop());
       });
     });
@@ -662,7 +667,7 @@ for (const how of ["crash", "do not load"] as const) {
       expect(await tried()).toBe(3);
       // The window someone reads in is left alone.
       await expect(app.page.locator(".chat-header__title")).toHaveText("Screen thread");
-      await full.getByTestId("send").click();
+      await full.getByTestId("stop").click();
       await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
       expect(await tried()).toBe(3);
       expect(others()).toHaveLength(1);
@@ -673,7 +678,7 @@ for (const how of ["crash", "do not load"] as const) {
   });
 }
 
-for (const how of ["crash", "do not load"] as const) {
+for (const how of ["crash", "do not load", "break off halfway"] as const) {
   test(`when all pages ${how}, a thread whose Stop cannot be shown is stopped, and says why`, async () => {
     test.setTimeout(120_000);
     const app = await start("drive", [LOOK, LIVE, ACT], 2);
@@ -782,7 +787,7 @@ test("a full window whose page ends after a good start gives way to a Stop, thou
     await expect.poll(() => others().length, { timeout: 20_000 }).toBe(1);
     const full = others()[0]!;
     await expect(full.locator(".chat-header__title")).toHaveText("Hidden thread");
-    await expect(full.getByTestId("send")).toBeVisible();
+    await expect(full.getByTestId("stop")).toBeVisible();
     await (
       await electronApp.browserWindow(full)
     ).evaluate((window: BrowserWindow) => window.webContents.forcefullyCrashRenderer());
@@ -885,14 +890,14 @@ test("a run and a click on its bar hold for its last steps, though the list of t
     await app.expectBar();
     await app.bar.getByRole("button", { name: /open Calculator/ }).click();
     await app.expectBack();
-    const button = app.page.getByTestId("send");
-    await expect(button).toHaveAttribute("aria-label", "Stop run");
+    const stop = app.page.getByTestId("stop");
+    await expect(stop).toBeVisible();
     const before = await app.sizes();
 
     // The app reads all threads again.
     await app.page.evaluate(() => globalThis.window.piApp!.syncCurrentWorkspace());
     expect(await statusOf(app.page, "Screen thread")).toBe("running");
-    await expect(button).toHaveAttribute("aria-label", "Stop run");
+    await expect(stop).toBeVisible();
     await run.acts("run-1", "c2");
     expect(await app.sizes()).toEqual(before);
     await run.ends("run-1");
@@ -1021,19 +1026,18 @@ async function startInFull() {
   return app;
 }
 
-test("while the message box has text and so no Stop, the thread has a bar beside its window", async () => {
+test("while the message box has text, its Stop is still the one of the thread, and no bar is needed", async () => {
   test.setTimeout(120_000);
   const app = await startInFull();
   try {
     await app.page.getByTestId("composer").fill("Use the other one.");
-    await expect(app.page.getByTestId("send")).toHaveAttribute("aria-label", "Send message");
-    await ownBar(app.harness, "Screen thread");
+    await expect(app.page.getByTestId("send")).toBeEnabled();
+    await expect(app.page.getByTestId("stop")).toBeVisible();
+    // The bar would come within this time, as it does in a window that has lost its Stop.
+    await app.page.waitForTimeout(3_000);
+    expect(ownBars(app.harness)).toEqual([]);
     expect(await placeOf(app.harness)).toEqual(app.before);
-    await app.page.getByTestId("composer").fill("");
-    await expect.poll(() => ownBars(app.harness).length).toBe(0);
-    await app.page.getByTestId("composer").fill("Use the other one.");
-    const { page } = await ownBar(app.harness, "Screen thread");
-    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await app.page.getByTestId("stop").click();
     await expect.poll(() => statusOf(app.page, "Screen thread")).toBe("idle");
     await expect(app.page.getByTestId("composer")).toHaveValue("Use the other one.");
   } finally {

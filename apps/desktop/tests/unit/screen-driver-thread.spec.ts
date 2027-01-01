@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-codi
 import { expect, test } from "@playwright/test";
 import { NOTHING_KNOWN, type BuiltInPermissions } from "../../contracts/built-in-permissions";
 import { BUILT_IN_SCREEN_TOOLS, builtInScreenToolName } from "../../contracts/screen-driver-tools";
+import { screenRowWords } from "../../contracts/screen-words";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import { screenGuide } from "../../electron/mahoraga/screen-guide";
 import { FRONT_FIRST } from "../../electron/screen-driver/extension";
@@ -18,7 +19,14 @@ import {
   stepsDone,
   stillRunning,
 } from "../helpers/stand-in-screen-driver";
-import { INTERRUPTED, NOT_KEY } from "./screen-driver-results";
+import {
+  CALCULATOR,
+  CALCULATOR_ADDED,
+  CALCULATOR_CLEARED,
+  CALCULATOR_READ,
+  INTERRUPTED,
+  NOT_KEY,
+} from "./screen-driver-results";
 
 test.skip(process.platform === "win32", "the screen driver is a macOS program");
 
@@ -614,3 +622,37 @@ for (const starter of ["start_session", "hand_over"]) {
     expect(guides.slice(1)).toEqual([short, whole, whole]);
   });
 }
+
+test("the rows of a thread name the buttons that the driver left without a name", async () => {
+  const { opened } = await openGuidedThread();
+  const batches = [CALCULATOR_CLEARED, CALCULATOR_ADDED].map(({ steps, reply }) => ({
+    input: { ...CALCULATOR, steps, observe: {} },
+    reply,
+  }));
+  writeFileSync(
+    join(folder, "replies"),
+    JSON.stringify([[CALCULATOR_READ], ...batches.map(({ reply }) => reply)]),
+  );
+  try {
+    await opened.use(
+      "start_session",
+      ["get_window_state", CALCULATOR],
+      ...batches.map(({ input }) => ["run_steps", input] as const),
+    );
+    const results = opened.session.messages.filter((message) => message.role === "toolResult");
+    const rows = batches.map(({ input }, index) =>
+      screenRowWords({
+        toolName: builtInScreenToolName("run_steps"),
+        input,
+        status: "success",
+        output: results.at(index - batches.length),
+      }),
+    );
+    expect(rows).toEqual([
+      "Clicked the button “All Clear”",
+      "Clicked the button “1”; clicked the button “0”; clicked the button “Add”; clicked the button “2”; c…",
+    ]);
+  } finally {
+    await opened.close();
+  }
+});

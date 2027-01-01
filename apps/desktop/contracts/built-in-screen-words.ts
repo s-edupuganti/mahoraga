@@ -20,6 +20,12 @@ export interface ScreenElement {
   readonly unreadable?: true;
 }
 
+export interface ScreenElementsDetails {
+  readonly screenElements: Readonly<
+    Record<string, Pick<ScreenElement, "role"> & { readonly name?: string }>
+  >;
+}
+
 export interface ScreenWindow {
   readonly id: number;
   readonly pid: number;
@@ -646,7 +652,17 @@ function resultText(output: unknown): string {
   return text.find((part) => typeof part === "string") ?? "";
 }
 
-function rowAim(input: Input, text: string): Aim {
+function seenElement(output: unknown, token: unknown): ScreenElement | undefined {
+  const details = isRecord(output) && isRecord(output.details) ? output.details : {};
+  const { screenElements } = details;
+  if (typeof token !== "string" || !isRecord(screenElements)) return undefined;
+  const element = Object.hasOwn(screenElements, token) ? screenElements[token] : undefined;
+  if (!isRecord(element) || typeof element.role !== "string") return undefined;
+  const { role, name } = element;
+  return { role, name: typeof name === "string" ? screenName(name) || undefined : undefined };
+}
+
+function rowAim(input: Input, text: string, output: unknown): Aim {
   const [, role, name] =
     /^[^]* on element \[\d+\] AX(\w+) "([^]*?)" in window \d+ of pid \d+/.exec(text) ?? [];
   const lines = text.split("\n");
@@ -655,13 +671,12 @@ function rowAim(input: Input, text: string): Aim {
     : lines.map(readElementRow).find((element) => element?.row === 0);
   const listed = given(input.pid) ? lines.map(readWindowLine).find(Boolean) : undefined;
   const { element_token: token, x, y } = input;
+  const said = role && { role: roleWords(role), name: screenName(name) || undefined };
+  const seen = seenElement(output, token);
+  const element = seen && (!said || (!said.name && said.role === seen.role)) ? seen : said;
   return {
     asked: false,
-    element: role
-      ? () => elementWords({ role: roleWords(role), name: screenName(name) || undefined })
-      : given(token)
-        ? () => "an element"
-        : undefined,
+    element: element ? () => elementWords(element) : given(token) ? () => "an element" : undefined,
     point: pointOf(x, y, quoteExact),
     window: root?.name ? quoted(root.name) : "a window",
     app: readLaunched(text)?.app ?? listed?.app,
@@ -671,10 +686,16 @@ function rowAim(input: Input, text: string): Aim {
   };
 }
 
-function rowStep(tool: string, input: Input, text: string, done: boolean): string | undefined {
+function rowStep(
+  tool: string,
+  input: Input,
+  text: string,
+  done: boolean,
+  output: unknown,
+): string | undefined {
   const action = Object.hasOwn(ACTIONS, tool) ? ACTIONS[tool] : undefined;
   if (!action) return undefined;
-  const aim = rowAim(input, text);
+  const aim = rowAim(input, text, output);
   const [now, past, rest] = action.words(input, aim);
   return `${done ? past : now} ${rest}${pictureWords(input, aim.exact, done)}`;
 }
@@ -687,24 +708,28 @@ function lowerFirst(words: string): string {
   return words.charAt(0).toLowerCase() + words.slice(1);
 }
 
-function rowBatch({ steps }: Input): string | undefined {
+function rowBatch({ steps }: Input, output: unknown): string | undefined {
   if (!Array.isArray(steps) || steps.length === 0) return undefined;
   return steps
     .map((step) => {
       const read = batchStep(step);
       return lowerFirst(
-        (read && (rowStep(...read, "", false) ?? toolWords(read[0]))) ?? "unreadable",
+        (read && (rowStep(...read, "", false, output) ?? toolWords(read[0]))) ?? "unreadable",
       );
     })
     .join("; ");
 }
 
-function finishedBatch({ steps }: Input, told: readonly BuiltInStep[]): string | undefined {
+function finishedBatch(
+  { steps }: Input,
+  told: readonly BuiltInStep[],
+  output: unknown,
+): string | undefined {
   if (!Array.isArray(steps)) return undefined;
   const words: string[] = [];
   for (const [index, { said }] of told.entries()) {
     const read = batchStep(steps[index]);
-    const done = read && rowStep(...read, said, true);
+    const done = read && rowStep(...read, said, true, output);
     if (!done) return undefined;
     words.push(index === 0 ? done : lowerFirst(done));
   }
@@ -719,12 +744,12 @@ export function builtInRowWords(tool: string, { input: asked, status, output }: 
     status === "running" ? undefined : builtInReply(tool, input, output, status === "error");
   const looked = status === "success" && builtInScreenLooks(tool);
   const done = looked || reply?.came === "done";
-  const finished = batch && done && reply ? finishedBatch(input, reply.steps) : undefined;
+  const finished = batch && done && reply ? finishedBatch(input, reply.steps, output) : undefined;
   if (finished) return truncate(finished, ROW_LIMIT);
-  const list = batch ? rowBatch(input) : undefined;
+  const list = batch ? rowBatch(input, output) : undefined;
   const words = batch
     ? list && `Do ${countWords((input.steps as readonly unknown[]).length)}: ${list}`
-    : rowStep(tool, input, text, done);
+    : rowStep(tool, input, text, done, output);
   if (words === undefined) return batch ? "Screen steps" : `Screen step: ${toolWords(tool)}`;
   const start =
     status === "error" && wasHeldBack(output)

@@ -19,7 +19,7 @@ import type {
 import type { RunTarget } from "../../../contracts/ipc";
 import type { MentionOption } from "./hooks/use-mention-menu";
 import { useShownStop } from "./hooks/use-shown-stop";
-import { ArrowUpIcon, PlusIcon, StopSquareIcon } from "../../ui/icons";
+import { ArrowUpIcon, PlusIcon } from "../../ui/icons";
 import type {
   ComposerSlashCommand,
   ComposerSlashCommandSection,
@@ -41,6 +41,7 @@ import { findRefusedModel, ModelRefusedNotice } from "./model-refused-notice";
 import { LostScreenNotice } from "./lost-screen-notice";
 import { WaitingAttachments } from "./waiting-attachments";
 import { ModelSelector } from "./model-selector";
+import { StopButton } from "./stop-button";
 import { ExtensionNotices } from "../extensions/extension-notices";
 import { ExtensionFlagsBadge } from "../threads/extension-flags-selector";
 import type { ExtensionDockModel } from "../extensions/extension-session-ui";
@@ -49,6 +50,8 @@ interface ComposerPanelProps {
   readonly preparingTaskDraft?: boolean;
   readonly selectedSession: SessionRecord;
   readonly lastError?: string;
+  /** The thread says that the model was refused, and what to do about it. */
+  readonly refusalTold?: boolean;
   readonly runtime?: RuntimeSnapshot;
   readonly usage?: SessionUsageSnapshot;
   /** Flag values this thread's pi session started with. */
@@ -56,6 +59,7 @@ interface ComposerPanelProps {
   readonly activeSlashCommand?: ComposerSlashCommand;
   readonly activeSlashCommandMeta?: string;
   readonly composerDraft: string;
+  readonly boxMessage: string;
   readonly setComposerDraft: Dispatch<SetStateAction<string>>;
   readonly composerRef: RefObject<HTMLTextAreaElement | null>;
   readonly attachments: readonly ComposerAttachment[];
@@ -84,7 +88,7 @@ interface ComposerPanelProps {
   readonly onSteerQueuedMessage: (messageId: string) => void;
   readonly onSelectSlashCommand: (command: ComposerSlashCommand) => void;
   readonly onSelectSlashOption: (option: ComposerSlashOption) => void;
-  readonly onSetModel: (provider: string, modelId: string, resend?: boolean) => void;
+  readonly onSetModel: (provider: string, modelId: string) => void;
   readonly onSetThinking: (level: string) => void;
   readonly modelOnboarding: ModelOnboardingState;
   readonly levelState: PermissionLevelState;
@@ -114,12 +118,14 @@ export function ComposerPanel({
   preparingTaskDraft = false,
   selectedSession,
   lastError,
+  refusalTold = false,
   runtime,
   usage,
   extensionFlags,
   activeSlashCommand,
   activeSlashCommandMeta,
   composerDraft,
+  boxMessage,
   setComposerDraft,
   composerRef,
   attachments,
@@ -172,19 +178,20 @@ export function ComposerPanel({
 }: ComposerPanelProps) {
   const hasComposerInput =
     composerDraft.trim().length > 0 || attachments.length > 0 || annotations.list.length > 0;
-  const primaryActionIsStop = selectedSession.status === "running" && !hasComposerInput;
-  useShownStop(onStopShown, primaryActionIsStop || preparingTaskDraft ? stopTarget : null);
+  const stop = stopTarget ? <StopButton onStop={onStop} composerRef={composerRef} /> : null;
+  useShownStop(onStopShown, stopTarget);
 
   const refusedModel =
-    selectedSession.status === "running" ? undefined : findRefusedModel(runtime, provider, modelId);
-  const canResend = selectedSession.status === "failed";
+    selectedSession.status === "running" || refusalTold
+      ? undefined
+      : findRefusedModel(runtime, provider, modelId);
 
   return (
     <footer className="composer" aria-busy={preparingTaskDraft}>
       <div className="conversation conversation--composer" inert={preparingTaskDraft}>
         <ExtensionNotices notices={extensionNotices} />
         <ComposerSurface
-          lastError={refusedModel && lastError === selectedSession.preview ? undefined : lastError}
+          lastError={lastError}
           activeSlashCommand={activeSlashCommand}
           activeSlashCommandMeta={activeSlashCommandMeta}
           topNotice={
@@ -192,13 +199,7 @@ export function ComposerPanel({
               <WaitingAttachments attachments={waitingAttachments} onRemove={onRemoveAttachment} />
               <LostScreenNotice session={selectedSession} levelState={levelState} />
               {refusedModel ? (
-                <ModelRefusedNotice
-                  refused={refusedModel}
-                  canResend={canResend}
-                  onSwitch={(nextProvider, nextModelId) =>
-                    onSetModel(nextProvider, nextModelId, canResend)
-                  }
-                />
+                <ModelRefusedNotice refused={refusedModel} onSwitch={onSetModel} />
               ) : (
                 <ModelOnboardingNoticeBanner
                   notice={modelOnboarding.notice}
@@ -208,6 +209,7 @@ export function ComposerPanel({
             </>
           }
           composerDraft={composerDraft}
+          boxMessage={boxMessage}
           setComposerDraft={setComposerDraft}
           composerRef={composerRef}
           attachments={attachments}
@@ -267,6 +269,8 @@ export function ComposerPanel({
                   <ContextMeter usage={usage} />
                 </div>
                 <div className="composer__actions">
+                  {/* First, so no other button moves, or takes its place, when a run begins or ends. */}
+                  {preparingTaskDraft ? null : stop}
                   <button
                     aria-label="Attach files"
                     className="icon-button composer__attach"
@@ -276,17 +280,14 @@ export function ComposerPanel({
                     <PlusIcon />
                   </button>
                   <button
-                    aria-label={primaryActionIsStop ? "Stop run" : "Send message"}
+                    aria-label="Send message"
                     className="button button--primary button--cta-icon"
                     data-testid="send"
                     type="button"
-                    disabled={
-                      !primaryActionIsStop &&
-                      (!hasComposerInput || modelOnboarding.requiresModelSelection)
-                    }
+                    disabled={!hasComposerInput || modelOnboarding.requiresModelSelection}
                     onClick={onSubmit}
                   >
-                    {primaryActionIsStop ? <StopSquareIcon /> : <ArrowUpIcon />}
+                    <ArrowUpIcon />
                   </button>
                 </div>
               </div>
@@ -299,17 +300,7 @@ export function ComposerPanel({
           <p className="composer__hint" role="status" data-testid="composer-prepare-task-status">
             Preparing task… Your current draft is saved before opening it.
           </p>
-          {selectedSession.status === "running" ? (
-            <button
-              aria-label="Stop run"
-              className="button button--primary button--cta-icon"
-              data-testid="stop-while-preparing-task"
-              onClick={onStop}
-              type="button"
-            >
-              <StopSquareIcon />
-            </button>
-          ) : null}
+          {stop}
         </div>
       ) : null}
     </footer>
