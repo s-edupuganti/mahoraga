@@ -10,7 +10,9 @@ import { trapDialogFocus } from "../../ui/dialog-focus";
 import { useWaits } from "../../ui/waiting-window";
 import { isKeptOnlyHere, keepForm } from "./kept-task-forms";
 import {
+  formOfTask,
   isChanged,
+  openTask,
   problemsOf,
   type OpenTaskForm,
   type TaskForm,
@@ -89,7 +91,12 @@ export function ScheduledTaskEditor({
   };
 
   const submit = () => {
-    const found = problemsOf(form, { task, tasks, workspaces, now: Date.now() });
+    const now = Date.now();
+    // Validate the edits on today's task. A time or thread left untouched can be out of date.
+    const proposed = task
+      ? openTask(formOfTask(task, now), { start: opened.start, form }).form
+      : form;
+    const found = problemsOf(proposed, { task, tasks, workspaces, now });
     setProblems(found);
     const [first] = Object.keys(found);
     if (first) dialogRef.current?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus();
