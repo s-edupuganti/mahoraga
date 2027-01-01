@@ -275,7 +275,9 @@ async function waitForDesktopRendererPage(
 function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness {
   let page: Page | undefined;
   const outputTail: string[] = [];
-  electronApp.process().stderr?.on("data", (chunk: Buffer) => {
+  // Playwright no longer gives it once the app is gone.
+  const appProcess = electronApp.process();
+  appProcess.stderr?.on("data", (chunk: Buffer) => {
     outputTail.push(...chunk.toString("utf8").split("\n").filter(Boolean));
     outputTail.splice(0, Math.max(0, outputTail.length - APP_OUTPUT_TAIL_LINES));
   });
@@ -353,15 +355,32 @@ function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness 
         .catch(() => undefined)
         .then(() => electronApp.close())
         .then(() => true);
+      const wasKilledBefore = appProcess.signalCode !== null;
       const exited = await Promise.race([closed, timedOut]).finally(() => clearTimeout(timer));
-      if (exited) return;
+      if (exited) {
+        // The app's own guard ended it. Once everything is saved that is Chromium being slow on a
+        // busy Mac. Before that the app's code stood still, and this is the only trace of why.
+        if (
+          appProcess.signalCode === "SIGKILL" &&
+          !wasKilledBefore &&
+          !outputTail.some((line) => line.includes("[test quit] will-quit"))
+        ) {
+          throw new Error(
+            [
+              "The app did not come to the end of quitting, so its guard ended it. Its log folder has the stacks.",
+              `Last app output:\n${outputTail.join("\n")}`,
+            ].join("\n"),
+          );
+        }
+        return;
+      }
       closed.catch(() => undefined);
-      const appProcess = electronApp.process();
       const exitState =
         appProcess.exitCode === null && appProcess.signalCode === null
           ? "is still running"
           : `exited (${appProcess.exitCode ?? appProcess.signalCode})`;
       const leftovers = await processGroupListing(appProcess.pid);
+      const stacks = await whereItStands(appProcess.pid);
       // Playwright launches the app as a process group leader, so this also ends the
       // processes it started that still hold its output pipes.
       if (appProcess.pid && process.platform !== "win32") {
@@ -378,10 +397,26 @@ function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness 
           `The app did not finish closing within ${APP_EXIT_TIMEOUT_MS / 1000} s of quitting, so it was killed. The app ${exitState}.`,
           `Processes left in its group:\n${leftovers}`,
           `Last app output:\n${outputTail.join("\n")}`,
+          `What its threads were doing:\n${stacks}`,
         ].join("\n"),
       );
     },
   };
+}
+
+/** The stacks of an app that does not end: the only thing that says what it waits for. */
+async function whereItStands(pid: number | undefined): Promise<string> {
+  if (!pid || process.platform !== "darwin") return "(only on a Mac)";
+  try {
+    const { stdout } = await execFileAsync("sample", [String(pid), "1", "-mayDie"], {
+      timeout: 20_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    // The list of loaded libraries comes after the stacks and is long.
+    return stdout.slice(stdout.indexOf("Call graph:")).split("\nBinary Images:")[0] ?? stdout;
+  } catch (error) {
+    return `(sample failed: ${String(error)})`;
+  }
 }
 
 async function processGroupListing(groupId: number | undefined): Promise<string> {

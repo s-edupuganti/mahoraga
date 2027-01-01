@@ -33,7 +33,10 @@ function shown(key: string, value: string | number | boolean): string {
   return /^[^\s"=]+$/.test(safe) ? safe : JSON.stringify(safe);
 }
 
-export function openRunLog({ dir }: { readonly dir: string }): { readonly write: WriteLog } {
+export function openRunLog({ dir }: { readonly dir: string }): {
+  readonly file: string;
+  readonly write: WriteLog;
+} {
   const started = new Date();
   const stamp = started.toISOString().slice(0, 19).replaceAll(":", "-");
   const file = path.join(dir, `mahoraga-${stamp}-${process.pid}.log`);
@@ -52,6 +55,7 @@ export function openRunLog({ dir }: { readonly dir: string }): { readonly write:
     removeOldLogs(dir, started.getTime() - KEEP_MS);
   });
   return {
+    file,
     // Written at once, so the last lines are there after a crash.
     write: (event, fields = {}) =>
       attempt(() => {
