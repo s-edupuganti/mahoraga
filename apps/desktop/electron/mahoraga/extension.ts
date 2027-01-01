@@ -36,7 +36,7 @@ import { dropScreenPictures, isScreenCapture, saveCapture, shortenOlderCaptures 
 import { everyTimeReason } from "./every-time";
 import { innerStepOutput, takeNestedOutputs } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
-import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
+import { ownFolderHit, ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
 import { inputBatchRefusal, RETURN_UNCONFIRMED, returnGuard, screenReply } from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
 import { handOverGuide, screenGuide } from "./screen-guide";
@@ -110,7 +110,7 @@ function pictureRefusal(
 ): string | undefined {
   if (builtInScreenTool(toolName) === undefined) return undefined;
   for (const path of builtInScreenPictures(input)) {
-    const hit = ownSettingsHit({ path }, cwd, folders);
+    const hit = ownFolderHit(path, cwd, folders);
     if (hit) {
       return notRunReason(
         "screen",

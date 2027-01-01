@@ -169,6 +169,30 @@ test("a path that reaches the folder another way is still found", async () => {
   await expectAsked("write", { path: "~/no-such-folder/app/ui-state.json" }, underHome);
 });
 
+test("the path of a picture is taken as it is written, as the driver takes it", async () => {
+  const tool = "mcp__mahoraga_screen__get_window_state";
+  const oddly = join(folders.root, "pi", "odd\u00a0agent");
+  mkdirSync(oddly);
+  const save = async (file: string, agent = folders.agent) =>
+    (await load("drive", { agent })).call(tool, { pid: 1, screenshot_out_file: file });
+  const refused = {
+    block: true,
+    reason: expect.stringContaining("Choose another folder") as string,
+  };
+  expect(await save(join(folders.agent, "a.png"))).toEqual(refused);
+  expect(await save(join(oddly, "a.png"), oddly)).toEqual(refused);
+  // For the driver these are files somewhere else.
+  for (const other of [
+    `@${join(folders.agent, "a.png")}`,
+    `file://${join(folders.agent, "a.png")}`,
+    join(folders.app, "a.png").replace(" ", "\u00a0"),
+  ]) {
+    expect(await save(other), other).toBeUndefined();
+  }
+  const underHome = join(homedir(), "no-such-folder", "agent");
+  expect(await save("~/no-such-folder/agent/a.png", underHome)).toEqual(refused);
+});
+
 test("a symlink into the folder is followed, even before its target exists", async () => {
   const { root, app, agent, workspace } = makeFolders();
   const own = { app, agent, cwd: workspace };
