@@ -145,6 +145,14 @@ export const en = {
   "windowControls.minimize": "Minimize window",
   "windowControls.maximize": "Maximize or restore window",
   "windowControls.close": "Close window",
+  "newThread.label": "New thread",
+  "newThread.title": "What would you like to do?",
+  "newThread.placeholder": "Ask a question or describe a task. Type / for commands",
+  "newThread.examples": "Things to try",
+  "newThread.example.ask": "Help me plan my week",
+  "newThread.example.files": "Tell me what is in this folder",
+  "newThread.example.command": "Check how much disk space is free",
+  "newThread.example.screen": "Work out 18% of 240 in Calculator",
   "composer.diskFull":
     "There is no room left on the disk, so the end of this chat may not be saved yet. Make some room, then send your next message.",
   "timeline.unreportedStep":

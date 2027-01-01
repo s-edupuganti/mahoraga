@@ -1099,7 +1099,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 onSetThinking={newThread.setThinkingLevel}
                 extensionFlags={newThread.extensionFlags}
                 onSetExtensionFlag={newThread.setExtensionFlag}
-                levelState={snapshot}
+                state={snapshot}
                 onOpenSettings={(section) => openSettings(newThread.workspace?.id, section)}
                 onComposerKeyDown={newThread.handleComposerKeyDown}
                 onComposerPaste={newThread.handleComposerPaste}
@@ -1122,7 +1122,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 <div className="empty-panel">
                   <div className="session-header__eyebrow">Workspace</div>
                   <h1>Open a folder to start</h1>
-                  <p>Add a project folder before creating a new thread.</p>
+                  <p>Add a folder before creating a new thread.</p>
                 </div>
               </section>
             )

@@ -7,6 +7,8 @@ import { draftSaveDelay } from "../../conversation/hooks/use-composer-draft-sync
 export type NewThreadPage = Omit<StartThreadInput, "draftId"> & {
   readonly prompt: string;
   readonly attachments: readonly ComposerAttachment[];
+  /** The folders this was taken from while Worktree was chosen there. Only the page knows them. */
+  readonly worktreeIn?: readonly string[];
 };
 
 type Message = Pick<NewThreadPage, "prompt" | "attachments">;
