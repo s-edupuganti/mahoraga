@@ -1,0 +1,402 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import {
+  STOPPED_ANSWER,
+  type SessionDriverEvent,
+  type SessionTranscriptItem,
+} from "@pi-gui/session-driver";
+import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fallback.js";
+import { PiSdkDriver } from "../dist/pi-sdk-driver.js";
+import { transcriptFromMessages } from "../dist/session-supervisor-utils.js";
+import { markEndedAfterStop } from "../dist/stopped-answer.js";
+
+const LINE = "stopped here";
+
+/** What a person sees below their first message, one word or two for each row. */
+const rowsOf = (items: readonly SessionTranscriptItem[]) =>
+  items.slice(1).map((item) => {
+    if (item.kind === "tool") return `${item.toolName} ${item.status}`;
+    if (item.kind === "custom") return item.customType === STOPPED_ANSWER ? LINE : item.customType;
+    return item.kind === "message" ? item.text : item.kind;
+  });
+
+type Reply =
+  | { readonly text: string; readonly ends?: boolean }
+  | { readonly tool: string; readonly args?: object; readonly ends?: boolean }
+  | "nothing"
+  | "an error"
+  /** Pi does not ask again after this one. */
+  | "a refusal";
+
+/** Pi as it is, with a model on this computer that gives these replies, one for each request. */
+async function setUp(t: TestContext, replies: readonly Reply[], extension?: ExtensionFactory) {
+  let asked = 0;
+  const answer = (response: ServerResponse) => {
+    const reply = replies[asked++] ?? "nothing";
+    if (reply === "nothing") return;
+    if (reply === "an error" || reply === "a refusal") {
+      const [status, message] = reply === "an error" ? [503, "Overloaded"] : [401, "Wrong key"];
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: { message } }));
+      return;
+    }
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    const part = (delta: object, finish_reason: string | null = null) =>
+      response.write(
+        `data: ${JSON.stringify({ id: "s", object: "chat.completion.chunk", model: "scripted", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+      );
+    if ("text" in reply) part({ role: "assistant", content: reply.text });
+    else {
+      const call = { name: reply.tool, arguments: JSON.stringify(reply.args ?? {}) };
+      part({
+        role: "assistant",
+        tool_calls: [{ index: 0, id: `step-${asked}`, type: "function", function: call }],
+      });
+    }
+    if (reply.ends === false) return;
+    part({}, "text" in reply ? "stop" : "tool_calls");
+    response.end("data: [DONE]\n\n");
+  };
+  const server = createServer((request, response) => {
+    request.resume().on("end", () => answer(response));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const root = await mkdtemp(join(tmpdir(), "pi-gui-stopped-answer-"));
+  const [agentDir, cwd] = [join(root, "agent"), join(root, "workspace")];
+  await mkdir(agentDir);
+  await mkdir(cwd);
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  const save = (name: string, value: object) =>
+    writeFile(join(agentDir, name), JSON.stringify(value));
+  await save("auth.json", {});
+  await save("settings.json", {
+    packages: [],
+    compaction: { enabled: false },
+    cacheWarming: "off",
+    // Long enough to be stopped in between, however busy the computer is.
+    retry: { enabled: true, maxRetries: 3, baseDelayMs: 600_000 },
+  });
+  await save("models.json", {
+    providers: {
+      "stopped-test": {
+        baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+        apiKey: "unused",
+        api: "openai-completions",
+        models: [{ id: "scripted" }],
+      },
+    },
+  });
+  const open = () =>
+    new PiSdkDriver({
+      agentDir,
+      catalogFilePath: join(root, "catalogs.json"),
+      createAgentSessionRuntimeImpl: (options) =>
+        createAgentSessionRuntimeWithNpmFallback({
+          ...options,
+          resourceLoaderOptions: {
+            ...options.resourceLoaderOptions,
+            extensionFactories: [
+              ...(options.resourceLoaderOptions?.extensionFactories ?? []),
+              ...(extension ? [extension] : []),
+            ],
+          },
+        }),
+    });
+  const driver = open();
+  const { ref } = await driver.createSession(
+    { workspaceId: "stopped-workspace", path: cwd },
+    { initialModel: { provider: "stopped-test", modelId: "scripted" } },
+  );
+  const events: SessionDriverEvent[] = [];
+  const unsubscribe = driver.subscribe(ref, (event) => void events.push(event));
+  t.after(async () => {
+    unsubscribe();
+    await driver.closeSession(ref);
+    server.closeAllConnections();
+    server.close();
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  });
+  return {
+    asked: () => asked,
+    events,
+    send: (text: string) => driver.sendUserMessage(ref, { text }),
+    stop: () => driver.cancelCurrentRun(ref),
+    shown: () => driver.getTranscript(ref),
+    /** What another start of the app reads from the file. */
+    afterRestart: () => open().getTranscript(ref),
+    file: async () => readFile((await driver.getSessionFilePath(ref))!, "utf8"),
+  };
+}
+type Thread = Awaited<ReturnType<typeof setUp>>;
+
+async function until(isSo: () => boolean | Promise<boolean>) {
+  const deadline = Date.now() + 20_000;
+  while (!(await isSo())) {
+    assert.ok(Date.now() < deadline, "it never happened");
+    await delay(5);
+  }
+}
+
+const has = (type: SessionDriverEvent["type"]) => (thread: Thread) =>
+  until(() => thread.events.some((event) => event.type === type));
+const isAsked = (times: number) => (thread: Thread) => until(() => thread.asked() === times);
+
+/** Steps that a test can hold, and what each does when it is stopped. */
+let begun = new Set<string>();
+let holdsIn: string | undefined;
+let goOn = () => {};
+const steps: ExtensionFactory = (pi) => {
+  const step = (name: string, work: (signal: AbortSignal | undefined) => Promise<void>) =>
+    pi.registerTool({
+      name,
+      label: name,
+      description: name,
+      parameters: { type: "object", properties: {} } as never,
+      execute: async (_id, _input, signal) => {
+        begun.add(name);
+        await work(signal);
+        return { content: [{ type: "text", text: "done" }], details: undefined };
+      },
+    });
+  const stopped = (signal: AbortSignal | undefined) =>
+    new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve()));
+  step("quick", async () => undefined);
+  step("wrong", async () => {
+    throw new Error("It went wrong by itself");
+  });
+  step("waits", async (signal) => {
+    await stopped(signal);
+    throw new Error("The step was stopped");
+  });
+  step("finishes", stopped);
+  // Whatever Pi does before it asks the model, and after the answer.
+  for (const moment of ["input", "before_agent_start", "agent_before_settle"] as const)
+    (pi.on as (event: string, handler: () => Promise<void>) => void)(moment, async () => {
+      if (holdsIn !== moment) return;
+      holdsIn = undefined;
+      begun.add(moment);
+      await new Promise<void>((resolve) => (goOn = resolve));
+    });
+};
+const stepBegan = (name: string) => () => until(() => begun.has(name));
+
+for (const [name, { replies, begins, shows }] of Object.entries({
+  "in the middle of it": {
+    replies: [{ text: "Half of", ends: false }],
+    begins: has("assistantDelta"),
+    shows: ["Half of", LINE],
+  },
+  "before its first word": { replies: ["nothing"], begins: isAsked(1), shows: [LINE] },
+  "after a step": {
+    replies: [{ tool: "quick" }, "nothing"],
+    begins: isAsked(2),
+    shows: ["quick success", LINE],
+  },
+  "after a step that had failed by itself": {
+    replies: [{ tool: "wrong" }, "nothing"],
+    begins: isAsked(2),
+    shows: ["wrong error", LINE],
+  },
+  "during a step, which tells it itself": {
+    replies: [{ tool: "waits" }],
+    begins: stepBegan("waits"),
+    shows: ["waits error"],
+  },
+  "during a step that still ends well": {
+    replies: [{ tool: "finishes" }],
+    begins: stepBegan("finishes"),
+    shows: ["finishes success", LINE],
+  },
+  "while it writes down a step, which never runs": {
+    replies: [{ tool: "quick", ends: false }],
+    begins: async (thread: Thread) => {
+      await isAsked(1)(thread);
+      await until(() => thread.events.some(({ type }) => type === "sessionUpdated"));
+      await delay(200);
+    },
+    shows: [LINE],
+  },
+  "while Pi waits to ask again after an error": {
+    replies: ["an error"],
+    // Pi notes this when it begins to wait.
+    begins: (thread: Thread) => until(async () => (await thread.file()).includes("context_edit")),
+    shows: [LINE],
+  },
+} satisfies Record<
+  string,
+  {
+    readonly replies: readonly Reply[];
+    readonly begins: (thread: Thread) => Promise<void>;
+    readonly shows: readonly string[];
+  }
+>)) {
+  await test(`an answer that was stopped ${name}`, async (t) => {
+    begun = new Set();
+    const thread = await setUp(t, [...replies, { text: "Another answer" }], steps);
+    const sent = thread.send("Begin");
+    await begins(thread);
+    await thread.stop();
+    await sent;
+
+    const live = await thread.shown();
+    assert.deepEqual(rowsOf(live), shows);
+    const lineOf = (items: readonly SessionTranscriptItem[]) =>
+      items.find((item) => item.kind === "custom");
+    // The open thread hears of the same row that a start of the app reads.
+    const told = () =>
+      thread.events.flatMap((event) =>
+        event.type === "transcriptItemAppended" ? [event.item] : [],
+      );
+    const line = shows.includes(LINE) ? [lineOf(live)] : [];
+    await until(() => told().length === line.length);
+    const again = await thread.afterRestart();
+    assert.deepEqual(rowsOf(again), shows);
+    assert.deepEqual(lineOf(again), lineOf(live));
+
+    await thread.send("Go on");
+    const goesOn = [...shows, "Go on", "Another answer"];
+    assert.deepEqual(rowsOf(await thread.shown()), goesOn);
+    assert.deepEqual(rowsOf(await thread.afterRestart()), goesOn);
+    await has("runCompleted")(thread);
+    assert.deepEqual(told(), line);
+  });
+}
+
+for (const [moment, replies, shows] of [
+  ["input", [], [LINE]],
+  ["before_agent_start", [], [LINE]],
+  // The answer is all there.
+  ["agent_before_settle", [{ text: "All of it" }], ["All of it"]],
+  // One line under a message is enough, and the Stop came last.
+  ["agent_before_settle", ["a refusal"], [LINE]],
+] as const) {
+  await test(`a Stop while an extension is asked at ${moment}, after ${replies.length ? JSON.stringify(replies) : "nothing"}`, async (t) => {
+    begun = new Set();
+    const thread = await setUp(t, replies, steps);
+    holdsIn = moment;
+    const sent = thread.send("Begin");
+    await until(() => begun.has(moment));
+    const stopped = thread.stop();
+    goOn();
+    await Promise.all([sent, stopped]);
+    assert.deepEqual(rowsOf(await thread.shown()), shows);
+    assert.deepEqual(rowsOf(await thread.afterRestart()), shows);
+  });
+}
+
+await test("an app that is just gone leaves nothing that says it was stopped", async (t) => {
+  for (const [replies, begins] of [
+    [[{ text: "Half of", ends: false }], has("assistantDelta")],
+    [["nothing"], isAsked(1)],
+    [
+      ["an error"],
+      (thread: Thread) => until(async () => (await thread.file()).includes("context_edit")),
+    ],
+  ] as const) {
+    const thread = await setUp(t, replies);
+    const sent = thread.send("Begin");
+    await begins(thread);
+    assert.deepEqual(rowsOf(await thread.afterRestart()), []);
+    await thread.stop();
+    await sent;
+  }
+});
+
+await test("a Stop says nothing of the failed answer to an earlier message", async (t) => {
+  begun = new Set();
+  const thread = await setUp(t, ["a refusal"], steps);
+  await thread.send("Begin");
+  await has("runFailed")(thread);
+  assert.deepEqual(rowsOf(await thread.shown()), ["failure"]);
+  holdsIn = "input";
+  const sent = thread.send("Again");
+  await until(() => begun.has("input"));
+  const stopped = thread.stop();
+  goOn();
+  await Promise.all([sent, stopped]);
+  const shows = ["failure", "Again", LINE];
+  assert.deepEqual(rowsOf(await thread.shown()), shows);
+  assert.deepEqual(rowsOf(await thread.afterRestart()), shows);
+});
+
+for (const does of ["goes to another thread", "makes the thread shorter"]) {
+  await test(`an answer that ends because an extension ${does} is told as a failed run alone`, async (t) => {
+    const thread = await setUp(t, [{ text: "Half of", ends: false }], (pi) =>
+      pi.registerCommand("leave", {
+        description: "leave",
+        handler: async (_args, context) => {
+          if (does === "makes the thread shorter") context.compact();
+          else await context.newSession();
+        },
+      }),
+    );
+    const sent = thread.send("Begin").catch(() => undefined);
+    await has("assistantDelta")(thread);
+    await thread.send("/leave");
+    await has("runFailed")(thread);
+    await sent;
+    assert.ok(!thread.events.some(({ type }) => type === "transcriptItemAppended"));
+    assert.deepEqual(rowsOf(await thread.afterRestart()), ["Half of", LINE]);
+  });
+}
+
+await test("an answer that ended by itself has no such line", async (t) => {
+  const thread = await setUp(t, [{ tool: "quick" }, { text: "All of it" }], steps);
+  await thread.send("Begin");
+  assert.deepEqual(rowsOf(await thread.shown()), ["quick success", "All of it"]);
+  // Stop after the end, as when it was pressed a moment too late.
+  await thread.stop();
+  assert.deepEqual(rowsOf(await thread.shown()), ["quick success", "All of it"]);
+  assert.deepEqual(rowsOf(await thread.afterRestart()), ["quick success", "All of it"]);
+});
+
+await test("what a saved step and reply say of a Stop", () => {
+  const ABORTED = "This operation was aborted";
+  const rows = (
+    step: { readonly isError?: boolean; readonly inner?: string; readonly afterStop?: boolean },
+    stopReason = "aborted",
+  ) => {
+    const result = {
+      role: "toolResult",
+      toolCallId: "outer",
+      isError: step.isError ?? false,
+      content: [],
+      ...(step.inner
+        ? {
+            nestedCalls: {
+              calls: [{ id: "outer/1", name: "inner", arguments: {}, status: step.inner }],
+            },
+          }
+        : {}),
+    };
+    if (step.afterStop) markEndedAfterStop(result);
+    const call = { type: "toolCall", id: "outer", name: "screen_do", arguments: {} };
+    return rowsOf(
+      transcriptFromMessages([
+        { role: "user", content: "Begin" },
+        { role: "assistant", content: [call], stopReason: "toolUse" },
+        result,
+        // Providers say this too when they were already asked.
+        { role: "assistant", content: [], stopReason, errorMessage: ABORTED },
+      ]),
+    );
+  };
+  assert.deepEqual(rows({ isError: true, afterStop: true }), ["screen_do error"]);
+  assert.deepEqual(rows({ isError: true }), ["screen_do error", LINE]);
+  assert.deepEqual(rows({ afterStop: true }), ["screen_do success", LINE]);
+  // One whose own steps were stopped tells it too.
+  const inner = (status: string) => rows({ inner: status, afterStop: true });
+  assert.deepEqual(inner("error"), ["screen_do success", "inner error"]);
+  assert.deepEqual(inner("ok"), ["screen_do success", "inner success", LINE]);
+  // A thread from Pi 1.4 is not said to have failed for a reason that nobody knows.
+  assert.deepEqual(rows({ isError: true }, "error"), ["screen_do error", LINE]);
+});

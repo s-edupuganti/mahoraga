@@ -899,8 +899,10 @@ export async function seedNamedTextSessionFixture(
       create(cwd: string): {
         appendMessage(message: {
           role: "user" | "assistant";
-          content: string;
+          content: string | readonly { readonly type: "text"; readonly text: string }[];
           timestamp: number;
+          stopReason?: "stop";
+          usage?: object;
         }): string;
         appendSessionInfo(name: string): string;
         getSessionId(): string;
@@ -922,8 +924,18 @@ export async function seedNamedTextSessionFixture(
     });
     sessionManager.appendMessage({
       role: "assistant",
-      content: session.assistantText,
+      // As Pi writes it. It reads all three before it goes on with the thread.
+      content: [{ type: "text", text: session.assistantText }],
       timestamp: nextTimestamp(),
+      stopReason: "stop",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
     });
     sessionManager.appendSessionInfo(session.title);
     return {
