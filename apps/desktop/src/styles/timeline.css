@@ -330,6 +330,7 @@
 
 .model-failure__actions .button {
   min-height: 28px;
+  border: 1px solid var(--line);
   font-size: 13px;
 }
 
