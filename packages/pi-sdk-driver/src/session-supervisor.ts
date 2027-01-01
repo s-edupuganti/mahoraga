@@ -74,6 +74,7 @@ import {
   isFileDeleted,
   markClosed,
   saveUnsavedEntries,
+  stopSaving,
   type SessionHolder,
 } from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
@@ -158,6 +159,7 @@ import {
   type PiCreateAgentSessionOptions,
   type PiModelInfo,
 } from "./npm-package-fallback.js";
+import { within } from "./within.js";
 import { sendOnce, sentMessageExtension, unansweredMessage } from "./sent-message.js";
 
 type RuntimeModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
@@ -348,6 +350,8 @@ interface PromptTemplateAdapter {
 }
 
 const NEW_THREAD_PLACEHOLDER_TITLE = "New thread";
+/** As long as the app waits for its runs when it quits. */
+const END_LIMIT_MS = 2_000;
 const QUITTING = "Mahoraga is quitting, so this was not sent.";
 
 interface SkillAdapter {
@@ -2021,16 +2025,12 @@ export class SessionSupervisor {
     this.cancelPendingHostUiRequests(record);
 
     if (record.session) {
-      try {
-        await record.session.abort();
-      } catch {
-        // Best effort.
-      }
+      const isOver = await this.endRun(record.session);
       record.unsubscribeAgent?.();
       record.unsubscribeAgent = undefined;
       // Guard dispose so a failure still lets us persist and emit sessionClosed
       // below — otherwise the UI never learns the session closed.
-      await this.disposeRecordRuntimeSafely(record);
+      await this.disposeRecordRuntimeSafely(record, isOver);
     }
 
     // Whoever listens stops with that, so what came before has to be told first.
@@ -2218,29 +2218,50 @@ export class SessionSupervisor {
     return record.runtime;
   }
 
-  private async disposeRecordRuntime(record: ManagedSessionRecord): Promise<void> {
+  /**
+   * Ends what runs in a session that is given up. Answers whether it is over: a model or a step that
+   * does not listen must not hold whoever closes the thread.
+   */
+  private endRun(session: AgentSession): Promise<boolean> {
+    return within(END_LIMIT_MS, session.abort()).catch(() => false);
+  }
+
+  /** Without `mayEnd`, its run was told to end and did not, so nobody waits for that again. */
+  private async disposeRecordRuntime(
+    record: ManagedSessionRecord,
+    mayEnd = true,
+  ): Promise<void> {
     const runtime = record.runtime;
     const session = record.session;
+    let isOver = false;
     if (session) {
       markClosed(session.sessionManager);
       // Pi saves how a run ended, also one that it ends because of this. Once the lease is given
       // back, another writer can have the file.
-      await session.abort().catch(() => undefined);
+      isOver = mayEnd && (await this.endRun(session));
     }
     // Before the last try for the thread itself: what is still not in its file then waits.
     this.keepOrTell(record);
-    if (session) closeSaving(session.sessionManager);
+    if (session && isOver) closeSaving(session.sessionManager);
+    else if (session) {
+      console.warn(`[pi-sdk-driver] ${sessionKey(record.ref)} is closed while its run goes on`);
+      stopSaving(session.sessionManager);
+      // Pi would wait for the run again before it tells the extensions that the session ends.
+      session.abort = () => Promise.resolve();
+    }
     record.runtime = undefined;
     record.session = undefined;
     record.sessionCommands = [];
     // Release the lease before disposing so another writer can take
     // over promptly. Runs on every teardown path (close/remove/sync/rebind).
     await this.releaseSessionLease(record);
-    if (runtime) {
-      await runtime.dispose();
+    if (!runtime) {
+      session?.dispose();
       return;
     }
-    session?.dispose();
+    const disposed = runtime.dispose();
+    if (await within(END_LIMIT_MS, disposed)) return;
+    disposed.catch((error: unknown) => this.tellNotDisposed(record, error));
   }
 
   /**
@@ -2248,15 +2269,19 @@ export class SessionSupervisor {
    * loops (workspace removal/sync) and closeSession, where one runtime failing
    * to dispose must not skip disposing the rest or skip the sessionClosed emit.
    */
-  private async disposeRecordRuntimeSafely(record: ManagedSessionRecord): Promise<void> {
+  private async disposeRecordRuntimeSafely(
+    record: ManagedSessionRecord,
+    mayEnd = true,
+  ): Promise<void> {
     try {
-      await this.disposeRecordRuntime(record);
+      await this.disposeRecordRuntime(record, mayEnd);
     } catch (error) {
-      console.warn(
-        `[pi-sdk-driver] failed to dispose runtime for ${sessionKey(record.ref)}:`,
-        error,
-      );
+      this.tellNotDisposed(record, error);
     }
+  }
+
+  private tellNotDisposed(record: ManagedSessionRecord, error: unknown): void {
+    console.warn(`[pi-sdk-driver] failed to dispose runtime for ${sessionKey(record.ref)}:`, error);
   }
 
   private getLeaseIdentity(): Promise<LeaseIdentity> {

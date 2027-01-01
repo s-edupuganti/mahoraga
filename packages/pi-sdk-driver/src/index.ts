@@ -26,6 +26,7 @@ export { SessionLeasedError } from "./session-lease.js";
 export { injectFileAttachmentPreamble } from "./session-supervisor-utils.js";
 export type { LeaseInfo } from "./session-lease.js";
 export { RUNTIME_SCHEMA_VERSION } from "./session-schema.js";
+export { within } from "./within.js";
 export type { GenerateThreadTitleOptions } from "./thread-title-generator.js";
 export { startSideSession } from "./side-session.js";
 export type { SideSessionOptions, StartSideSession } from "./side-session.js";
