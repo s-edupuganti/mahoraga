@@ -32,7 +32,6 @@ const MAX_APPS = 100;
 const MAX_WINDOWS = 200;
 const MAX_SNAPSHOTS = 20;
 const MAX_ROWS = 2_000;
-const REINDEXED = /^\s*reindexed:/m;
 
 function keep<Key, Value>(map: Map<Key, Value>, key: Key, value: Value, limit: number): void {
   map.delete(key);
@@ -118,7 +117,7 @@ function changedRows(
     const [, row] = /^. \[(\d+)\]/.exec(line) ?? [];
     return row === undefined ? undefined : Number(row);
   };
-  const reindexed = lines.findIndex((line) => REINDEXED.test(line));
+  const reindexed = lines.findIndex((line) => /^\s*reindexed:/.test(line));
   let rows = new Map(base.rows);
   if (reindexed >= 0) {
     const numbers = (found: readonly string[]) =>
@@ -235,7 +234,7 @@ export function createScreenNames(): ScreenNames & {
       ? base?.pid === Number(pid)
         ? changedRows(body, id, base, Number(/ elements=(\d+) /.exec(text)?.[1]))
         : undefined
-      : whole && !REINDEXED.test(body)
+      : whole
         ? elementRows(body)
         : undefined;
     const rows = read && matchesOnly ? new Map([...read].filter(([row]) => row === 0)) : read;

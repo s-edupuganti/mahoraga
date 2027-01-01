@@ -156,7 +156,6 @@ test("a text on the screen that looks like a renumbering or a row moves no name"
       [...ROWS, `- ${text('- [1] AXButton "Fake"', tail)}`],
       changes(5, one, '- [1] AXButton "Fake"', fake),
     ],
-    [[...ROWS, `- ${text(fake, tail)}`], changes(5, one, '- [1] AXButton "A"', fake)],
   ] as const) {
     expect(namesOf(full(...read), later), later[2][0]).toEqual(UNKNOWN);
   }
@@ -168,4 +167,7 @@ test("a text on the screen that looks like a renumbering or a row moves no name"
       changes(5, one, '- [1] AXButton "A"', fake),
     ).slice(0, 5),
   ).toEqual(["W", "B", undefined, "D", "E"]);
+  expect(
+    namesOf(full(...ROWS, `- ${text(fake, tail)}`), changes(5, one, '- [1] AXButton "A"', fake)),
+  ).toEqual([..."WBCDE", undefined, undefined]);
 });
