@@ -155,6 +155,7 @@ export const en = {
   "queued.unsure":
     "Mahoraga closed while this was being sent, so it is not known whether it was. Check before you send it again.",
   "queued.send": "Send",
+  "sidebar.unsent": "Messages wait in this chat until you send or delete them.",
   "forkWindow.notDone": "Nothing was forked.",
   "forkWindow.begun": "The new thread is already being made. It opens when it is ready.",
   "historyWindow.notDone": "The branch was not switched.",

@@ -2758,6 +2758,7 @@ export class DesktopAppStore {
           this.sessionState.lastInteractedAtBySession,
           this.sessionState.pinnedAtBySession,
           this.sessionState.runMetricsBySession,
+          this.sessionState.queuedComposerMessagesBySession,
         );
       const workspaces = currentWorkspaces();
       const worktreesByWorkspace = buildWorktreeRecords(
@@ -3017,7 +3018,7 @@ export class DesktopAppStore {
       const snapshot = await this.driver.openSession(sessionRef);
       this.updateSessionConfig(sessionRef, snapshot.config);
       this.updateLastRunOutcome(snapshot);
-      this.updateQueuedComposerMessages(sessionRef, snapshot.queuedMessages);
+      this.updateQueuedComposerMessages(sessionRef, snapshot.queuedMessages ?? []);
     }
     await this.ensureSessionSubscribed(sessionRef);
   }
@@ -3320,8 +3321,9 @@ export class DesktopAppStore {
     if (sourceKey === targetKey) {
       return;
     }
-    // There is no more news of the thread that was left.
+    // There is no more news of the thread that was left, and what waited in it went along.
     this.sessionState.statusBySession.delete(sourceKey);
+    this.sessionState.queuedComposerMessagesBySession.delete(sourceKey);
 
     const unsubscribe = this.sessionState.sessionSubscriptions.get(sourceKey);
     if (!unsubscribe) {
@@ -3755,14 +3757,14 @@ export class DesktopAppStore {
           this.updateSessionConfig(event.sessionRef, event.snapshot.config);
           this.updateSessionUsage(event.sessionRef, event.snapshot.usage);
           this.updateLastRunOutcome(event.snapshot);
-          this.updateQueuedComposerMessages(event.sessionRef, event.snapshot.queuedMessages);
+          this.updateQueuedComposerMessages(event.sessionRef, event.snapshot.queuedMessages ?? []);
           await this.refreshSessionCommands(event.sessionRef);
           break;
         case "sessionUpdated":
           this.updateSessionConfig(event.sessionRef, event.snapshot.config);
           this.updateSessionUsage(event.sessionRef, event.snapshot.usage);
           this.updateLastRunOutcome(event.snapshot);
-          this.updateQueuedComposerMessages(event.sessionRef, event.snapshot.queuedMessages);
+          this.updateQueuedComposerMessages(event.sessionRef, event.snapshot.queuedMessages ?? []);
           if (event.snapshot.status !== "running") {
             this.refreshSessionCommandsCoalesced(event.sessionRef);
           }
@@ -3828,6 +3830,7 @@ export class DesktopAppStore {
         this.sessionState.transcriptCache,
         this.sessionState.runningSinceBySession,
         this.sessionState.lastViewedAtBySession,
+        this.sessionState.queuedComposerMessagesBySession,
       );
       if (event.type === "toolFinished") {
         await this.orchestrationOwner.handleOrchestrationThreadToolResult(event);
@@ -5052,6 +5055,7 @@ export class DesktopAppStore {
     }
   }
 
+  /** Without a list there is no news of the thread any more, which is not that nothing waits in it. */
   updateQueuedComposerMessages(
     sessionRef: SessionRef,
     queuedMessages: readonly SessionQueuedMessage[] | undefined,
@@ -5061,7 +5065,7 @@ export class DesktopAppStore {
       this.sessionState.queuedComposerMessagesBySession.get(key),
       queuedMessages,
     );
-    if (next.length > 0) {
+    if (queuedMessages) {
       this.sessionState.queuedComposerMessagesBySession.set(key, next);
     } else {
       this.sessionState.queuedComposerMessagesBySession.delete(key);
@@ -5141,6 +5145,7 @@ export class DesktopAppStore {
                   preview,
                   runningSince: this.sessionState.runningSinceBySession.get(key),
                   lastViewedAt,
+                  waiting: this.sessionState.queuedComposerMessagesBySession.get(key),
                 });
               }),
             }

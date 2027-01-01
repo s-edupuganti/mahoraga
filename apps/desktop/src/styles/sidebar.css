@@ -735,6 +735,18 @@
   min-width: 0;
 }
 
+.session-row__unsent {
+  flex: none;
+  align-self: center;
+  color: var(--warning-ink-strong);
+}
+
+.session-row__unsent svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
 .session-row__context {
   font-size: 11px;
   color: var(--muted-soft);

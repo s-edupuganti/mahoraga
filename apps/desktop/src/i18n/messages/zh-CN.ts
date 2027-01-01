@@ -418,6 +418,7 @@ export const zhCN: Partial<Messages> = {
   "queued.notSent": "未发送，因为 Mahoraga 在此之前已关闭。",
   "queued.unsure": "Mahoraga 在发送此消息时关闭，因此不知道它是否已发送。再次发送前请先检查。",
   "queued.send": "发送",
+  "sidebar.unsent": "此会话中有消息在等待，直到你发送或删除它们。",
   "forkWindow.notDone": "未创建新会话。",
   "forkWindow.begun": "新会话已在创建中，准备好后会自动打开。",
   "historyWindow.notDone": "分支没有切换。",

@@ -2,10 +2,15 @@ import { sessionKey } from "@pi-gui/session-driver";
 import type { SessionDriverEvent, SessionSnapshot } from "@pi-gui/session-driver";
 import type {
   DesktopAppState,
+  QueuedComposerMessage,
   SessionRecord,
   TranscriptMessage,
 } from "../../contracts/desktop-state";
-import { hasUnseenSessionUpdate, previewFromTranscript } from "../application/app-store-utils";
+import {
+  hasUnseenSessionUpdate,
+  hasUnsentMessages,
+  previewFromTranscript,
+} from "../application/app-store-utils";
 import { NEW_THREAD_PLACEHOLDER_TITLE } from "./thread-title-constants";
 
 export function applySessionEventState(
@@ -14,6 +19,7 @@ export function applySessionEventState(
   transcriptCache: Map<string, readonly TranscriptMessage[]>,
   runningSinceBySession: Map<string, string>,
   lastViewedAtBySession: Map<string, string>,
+  queuedComposerMessagesBySession: ReadonlyMap<string, readonly QueuedComposerMessage[]>,
 ): DesktopAppState {
   const key = sessionKey(event.sessionRef);
   // No clone: the cache follows immutable-write discipline (every mutation
@@ -38,6 +44,11 @@ export function applySessionEventState(
                     preview,
                     runningSince: runningSinceBySession.get(key),
                     lastViewedAt,
+                    // Another copy of the app has it then, and what waits in it.
+                    waiting:
+                      event.type === "sessionClosed"
+                        ? []
+                        : queuedComposerMessagesBySession.get(key),
                   })
                 : session,
             ),
@@ -62,6 +73,7 @@ export function updateSessionRecord(
     readonly preview: string | undefined;
     readonly runningSince: string | undefined;
     readonly lastViewedAt: string | undefined;
+    readonly waiting: readonly QueuedComposerMessage[] | undefined;
   },
 ): SessionRecord {
   const updatedAt = options.snapshot?.updatedAt ?? session.updatedAt;
@@ -88,6 +100,7 @@ export function updateSessionRecord(
       options.lastViewedAt,
       options.transcript,
     ),
+    hasUnsentMessages: hasUnsentMessages(options.waiting, session.hasUnsentMessages),
     config: options.snapshot?.config ?? session.config,
   };
 }

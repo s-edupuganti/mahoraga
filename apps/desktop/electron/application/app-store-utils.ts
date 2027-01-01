@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type {
-  SessionCatalogEntry,
-  WorkspaceCatalogEntry,
-  WorktreeCatalogEntry,
-} from "@pi-gui/catalogs";
+import type { WorkspaceCatalogEntry, WorktreeCatalogEntry } from "@pi-gui/catalogs";
+import type { ListedSession } from "@pi-gui/pi-sdk-driver";
 import { sessionKey } from "@pi-gui/session-driver";
 import type {
   SessionAttachment,
@@ -119,7 +116,7 @@ export function mapToRecord<V>(map: Map<string, V>): Record<string, V> {
 export function buildWorkspaceRecords(
   workspaces: readonly WorkspaceCatalogEntry[],
   worktrees: readonly WorktreeCatalogEntry[],
-  sessions: readonly SessionCatalogEntry[],
+  sessions: readonly ListedSession[],
   transcriptCache: Map<string, readonly TranscriptMessage[]>,
   runningSinceBySession: Map<string, string>,
   sessionConfigBySession: Map<string, SessionConfig>,
@@ -127,6 +124,7 @@ export function buildWorkspaceRecords(
   lastInteractedAtBySession: Map<string, string>,
   pinnedAtBySession: Map<string, string>,
   runMetricsBySession: ReadonlyMap<string, { readonly runId?: string }>,
+  queuedComposerMessagesBySession: ReadonlyMap<string, readonly QueuedComposerMessage[]>,
 ): WorkspaceRecord[] {
   const workspaceRoots = resolveWorkspaceRoots(workspaces, worktrees);
 
@@ -157,6 +155,7 @@ export function buildWorkspaceRecords(
             lastInteractedAtBySession,
             pinnedAtBySession,
             runMetricsBySession,
+            queuedComposerMessagesBySession,
           ),
         ),
     };
@@ -248,7 +247,7 @@ function linkedWorktreeBranchName(
 }
 
 function buildSessionRecord(
-  session: SessionCatalogEntry,
+  session: ListedSession,
   transcriptCache: Map<string, readonly TranscriptMessage[]>,
   runningSinceBySession: Map<string, string>,
   sessionConfigBySession: Map<string, SessionConfig>,
@@ -256,6 +255,7 @@ function buildSessionRecord(
   lastInteractedAtBySession: Map<string, string>,
   pinnedAtBySession: Map<string, string>,
   runMetricsBySession: ReadonlyMap<string, { readonly runId?: string }>,
+  queuedComposerMessagesBySession: ReadonlyMap<string, readonly QueuedComposerMessage[]>,
 ): SessionRecord {
   const key = sessionKey(session.sessionRef);
   const transcript = transcriptCache.get(key) ?? [];
@@ -281,8 +281,20 @@ function buildSessionRecord(
       lastViewedAt,
       transcript,
     ),
+    hasUnsentMessages: hasUnsentMessages(
+      queuedComposerMessagesBySession.get(key),
+      session.hasUnsentMessages,
+    ),
     config: sessionConfigBySession.get(key),
   };
+}
+
+/** What waits in a thread is what its news told. Without any, what was known `before` counts. */
+export function hasUnsentMessages(
+  waiting: readonly QueuedComposerMessage[] | undefined,
+  before: true | undefined,
+): true | undefined {
+  return waiting ? waiting.some(({ leftOver }) => leftOver) || undefined : before;
 }
 
 export function hasUnseenSessionUpdate(

@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { keepsUnsent } from "../dist/session-queue-file.js";
+import { keepsUnsent, withQueue } from "../dist/session-queue-file.js";
 
 const message = (id: string) => ({
   id,
@@ -58,3 +65,24 @@ for (const [name, queue, expected] of cases)
     assert.equal(await keepsUnsent(file), expected);
     assert.deepEqual(content(), before);
   });
+
+await test("what was found before does not count once the thread or what is kept beside it changed", async (t) => {
+  const queue = { version: 1, leaving: [], waiting: [message("new")] };
+  const { file } = closedThread(t, queue);
+  assert.equal(await keepsUnsent(file), true);
+  assert.equal(await keepsUnsent(file), true);
+  const sent = { role: "user", content: "Text of new", timestamp: 2, piGuiMessageId: "new" };
+  const entry = { type: "message", id: "two", parentId: "one", timestamp: "then", message: sent };
+  appendFileSync(file, `${JSON.stringify(entry)}\n`);
+  assert.equal(await keepsUnsent(file), false);
+  writeFileSync(`${file}.queue`, JSON.stringify({ ...queue, waiting: [message("another")] }));
+  assert.equal(await keepsUnsent(file), true);
+  rmSync(`${file}.queue`);
+  assert.equal(await keepsUnsent(file), false);
+});
+
+await test("the threads with something kept beside them are found in every folder", async (t) => {
+  const [one, other, without] = [closedThread(t, "a"), closedThread(t, "b"), closedThread(t)];
+  const files = [one.file, without.file, other.file, "/not/there/thread.jsonl"];
+  assert.deepEqual([...(await withQueue(files))], [one.file, other.file]);
+});
