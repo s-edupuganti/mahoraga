@@ -377,6 +377,9 @@ function createDesktopHarness(
             ].join("\n"),
           );
         }
+        // Quitting goes on after such an error, so no test fails because of it. It is still a fault.
+        const uncaught = outputTail.findIndex((line) => line.includes("uncaught error while"));
+        if (uncaught >= 0) console.warn(outputTail.slice(uncaught, uncaught + 12).join("\n"));
         return;
       }
       closed.catch(() => undefined);
