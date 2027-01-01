@@ -763,6 +763,11 @@ function createAppWindow(sourceView?: DesktopAppViewState, takesFocus = true): B
   return window;
 }
 
+/** Background tests keep every window off the screen, and there each counts as being on it. */
+function isOnScreen(window: BrowserWindow): boolean {
+  return !window.isMinimized() && (windowTestMode === "background" || window.isVisible());
+}
+
 function bringForward(window: BrowserWindow): void {
   if (window.isMinimized()) window.restore();
   window.show();
@@ -1002,7 +1007,11 @@ if (augmentedPath.changed && !(appTestMode && process.env.PI_APP_TEST_EXACT_PATH
 declare const __MAHORAGA_BUILD__: string;
 
 function describeError(error: unknown): string {
-  return error instanceof Error ? (error.stack ?? error.message) : String(error);
+  try {
+    return error instanceof Error ? String(error.stack ?? error.message) : String(error);
+  } catch {
+    return "The thrown value could not be read";
+  }
 }
 
 app.setName("Mahoraga");
@@ -1026,14 +1035,74 @@ if (!hasSingleInstanceLock) {
 
 const { file: logFile, write: writeLog } = openRunLog({ dir: logFolder });
 const quitSteps = createQuitSteps(writeLog);
-// The monitor only watches: what happens after an uncaught error stays as it was.
-process.on("uncaughtExceptionMonitor", (error, origin) => {
-  writeLog("app.error", { from: "main", origin, error: describeError(error) });
+
+function logMainError(error: unknown, origin: string): void {
+  try {
+    const description = describeError(error);
+    writeLog("app.error", { from: "main", origin, error: description });
+    // The test harness reports uncaught errors during shutdown even when quitting succeeds.
+    if (origin === "uncaughtException") {
+      const what = endQuitSoon ? "uncaught error while quitting" : "uncaught exception";
+      console.error("[main]", what, redact(description));
+    } else if (origin === "promise") {
+      console.error("[main] unhandled rejection", redact(description));
+    }
+  } catch {
+    // The log's own fallback to stderr can fail too. Do not report that through itself.
+  }
+}
+
+async function saveDraftsAfterError(): Promise<void> {
+  if (!store) return;
+  const saved = await composerDraftFlusher.flush(windowOwner.allWindows());
+  if (!saved) logMainError("A window did not confirm its draft", "drafts");
+  await store.persistUiState();
+}
+
+async function offerToClose(): Promise<void> {
+  const window = windowOwner.foreground();
+  if (!window?.isVisible()) return;
+  const { response } = await dialog.showMessageBox(window, {
+    type: "error",
+    message: "Mahoraga ran into a problem and may need to close.",
+    buttons: ["Close Mahoraga", "Keep it open"],
+    defaultId: 1,
+    cancelId: 1,
+  });
+  if (response === 0 && !endQuitSoon) app.quit();
+}
+
+// A monitor alone leaves Electron's blocking error box in charge. An extension's timer
+// can throw on every launch, so leave a way to get to Settings and turn it off.
+let handledException = false;
+process.on("uncaughtException", (error, origin) => {
+  logMainError(error, origin);
+  if (endQuitSoon || handledException) return;
+  handledException = true;
+  if (!app.isReady()) {
+    try {
+      if (appTestMode !== "background") {
+        dialog.showErrorBox(
+          "Mahoraga",
+          "Mahoraga could not start, so please try opening it again.",
+        );
+      }
+    } finally {
+      app.exit(1);
+    }
+    return;
+  }
+
+  // Neither a failed sheet nor a missing answer may delay the draft save.
+  void saveDraftsAfterError().catch((failure: unknown) => logMainError(failure, "drafts"));
+  void offerToClose().catch((failure: unknown) => logMainError(failure, "notice"));
 });
-process.on("unhandledRejection", (reason) => {
-  writeLog("app.error", { from: "main", origin: "promise", error: describeError(reason) });
-  console.error("[main] unhandled rejection", reason);
-});
+
+process.on("unhandledRejection", (reason) => logMainError(reason, "promise"));
+for (const origin of ["stdout", "stderr"] as const) {
+  process[origin].on("error", (error) => logMainError(error, origin));
+}
+
 app.on("web-contents-created", (_event, contents) => {
   contents.on("console-message", ({ level, message }) => {
     if (level === "error" && message.startsWith("Uncaught")) {
@@ -1157,9 +1226,7 @@ app
     builtInScreen?.start();
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
-      // Background tests keep every window off the screen.
-      isVisible: (window) =>
-        !window.isMinimized() && (windowTestMode === "background" || window.isVisible()),
+      isVisible: isOnScreen,
       workAreaOf: (bounds = windowOwner.active()?.getBounds()) =>
         (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea,
       openOwn: (bounds) =>
@@ -1260,6 +1327,10 @@ app
       initialWorkspacePaths: resolveInitialWorkspacePaths(),
       permissionLevelOverride: permissionLevelFromEnv(process.env),
       getWindow: () => windowOwner?.viewed() ?? null,
+      isSessionShown: (sessionRef) =>
+        windowOwner
+          ?.windowsShowing(sessionRef)
+          .some((window) => isOnScreen(window) && windowOwner.readyPageOf(window)) ?? false,
       hasOtherWindows: () => (windowOwner?.allWindows().length ?? 0) > 1,
       activity: {
         questionAnswered: activity.questionAnswered,
@@ -1567,14 +1638,7 @@ app.on("quit", () => {
 });
 
 app.on("before-quit", (event) => {
-  if (!endQuitSoon) {
-    endQuitSoon = guardQuit();
-    // Electron would show it in a box, and no code of the app, no limit either, goes on until
-    // someone closes that. The log has the error already.
-    process.on("uncaughtException", (error) =>
-      console.error("[main] uncaught error while quitting", redact(describeError(error))),
-    );
-  }
+  endQuitSoon ??= guardQuit();
   // An error here would else end the app before anything is saved.
   quitSteps.attempt("helpers", () => {
     freefallCompanion?.stop();
