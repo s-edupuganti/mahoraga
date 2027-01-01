@@ -217,7 +217,7 @@ test("at the drive level each delete asks, and an ordinary command and click do 
       await window.screenshot({ path: join(ARTIFACTS, "delete-at-drive.png") });
       await dialog.getByTestId("extension-dialog-confirm").click();
 
-      await expect(dialog).toContainText("“rm old-2.txt”");
+      await expect(dialog.locator(".extension-dialog__step code")).toHaveText("rm old-2.txt");
       expect(existsSync(firstOld)).toBe(false);
       await dialog.getByTestId("extension-dialog-cancel").click();
       await expect(transcript).toContainText("Finished deleting.");
