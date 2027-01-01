@@ -806,6 +806,7 @@ async function submitComposerToSession(
       try {
         await sendMessageToSession(store, sessionRef, text, attachments, {
           keepDraft: options.leaveBox,
+          isBoxNewer,
           onItsWay,
         });
       } finally {
@@ -1136,6 +1137,8 @@ async function startTurn(
   attachments: readonly ComposerAttachment[],
   options: {
     readonly keepDraft?: boolean | undefined;
+    /** The box has something else by now, so only what goes with the message leaves it. */
+    readonly isBoxNewer?: boolean;
     /** It comes from the box, and is kept beside its thread until that has it. */
     readonly onItsWay?: MessageOnItsWay | undefined;
     /** The failure that the message got, when it is sent again in its place. */
@@ -1168,8 +1171,8 @@ async function startTurn(
   try {
     if (!options.keepDraft) {
       // What was typed since, while the thread was still opening, is for the next message.
-      if (store.conversationState.composerDraftsBySession.get(key) === draftBefore)
-        takeDraft(store, key);
+      const draft = store.conversationState.composerDraftsBySession.get(key);
+      if (!options.isBoxNewer && draft === draftBefore) takeDraft(store, key);
       takeAttachments(store, key, attachments);
     }
     // Its history can be shown while it is still opening. The answer is only heard by who listens.

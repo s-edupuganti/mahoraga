@@ -35,6 +35,8 @@ const ids = (attachments: readonly { readonly id: string }[]) => attachments.map
 
 /** A thread's box in the main process. Each `on` runs while the app waits for that. */
 function box(on: {
+  /** Its history is shown already. */
+  isLoaded?: boolean;
   readonly opening?: () => void;
   readonly sending?: () => void | Promise<void>;
   readonly queueing?: () => void | Promise<void>;
@@ -71,7 +73,7 @@ function box(on: {
       activeAssistantMessageBySession: new Map(),
       composerAttachmentsBySession: attachments,
       composerDraftsBySession: drafts,
-      loadedTranscriptKeys: new Set(),
+      loadedTranscriptKeys: new Set(on.isLoaded ? [key] : []),
       boxChangesBySession: changes,
       messagesOnTheirWay: new Set(),
       sessionCommandsBySession: new Map([
@@ -524,8 +526,13 @@ test("one that was left over is sent as it is, and any other that waits steers",
 });
 
 /** A first message is on its way, and the app does not know yet that the thread works on it. */
-async function starting() {
-  const on: { status: "idle" | "running"; sending: () => Promise<void> } = {
+async function starting(isLoaded = false) {
+  const on: {
+    status: "idle" | "running";
+    sending: () => Promise<void>;
+    readonly isLoaded: boolean;
+  } = {
+    isLoaded,
     status: "idle",
     sending: async () => undefined,
   };
@@ -588,6 +595,21 @@ test("when the first message is not sent after all, the next ones are sent one a
   expect(thread.rows()).toEqual(["Second"]);
   expect(thread.waiting()).toEqual(["Third"]);
 });
+
+for (const wasLoaded of [true, false])
+  test(`what was written while a message waited stays when that one is sent after all, in a thread that was ${wasLoaded ? "" : "not "}loaded`, async () => {
+    const thread = await starting(wasLoaded);
+    const second = thread.owner.submitComposer(sessionRef, "Second");
+    await Promise.resolve();
+    thread.drafts.set(key, "Later");
+    thread.on.sending = async () => undefined;
+    thread.end(true);
+    expect(await thread.first).toMatchObject({ notSent: true });
+    await second;
+    expect(thread.rows()).toEqual(["Second"]);
+    // The first one is back too.
+    expect(thread.drafts.get(key)).toBe("First\n\nLater");
+  });
 
 test("quitting before the app knows that the thread works keeps what is sent then, once", async () => {
   const thread = await starting();
