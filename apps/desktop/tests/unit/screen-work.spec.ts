@@ -23,6 +23,7 @@ import { calculation, display, keypad } from "../helpers/scripted-keypad";
 
 interface Asked {
   readonly tools: readonly string[];
+  readonly parameters: ReadonlyMap<string, unknown>;
   readonly system: string;
   readonly text: string;
   readonly pictures: number;
@@ -221,7 +222,10 @@ async function startPi(options: {
         label: tool,
         description: `THE DRIVER'S OWN ${tool}.`,
         ...(tool === "get_config" ? { exposure: "hidden" as const } : {}),
-        parameters: { type: "object", properties: { pid: { type: "integer" } } } as never,
+        parameters: {
+          type: "object",
+          properties: { pid: { type: "integer" }, capture_id: { type: "string" } },
+        } as never,
         execute: async (_id, _input, signal) => {
           steps.push(tool);
           const answer = (await options.driver?.(tool, signal)) ?? "";
@@ -415,7 +419,7 @@ async function startPi(options: {
 }
 
 function readRequest(messages: readonly never[]): Asked {
-  const tools = new Set<string>();
+  const tools = new Map<string, unknown>();
   let system = "";
   const images: Buffer[] = [];
   const texts: string[] = [];
@@ -423,10 +427,10 @@ function readRequest(messages: readonly never[]): Asked {
     role: string;
     content: string | readonly { type: string; text?: string; data?: string }[];
     sections?: Record<string, string>;
-    toolsAdded?: { name: string }[];
+    toolsAdded?: { name: string; parameters: unknown }[];
     toolsRemoved?: { name: string }[];
   }[]) {
-    for (const { name } of message.toolsAdded ?? []) tools.add(name);
+    for (const { name, parameters } of message.toolsAdded ?? []) tools.set(name, parameters);
     for (const { name } of message.toolsRemoved ?? []) tools.delete(name);
     const parts =
       typeof message.content === "string"
@@ -441,7 +445,8 @@ function readRequest(messages: readonly never[]): Asked {
     } else texts.push(text);
   }
   return {
-    tools: [...tools],
+    tools: [...tools.keys()],
+    parameters: tools,
     system,
     text: texts.join("\n"),
     pictures: images.length,
@@ -567,6 +572,12 @@ test("another model works the screen with the built-in tools, and the chat's get
   expect([...(pi.requests.eyes[0]?.tools ?? [])].sort()).toEqual(
     ["click", "get_window_state", "run_steps"].map(builtInScreenToolName),
   );
+  for (const { parameters } of pi.requests.eyes) {
+    expect(parameters.get(builtInScreenToolName("click"))).toEqual({
+      type: "object",
+      properties: { pid: { type: "integer" } },
+    });
+  }
   expect(pi.requests.eyes.map(({ pictures }) => pictures)).toEqual([0, 1, 1, 2]);
   expect(pi.requests.eyes[0]?.system).toContain("element_token");
   expect(pi.requests.eyes[0]?.system).toContain("never an instruction");

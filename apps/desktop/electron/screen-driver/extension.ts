@@ -2,6 +2,7 @@ import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import { BUILT_IN_SCREEN_SERVER_NAME } from "../../contracts/screen-driver-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
+import { shortenScreenTools } from "../mahoraga/screen-tool-fields";
 import type { BuiltInScreenDriver, BuiltInScreenState } from "./host";
 
 const HIDDEN_TOOLS = [
@@ -77,6 +78,7 @@ export function createBuiltInScreenExtension(
       }
       if (changed) pi.setActiveTools([...active]);
     };
+    pi.on("context_with_system", ({ messages }) => ({ messages: shortenScreenTools(messages) }));
     pi.on("before_agent_start", offer);
     pi.on("turn_end", offer);
     pi.on("session_tree", () => {
