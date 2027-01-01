@@ -6,6 +6,7 @@ import {
   type BuiltInPermissions,
   type BuiltInPermissionsSource,
 } from "../../contracts/built-in-permissions";
+import { isOlder } from "../application/built-in-screen-driver";
 
 export interface BuiltInScreenMcp {
   readonly command: string;
@@ -15,7 +16,7 @@ export interface BuiltInScreenMcp {
 /** `ready`: nothing is known that speaks against starting it. Only `check` asks the helper. */
 export type BuiltInScreenState =
   | { readonly status: "stopped" }
-  | { readonly status: "not-installed" }
+  | { readonly status: "not-installed"; readonly fromSource?: true }
   | { readonly status: "macos-too-old"; readonly needs: string }
   | { readonly status: "refused" }
   | { readonly status: "needs-permission"; readonly missing: readonly BuiltInPermission[] }
@@ -40,6 +41,9 @@ const PERMISSION_NAMES: Record<BuiltInPermission, string> = {
 export function whyNotReady(state: BuiltInScreenState): string | undefined {
   switch (state.status) {
     case "not-installed":
+      if (state.fromSource) {
+        return "The screen driver is not built yet, and this Mahoraga runs from source. Run “node apps/desktop/scripts/build-screen-helper.mjs --from-source” in its folder once, then start Mahoraga again.";
+      }
       return "The screen driver is missing from this copy of Mahoraga. Install Mahoraga again.";
     case "macos-too-old":
       return `The screen driver needs macOS ${state.needs} or later. Update macOS in System Settings.`;
@@ -52,47 +56,67 @@ export function whyNotReady(state: BuiltInScreenState): string | undefined {
   }
 }
 
-export function builtInScreenHelperPath(options: {
+const HELPER_APP = "Mahoraga Screen.app";
+const HELPER_PROGRAM = path.join("Contents", "MacOS", "mahoraga-screen");
+
+interface HelperPlace {
   readonly packaged: boolean;
-  readonly automated: boolean;
+  /** Of the packed app. */
   readonly resourcesPath: string;
-  readonly env: Readonly<Record<string, string | undefined>>;
-}): string | undefined {
-  const { packaged, automated, resourcesPath, env } = options;
+  /** `apps/desktop` of the checkout, for a run from source. */
+  readonly sourceFolder: string;
+}
+
+const packedHelper = ({ resourcesPath }: HelperPlace) =>
+  path.join(resourcesPath, "..", "Helpers", HELPER_APP);
+
+export function builtInScreenHelperPath(
+  options: HelperPlace & {
+    readonly automated: boolean;
+    readonly env: Readonly<Record<string, string | undefined>>;
+  },
+): string | undefined {
+  const { packaged, automated, sourceFolder, env } = options;
   const named = env.MAHORAGA_SCREEN_HELPER_PATH?.trim() || undefined;
-  if (!packaged) return named;
-  const own = path.join(
-    resourcesPath,
-    "..",
-    "Helpers",
-    "Mahoraga Screen.app",
-    "Contents",
-    "MacOS",
-    "mahoraga-screen",
-  );
+  if (!packaged) {
+    // The place where build-screen-helper.mjs puts the one for a run from source.
+    const built = path.join(sourceFolder, "build", "native", "from-source", HELPER_APP);
+    return named ?? (automated ? undefined : path.join(built, HELPER_PROGRAM));
+  }
+  const own = path.join(packedHelper(options), HELPER_PROGRAM);
   if (!automated) return own;
   return named !== undefined && path.resolve(named) === own ? own : undefined;
 }
 
-/** The oldest macOS the helper is for, if its Info.plist says so. */
-function oldestMacOS(helperPath: string): string | undefined {
+/**
+ * The oldest macOS the helper of this app is for. Also where a run gets no helper, or none is built
+ * yet: this only reads the Info.plist that every helper gets.
+ */
+export function helperNeedsMacOS(place: HelperPlace): string | undefined {
+  return oldestMacOS(
+    place.packaged
+      ? path.join(packedHelper(place), "Contents", "Info.plist")
+      : path.join(place.sourceFolder, "resources", "screen-helper.Info.plist"),
+  );
+}
+
+function oldestMacOS(infoPlist: string): string | undefined {
   try {
-    const plist = readFileSync(path.join(path.dirname(helperPath), "..", "Info.plist"), "utf8");
+    const plist = readFileSync(infoPlist, "utf8");
     return /<key>LSMinimumSystemVersion<\/key>\s*<string>([\d.]+)<\/string>/.exec(plist)?.[1];
   } catch {
     return undefined;
   }
 }
 
-const isOlder = (version: string, than: string) =>
-  version.localeCompare(than, "en", { numeric: true }) < 0;
-
 export function createBuiltInScreenDriver(options: {
   readonly helperPath: string | undefined;
   readonly macOS: string;
+  /** Then a missing helper is one that was not built yet. */
+  readonly fromSource?: boolean;
   readonly permissions: Pick<BuiltInPermissionsSource, "readScreenPermissions">;
 }): BuiltInScreenDriver {
-  const { helperPath: command = "", macOS, permissions } = options;
+  const { helperPath: command = "", macOS, fromSource, permissions } = options;
   const listeners = new Set<(state: BuiltInScreenState) => void>();
   /** What macOS last said about each. */
   const known: Partial<Record<BuiltInPermission, string>> = {};
@@ -109,8 +133,10 @@ export function createBuiltInScreenDriver(options: {
   const isStopped = () => current.status === "stopped";
   /** What is known without the helper. On an older macOS it refuses, but cannot say that as the reason. */
   const problem = (): BuiltInScreenState | undefined => {
-    if (!existsSync(command)) return { status: "not-installed" };
-    const needs = oldestMacOS(command);
+    if (!existsSync(command)) {
+      return { status: "not-installed", ...(fromSource ? { fromSource } : {}) };
+    }
+    const needs = oldestMacOS(path.join(path.dirname(command), "..", "Info.plist"));
     return needs && isOlder(macOS, needs) ? { status: "macos-too-old", needs } : undefined;
   };
   const start = () => {

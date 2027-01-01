@@ -6,12 +6,17 @@ import type { FreefallInstaller } from "./install";
 
 export interface ScreenSetupCapability {
   /** Null when this launch does not offer first-launch setup. */
-  read(): ScreenSetup | null;
+  read(): ScreenSetup | null | Promise<ScreenSetup>;
   openApp(): Promise<void>;
   install(): Promise<void>;
   openDownload(): Promise<void>;
   useMode(mode: ScreenSetupMode): Promise<void>;
   openPermission(permission: ScreenPermission): Promise<void>;
+}
+
+/** Its companion keeps the state, so there is nothing to wait for. */
+interface WatchedScreenSetup extends ScreenSetupCapability {
+  read(): ScreenSetup | null;
 }
 
 const DOWNLOAD_URL = `https://github.com/walidboulanouar/freefall/releases/tag/v${FREEFALL_VERSION}`;
@@ -37,7 +42,7 @@ export function createScreenSetup(options: {
   readonly installer: FreefallInstaller;
   readonly offered: boolean;
   readonly openUrl: (url: string) => Promise<void>;
-}): ScreenSetupCapability {
+}): WatchedScreenSetup {
   const { companion, installer, openUrl } = options;
   return {
     read: () => {
@@ -76,5 +81,37 @@ export function createScreenSetup(options: {
       openUrl(
         `x-apple.systempreferences:com.apple.preference.security?${SETTINGS_PANES[permission]}`,
       ),
+  };
+}
+
+/**
+ * While the driver inside Mahoraga uses the screen, Freefall is left alone: nothing here opens it,
+ * asks it or changes its settings. It says only whether Freefall is there and was set up, which is
+ * how the window knows whom to tell that it is not used any more. `stopped` does not say that it is
+ * closed: nobody looked.
+ */
+export function createScreenSetupAtRest(options: {
+  readonly companion: Pick<FreefallCompanion, "allowed" | "wasSetUp">;
+  readonly offered: boolean;
+}): ScreenSetupCapability {
+  const { companion, offered } = options;
+  const look = async (): Promise<ScreenSetup> => {
+    const wasSetUp = await companion.wasSetUp();
+    return {
+      status: wasSetUp === undefined ? "not-installed" : "stopped",
+      allowed: companion.allowed(),
+      needsChoice: wasSetUp === false,
+    };
+  };
+  let looked: Promise<ScreenSetup> | undefined;
+  const leaveAlone = () => Promise.reject(new Error("Mahoraga does not use Freefall now."));
+  return {
+    // Setup asks every second while it is open, and the first answer stays good enough.
+    read: () => (offered ? (looked ??= look()) : null),
+    openApp: leaveAlone,
+    install: leaveAlone,
+    openDownload: leaveAlone,
+    useMode: leaveAlone,
+    openPermission: leaveAlone,
   };
 }

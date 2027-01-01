@@ -160,6 +160,14 @@ export class FreefallCompanion implements ScreenCompanion {
     return appPath ? this.host.version(appPath) : undefined;
   }
 
+  /**
+   * Whether an installed Freefall was set up, by the person or from setup. Undefined without one.
+   * It only reads, so it is also for a Mahoraga that leaves Freefall alone.
+   */
+  async wasSetUp(): Promise<boolean | undefined> {
+    return this.host.findApp() === undefined ? undefined : this.host.choices.made();
+  }
+
   /** Whether Freefall waits, closed, for its first mode. */
   needsChoice(): boolean {
     return this.choicesMade === false;

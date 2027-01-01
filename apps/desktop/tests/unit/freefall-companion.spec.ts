@@ -2,7 +2,7 @@ import { mock } from "node:test";
 import { expect, test } from "@playwright/test";
 import { FreefallCompanion, type FreefallState } from "../../electron/freefall/companion";
 import type { BrainReply, FreefallHost, FreefallReadiness } from "../../electron/freefall/host";
-import { createScreenSetup } from "../../electron/freefall/setup";
+import { createScreenSetup, createScreenSetupAtRest } from "../../electron/freefall/setup";
 import { StoppedScreen } from "../../electron/mahoraga/stopped-screen";
 
 const APP = "/Applications/Freefall.app";
@@ -1785,4 +1785,34 @@ test.describe("another Freefall on the same port", () => {
     expect(companion.mode()).toBe("guide");
     expect(mac.did).toEqual([]);
   });
+});
+
+test("a Freefall that is left alone is only looked at: whether it is there, and was set up", async () => {
+  for (const [app, choicesMade, said] of [
+    [undefined, false, { status: "not-installed", needsChoice: false }],
+    [APP, false, { status: "stopped", needsChoice: true }],
+    [APP, true, { status: "stopped", needsChoice: false }],
+  ] as const) {
+    const { mac, companion } = setUp();
+    Object.assign(mac, { app, choicesMade, running: true, tasks: { kind: "value", port: 8765 } });
+    const setup = createScreenSetupAtRest({ companion, offered: true });
+    expect(await setup.read()).toMatchObject(said);
+    // Setup asks every second. Once is enough.
+    mac.choicesMade = !choicesMade;
+    expect(await setup.read()).toMatchObject(said);
+    for (const action of [
+      setup.openApp(),
+      setup.install(),
+      setup.useMode("drive"),
+      setup.openDownload(),
+      setup.openPermission("accessibility"),
+    ]) {
+      await expect(action).rejects.toThrow("Mahoraga does not use Freefall now.");
+    }
+    expect(mac.did).toEqual([]);
+    expect(mac.probes).toEqual([]);
+    expect(mac.observed).toBe(0);
+  }
+  const { companion } = setUp();
+  expect(createScreenSetupAtRest({ companion, offered: false }).read()).toBeNull();
 });

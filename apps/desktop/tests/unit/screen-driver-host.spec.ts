@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   NOTHING_KNOWN,
@@ -10,9 +10,11 @@ import {
 import {
   builtInScreenHelperPath,
   createBuiltInScreenDriver,
+  helperNeedsMacOS,
   permissionsForSetup,
 } from "../../electron/screen-driver/host";
 
+const desktop = resolve(__dirname, "../..");
 const ALLOWED: BuiltInPermissions = { appControl: "all_apps", screenRecording: "on" };
 
 /** A driver on a Mac whose permissions the test decides. Each read is counted. */
@@ -52,6 +54,22 @@ test("without a path, or with no file there, the driver is not installed, and se
     );
     expect(mac.reads).toBe(0);
   }
+});
+
+test("a run from source whose helper is not built says how to build it", async () => {
+  const { mac, setup } = driverOf(undefined);
+  const driver = createBuiltInScreenDriver({
+    helperPath: join(tmpdir(), "nowhere", "mahoraga-screen"),
+    macOS: "26.0",
+    fromSource: true,
+    permissions: setup,
+  });
+  driver.start();
+  expect(driver.state()).toEqual({ status: "not-installed", fromSource: true });
+  await expect(permissionsForSetup(driver, setup).readScreenPermissions()).rejects.toThrow(
+    "The screen driver is not built yet, and this Mahoraga runs from source. Run “node apps/desktop/scripts/build-screen-helper.mjs --from-source” in its folder once, then start Mahoraga again.",
+  );
+  expect(mac.reads).toBe(0);
 });
 
 test("on a macOS older than the one in the helper's Info.plist it says so, and starts nothing", async () => {
@@ -225,9 +243,15 @@ test("a packaged app uses only the helper inside itself, whatever the variable s
     "mahoraga-screen",
   );
   for (const env of [{}, { MAHORAGA_SCREEN_HELPER_PATH: "/elsewhere/mahoraga-screen" }]) {
-    expect(builtInScreenHelperPath({ packaged: true, automated: false, resourcesPath, env })).toBe(
-      inside,
-    );
+    expect(
+      builtInScreenHelperPath({
+        packaged: true,
+        automated: false,
+        resourcesPath,
+        sourceFolder: "/unused",
+        env,
+      }),
+    ).toBe(inside);
   }
 });
 
@@ -239,6 +263,7 @@ test("a run that a test starts or drives gets no helper unless it names the app'
       packaged,
       automated: true,
       resourcesPath,
+      sourceFolder: desktop,
       env: { MAHORAGA_SCREEN_HELPER_PATH: value },
     });
   for (const other of [undefined, "", "/elsewhere/mahoraga-screen", join(inside, "cua-driver")]) {
@@ -249,14 +274,37 @@ test("a run that a test starts or drives gets no helper unless it names the app'
   expect(at(false, "/built/mahoraga-screen")).toBe("/built/mahoraga-screen");
 });
 
-test("an unpackaged app uses the variable without the spaces around it, or no helper", () => {
+test("a run from source uses the helper the variable names, or the one built for it", () => {
   const at = (value: string | undefined) =>
     builtInScreenHelperPath({
       packaged: false,
       automated: false,
       resourcesPath: "/unused",
+      sourceFolder: desktop,
       env: { MAHORAGA_SCREEN_HELPER_PATH: value },
     });
   expect(at(" /built/mahoraga-screen\n")).toBe("/built/mahoraga-screen");
-  for (const nothing of [undefined, "", "  "]) expect(at(nothing)).toBeUndefined();
+  const built = join(desktop, "build", "native", "from-source", "Mahoraga Screen.app");
+  for (const nothing of [undefined, "", "  "]) {
+    expect(at(nothing)).toBe(join(built, "Contents", "MacOS", "mahoraga-screen"));
+  }
+});
+
+test("the oldest macOS is read from the Info.plist, also where no helper is built", async () => {
+  const resourcesPath = mkdtempSync(join(tmpdir(), "packed-"));
+  const place = { resourcesPath: join(resourcesPath, "Resources"), sourceFolder: desktop };
+  const packed = join(resourcesPath, "Helpers", "Mahoraga Screen.app", "Contents");
+  try {
+    // The number itself is in one place, and this only says that it is found there.
+    expect(helperNeedsMacOS({ ...place, packaged: false })).toMatch(/^\d+\.\d+$/);
+    expect(helperNeedsMacOS({ ...place, packaged: true })).toBeUndefined();
+    mkdirSync(packed, { recursive: true });
+    writeFileSync(
+      join(packed, "Info.plist"),
+      "<dict>\n  <key>LSMinimumSystemVersion</key>\n  <string>15.9</string>\n</dict>\n",
+    );
+    expect(helperNeedsMacOS({ ...place, packaged: true })).toBe("15.9");
+  } finally {
+    rmSync(resourcesPath, { recursive: true, force: true });
+  }
 });

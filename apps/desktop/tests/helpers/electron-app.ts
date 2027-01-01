@@ -453,6 +453,8 @@ export function buildDesktopLaunchEnv(
     PI_APP_OPEN_DEVTOOLS: "0",
     // Never the Freefall a shell names: a test that needs one passes its own stand-in.
     MAHORAGA_FREEFALL_APP: "",
+    // Nor the driver a shell names. A test that brings a Freefall is about Freefall.
+    MAHORAGA_SCREEN_DRIVER: options.envOverrides?.MAHORAGA_FREEFALL_APP ? "freefall" : "",
     ...(options.envOverrides ?? {}),
   };
   for (const [key, value] of Object.entries(options.envOverrides ?? {})) {

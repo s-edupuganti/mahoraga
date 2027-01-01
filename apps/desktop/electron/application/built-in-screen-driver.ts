@@ -7,15 +7,43 @@ import {
 
 type Env = Readonly<Record<string, string | undefined>>;
 
+/** What uses the screen for the agent in this run, and why it is that one. */
+export type ScreenDriverChoice =
+  | { readonly driver: "built-in"; readonly because: "asked-for" | "default" }
+  | {
+      readonly driver: "freefall";
+      readonly because: "asked-for" | "other-system" | "older-macos";
+    };
+
 /**
- * Whether the screen driver inside Mahoraga (#502) uses the screen for the agent. Only the exact
- * word says so; without it, or with any other, it is the Freefall app.
+ * The only place that chooses between the driver inside Mahoraga and the Freefall app. Everything
+ * else follows its answer, so one variable leads back to Freefall (docs/using-mahoraga.md).
  */
-export function usesBuiltInScreenDriver(env: Env): boolean {
-  return env.MAHORAGA_SCREEN_DRIVER === "builtin";
+export function chooseScreenDriver(options: {
+  /** `MAHORAGA_SCREEN_DRIVER`. Only the two exact words ask for something. */
+  readonly asked: string | undefined;
+  /** As in `darwin-arm64`, the only one that the helper is built for. */
+  readonly system: string;
+  readonly macOS: string;
+  /** The oldest macOS the helper is for. Undefined when nothing says so. */
+  readonly helperNeeds: string | undefined;
+}): ScreenDriverChoice {
+  const { asked, system, macOS, helperNeeds } = options;
+  if (asked === "builtin") return { driver: "built-in", because: "asked-for" };
+  if (asked === "freefall") return { driver: "freefall", because: "asked-for" };
+  if (system !== "darwin-arm64") return { driver: "freefall", because: "other-system" };
+  if (helperNeeds !== undefined && isOlder(macOS, helperNeeds)) {
+    return { driver: "freefall", because: "older-macos" };
+  }
+  return { driver: "built-in", because: "default" };
 }
 
-/** Until #502 connects the helper that holds the permissions. */
+/** Whether one version of macOS comes before another. */
+export function isOlder(version: string, than: string): boolean {
+  return version.localeCompare(than, "en", { numeric: true }) < 0;
+}
+
+/** With Freefall nobody asks for these permissions, and nothing may reach the helper. */
 export const notConnected: BuiltInPermissionsSource = {
   readScreenPermissions: () => Promise.resolve(NOTHING_KNOWN),
   askFor: () => Promise.reject(new Error("Mahoraga’s screen helper is not connected.")),
@@ -33,16 +61,16 @@ export interface StandInPermissions extends BuiltInPermissionsSource {
  * read this Mac's permissions, make macOS ask, or open System Settings.
  */
 export function builtInPermissionsFor(options: {
-  readonly env: Env;
-  /** Playwright starts every app this way, also where a test leaves the test mode out. */
-  readonly debugged: boolean;
+  readonly driver: ScreenDriverChoice["driver"];
+  readonly automated: boolean;
   readonly helper: BuiltInPermissionsSource;
 }): BuiltInPermissionsSource {
-  const { env, debugged, helper } = options;
-  if (!usesBuiltInScreenDriver(env)) return notConnected;
-  return isAutomatedRun(env, debugged) ? standIn() : helper;
+  const { driver, automated, helper } = options;
+  if (driver === "freefall") return notConnected;
+  return automated ? standIn() : helper;
 }
 
+/** `debugged`: Playwright starts every app this way, also where a test leaves the test mode out. */
 export function isAutomatedRun(env: Env, debugged: boolean): boolean {
   return env.PI_APP_TEST_MODE !== undefined || env.PI_APP_TEST_LANE !== undefined || debugged;
 }

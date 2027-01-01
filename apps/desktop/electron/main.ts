@@ -49,7 +49,7 @@ import { ReviewOwner } from "./workbench/review-owner";
 import { registerDesktopIpc } from "./ipc/register-desktop-ipc";
 import { createFreefallCompanion, type FreefallCompanion } from "./freefall/companion";
 import { freefallInstallerFor } from "./freefall/install";
-import { createScreenSetup } from "./freefall/setup";
+import { createScreenSetup, createScreenSetupAtRest } from "./freefall/setup";
 import { createActivityLog } from "./application/activity-log";
 import { openRunLog } from "./platform/run-log";
 import { findStartProblem } from "./platform/start-problem";
@@ -58,6 +58,7 @@ import { createBuiltInScreenExtension } from "./screen-driver/extension";
 import {
   builtInScreenHelperPath,
   createBuiltInScreenDriver,
+  helperNeedsMacOS,
   permissionsForSetup,
   type BuiltInScreenDriver,
 } from "./screen-driver/host";
@@ -67,8 +68,8 @@ import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
 import {
   builtInPermissionsFor,
+  chooseScreenDriver,
   isAutomatedRun,
-  usesBuiltInScreenDriver,
 } from "./application/built-in-screen-driver";
 import {
   createOrchestrationRuntimeExtension,
@@ -137,6 +138,17 @@ protocol.registerSchemesAsPrivileged([
 const isDev = Boolean(process.env.ELECTRON_RENDERER_URL);
 const appTestMode = resolveAppTestMode(process.env.PI_APP_TEST_MODE);
 const windowTestMode = appTestMode ?? "foreground";
+const screenHelperPlace = {
+  packaged: app.isPackaged,
+  resourcesPath: process.resourcesPath,
+  sourceFolder: path.join(__dirname, "..", ".."),
+};
+const screenDriver = chooseScreenDriver({
+  asked: process.env.MAHORAGA_SCREEN_DRIVER,
+  system: `${process.platform}-${process.arch}`,
+  macOS: process.getSystemVersion(),
+  helperNeeds: helperNeedsMacOS(screenHelperPlace),
+});
 const devReloadMarkersEnabled = process.env.PI_APP_DEV_RELOAD_MARKERS === "1";
 const TURN_CAPTURE_BACKSTOP_MS = 10_000;
 let store: DesktopAppStore;
@@ -541,7 +553,7 @@ function createWindow(takesFocus = true): BrowserWindow {
       backgroundThrottling: !backgroundTestMode,
       additionalArguments: [
         ...windowChromeArguments(process.platform),
-        ...(usesBuiltInScreenDriver(process.env) ? [builtInScreenArgument] : []),
+        ...(screenDriver.driver === "built-in" ? [builtInScreenArgument] : []),
       ],
     },
   });
@@ -1106,23 +1118,23 @@ app
     const stoppedScreen = new StoppedScreen(screenCompanion, (callId) =>
       pushToWindows(desktopIpc.stoppedScreenStepChanged, callId),
     );
-    const usesBuiltInScreen = usesBuiltInScreenDriver(process.env);
+    writeLog("screen-driver.chosen", { ...screenDriver });
+    const usesBuiltInScreen = screenDriver.driver === "built-in";
     const lostScreen = usesBuiltInScreen
       ? { current: () => null }
       : createLostScreen(screenCompanion, (lost) =>
           pushToWindows(desktopIpc.lostScreenChanged, lost),
         );
     if (!usesBuiltInScreen) screenCompanion.start();
-    const debugged = isRemotelyControlled;
+    const automated = isAutomatedRun(process.env, isRemotelyControlled);
     const helperPath = builtInScreenHelperPath({
-      packaged: app.isPackaged,
-      automated: isAutomatedRun(process.env, debugged),
-      resourcesPath: process.resourcesPath,
+      ...screenHelperPlace,
+      automated,
       env: process.env,
     });
     const builtInPermissions = builtInPermissionsFor({
-      env: process.env,
-      debugged,
+      driver: screenDriver.driver,
+      automated,
       helper: createHelperPermissions({
         helperPath,
         openExternal: (url) => shell.openExternal(url),
@@ -1133,6 +1145,7 @@ app
       ? createBuiltInScreenDriver({
           helperPath,
           macOS: process.getSystemVersion(),
+          fromSource: !app.isPackaged,
           permissions: builtInPermissions,
         })
       : undefined;
@@ -1374,6 +1387,8 @@ app
       stopUpdateChecker = initUpdateChecker();
     }
 
+    // Automated runs start on the app itself unless they are about setup.
+    const offersSetup = appTestMode === undefined || process.env.MAHORAGA_SETUP === "1";
     registerDesktopIpc({
       windows: windowOwner,
       owners: {
@@ -1411,17 +1426,18 @@ app
         pickWorkspace: (window) => pickWorkspaceViaDialog(window),
         createLoginCallbacks: (window) => createRuntimeLoginCallbacks(window),
         probeCustomProviderModels,
-        screenSetup: createScreenSetup({
-          companion: screenCompanion,
-          installer: freefallInstallerFor({
-            env: process.env,
-            automated: appTestMode !== undefined,
-            fetch: (url, init) => net.fetch(url, init),
-          }),
-          // Automated runs start on the app itself unless they are about setup.
-          offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
-          openUrl: (url) => shell.openExternal(url),
-        }),
+        screenSetup: usesBuiltInScreen
+          ? createScreenSetupAtRest({ companion: screenCompanion, offered: offersSetup })
+          : createScreenSetup({
+              companion: screenCompanion,
+              installer: freefallInstallerFor({
+                env: process.env,
+                automated: appTestMode !== undefined,
+                fetch: (url, init) => net.fetch(url, init),
+              }),
+              offered: offersSetup,
+              openUrl: (url) => shell.openExternal(url),
+            }),
         builtInPermissions: builtInScreen
           ? permissionsForSetup(builtInScreen, builtInPermissions)
           : builtInPermissions,
