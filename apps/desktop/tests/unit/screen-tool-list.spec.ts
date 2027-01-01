@@ -19,7 +19,7 @@ interface DriverTool {
 const SAVED_VERSION = "0.91.0";
 const SAVED_LIST = join(__dirname, "screen-driver-tool-list.json");
 const BEFORE = 75_221;
-const AFTER = 47_205;
+const AFTER = 48_869;
 
 const DROPPED = [
   "health_report",

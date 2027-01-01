@@ -5,16 +5,23 @@ const AIM = ["session", "pid", "window_id", "scope", "target", "delivery_mode"];
 const PLACE = [...AIM, "element_token", "x", "y"];
 
 /**
- * What a model is told of the driver's largest tools: the fields the screen guide uses, and those
- * that decide a step's level or its words. The driver still takes the others.
+ * What a model is told of the driver's largest tools: the fields the screen guide uses, those that
+ * decide a step's level or its words, and a few a task can need, such as a click with a key held or
+ * small text read at full size. The driver still takes the others.
  */
 export const OFFERED_FIELDS: ReadonlyMap<string, readonly string[]> = new Map([
-  ["get_window_state", ["session", "pid", "window_id", "query", "since", "screenshot_out_file"]],
+  [
+    "get_window_state",
+    [
+      ...["session", "pid", "window_id", "query", "since", "screenshot_out_file"],
+      ...["include_screenshot", "include_accessibility_tree", "region", "max_image_dimension"],
+    ],
+  ],
   ["get_desktop_state", ["session", "display_id", "screenshot_out_file"]],
-  ["click", [...PLACE, "button", "count"]],
+  ["click", [...PLACE, "button", "count", "modifier", "action"]],
   ["hover", [...AIM, "x", "y"]],
-  ["drag", [...AIM, "from_x", "from_y", "to_x", "to_y"]],
-  ["scroll", [...PLACE, "direction", "amount"]],
+  ["drag", [...AIM, "from_x", "from_y", "to_x", "to_y", "modifier"]],
+  ["scroll", [...PLACE, "direction", "amount", "by"]],
   ["type_text", [...PLACE, "text"]],
   ["press_key", [...PLACE, "key", "modifiers"]],
 ]);
