@@ -184,6 +184,35 @@ test("an answer that a newer one overtook, or that comes after the end, changes 
   });
 });
 
+test("a late helper reply cannot replace a newer finding that the helper is missing", async () => {
+  await withHelper(async (helperPath) => {
+    const { driver, mac, setup } = driverOf(helperPath);
+    const answers: ((says: BuiltInPermissions) => void)[] = [];
+    mac.says = () => new Promise((resolve) => answers.push(resolve));
+    driver.start();
+    const [first, second, third] = [driver.check(), driver.check(), driver.check()];
+    rmSync(helperPath);
+    await expect(setup.readScreenPermissions()).rejects.toThrow(/screen driver is missing/);
+
+    answers[0]!({ ...NOTHING_KNOWN, refused: "a reason" });
+    await first;
+    expect(driver.state()).toEqual({ status: "not-installed" });
+
+    // The file is back, but only a fresh check can say that the helper works.
+    writeFileSync(helperPath, "");
+    answers[1]!({ ...ALLOWED, appControl: "none" });
+    await second;
+    expect(driver.state()).toEqual({ status: "not-installed" });
+
+    mac.says = () => Promise.resolve(ALLOWED);
+    await driver.check();
+    expect(driver.state()).toMatchObject({ status: "ready", generation: 2 });
+    answers[2]!({ ...NOTHING_KNOWN, refused: "a reason" });
+    await third;
+    expect(driver.state()).toMatchObject({ status: "ready", generation: 2 });
+  });
+});
+
 test("a helper on disk is ready to be started with mcp and nothing else", async () => {
   await withHelper((helperPath) => {
     const { driver } = driverOf(helperPath);
