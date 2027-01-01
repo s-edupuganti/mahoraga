@@ -396,7 +396,7 @@ export function ScheduledTaskEditor({
         {error ? <p className="scheduled-editor__error">{error}</p> : null}
 
         <div className="scheduled-editor__actions">
-          <span role="status">{hasBegun ? t("taskEditor.begun") : null}</span>
+          <span role="status">{submitting && hasBegun ? t("taskEditor.begun") : null}</span>
           {openChatTarget && onOpenChat ? (
             <button
               className="button button--secondary"

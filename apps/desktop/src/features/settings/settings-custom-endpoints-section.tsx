@@ -439,7 +439,7 @@ function CustomEndpointDialog({
           ) : null}
           <div className="extension-dialog__actions">
             <span className="extension-dialog__body" role="status">
-              {hasBegun ? t("endpointWindow.begun") : null}
+              {savePending && hasBegun ? t("endpointWindow.begun") : null}
             </span>
             <button className="button button--secondary" type="button" onClick={close}>
               {t("settings.common.cancel")}

@@ -26,8 +26,8 @@ export function useScheduledTaskEditor({
   const { t } = useTranslation();
   const [open, setOpen] = useState<OpenEditor | null>(null);
   /** What comes late is not for an editor that was opened since. */
-  const update = (editor: ScheduledEditorState, next: Omit<OpenEditor, "editor"> | null) =>
-    setOpen((current) => (current?.editor === editor ? next && { editor, ...next } : current));
+  const update = (editor: ScheduledEditorState, next: Partial<OpenEditor> | null) =>
+    setOpen((current) => (current?.editor === editor ? next && { ...current, ...next } : current));
 
   const close = () => {
     if (!open?.submitting) {
@@ -37,7 +37,7 @@ export function useScheduledTaskEditor({
     const { editor } = open;
     takeBackRequest(
       api,
-      () => update(editor, { submitting: true, hasBegun: true }),
+      () => update(editor, { hasBegun: true }),
       () => {
         update(editor, null);
         sayNotDone(t("taskEditor.notDone"));
@@ -48,15 +48,15 @@ export function useScheduledTaskEditor({
   const submit = (input: CreateScheduledTaskInput) => {
     if (!api || !open) return;
     const { editor } = open;
-    update(editor, { submitting: true });
+    update(editor, { submitting: true, hasBegun: false });
     updateSnapshot(setSnapshot, () =>
       editor.mode === "edit"
         ? api.updateScheduledTask(editor.taskId, input)
         : api.createScheduledTask(input),
     ).then(
-      (state) => update(editor, state.lastError ? {} : null),
+      (state) => update(editor, state.lastError ? { submitting: false } : null),
       (error: unknown) => {
-        update(editor, {});
+        update(editor, { submitting: false });
         console.error("[renderer] save scheduled task failed", error);
       },
     );

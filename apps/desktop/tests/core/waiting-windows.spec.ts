@@ -601,6 +601,38 @@ test("an endpoint that is already being saved is not taken back, and its window 
   expect(await endpoints(settings)).toEqual(["local"]);
 });
 
+for (const [name, channel] of [
+  ["a task", "pi-gui:create-scheduled-task"],
+  ["an endpoint", "pi-gui:set-custom-provider"],
+] as const)
+  test(`a save of ${name} that fails just as its window is closed leaves it usable`, async () => {
+    const isTask = channel === "pi-gui:create-scheduled-task";
+    const page = isTask ? window : await openEndpoints();
+    // The page hears that the save failed, and only then that it was too late to take it back.
+    await harness.electronApp.evaluate(({ ipcMain }, failing) => {
+      let fail = () => {};
+      ipcMain.removeHandler(failing);
+      ipcMain.handle(
+        failing,
+        () => new Promise((_resolve, reject) => (fail = () => reject(new Error("No room")))),
+      );
+      ipcMain.removeHandler("pi-gui:take-back-request");
+      ipcMain.handle("pi-gui:take-back-request", async () => {
+        fail();
+        await new Promise((resolve) => setImmediate(resolve));
+        return false;
+      });
+    }, channel);
+    await (isTask ? saveTask("No room for this") : saveEndpoint(page));
+    await page.keyboard.press("Escape");
+    const open = isTask ? editor() : endpointWindow(page);
+    await expect(open).toContainText("No room");
+    await whenDone(page);
+    await expect(open).not.toContainText("already being saved");
+    await page.keyboard.press("Escape");
+    await expect(open).toHaveCount(0);
+  });
+
 test("closing the whole window of the app takes back what it waits for", async () => {
   const second = await openWindow();
   await start("/work");
