@@ -84,6 +84,7 @@ function createHost(
     persistScheduledTasks: async () => undefined,
     rescheduleScheduledTasks: () => undefined,
     canWriteScheduledTasks: () => true,
+    runsAreStopped: () => false,
     emit: () => snapshotFrom(host),
     refreshState: async () => snapshotFrom(host),
     withError: async (error) =>
@@ -330,6 +331,25 @@ test("a one-time task completes after delivery and can be renamed mid-run", asyn
   expect(host.tasks[0]?.title).toBe("Renamed");
   expect(host.tasks[0]?.status).toBe("completed");
   expect(host.tasks[0]?.runs.map((run) => run.outcome)).toEqual(["started"]);
+});
+
+test("a one-time task whose run is stopped by quitting is not shown as completed", async () => {
+  const host = createHost({
+    tasks: [dueIntervalTask({ schedule: { kind: "once", at: "2026-09-21T12:00:00.000Z" } })],
+    deliver: async () => {
+      host.runsAreStopped = () => true;
+      return undefined;
+    },
+  });
+  const owner = createScheduledTaskOwner(host);
+  await owner.fireDueScheduledTasks(new Date("2026-09-21T12:00:01.000Z"));
+  expect(host.tasks[0]).toMatchObject({ status: "active", runs: [] });
+  // The next start finds it claimed and without a result.
+  await owner.fireDueScheduledTasks(new Date("2026-09-21T12:05:00.000Z"));
+  expect(host.tasks[0]).toMatchObject({
+    status: "paused",
+    lastError: "Scheduled run did not finish.",
+  });
 });
 
 test("invalid timeZone pauses a due task without delivering", async () => {

@@ -24,7 +24,7 @@ function decodeMessageRequest(raw: unknown) {
 
 export function registerExtensionViewRequests(
   handle: MainFrameHandler,
-  windows: Pick<WindowOwner, "targetForSender">,
+  windows: Pick<WindowOwner, "targetForSender" | "pageOf">,
   owner: DesktopExtensionViewOwner,
 ): void {
   const senders = new Map<number, Electron.WebContents>();
@@ -40,15 +40,15 @@ export function registerExtensionViewRequests(
       contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => {
         if (isMainFrame) owner.closeSender(contents.id);
       });
+      // The page before can still open a view until the next one takes its place.
+      contents.on("did-navigate", () => owner.closeSender(contents.id));
     }
     return contents;
   };
   owner.subscribe((target) => {
     const views = owner.listViews(target);
-    for (const contents of senders.values()) {
-      if (!contents.isDestroyed())
-        contents.send(desktopIpc.extensionViewCatalogChanged, { target, views });
-    }
+    for (const contents of senders.values())
+      windows.pageOf(contents)?.send(desktopIpc.extensionViewCatalogChanged, { target, views });
   });
   handle(desktopIpc.listExtensionViews, expectSessionTarget, (target, request) => {
     track(request.contents);
@@ -56,6 +56,7 @@ export function registerExtensionViewRequests(
   });
   handle(desktopIpc.openExtensionView, decodeOpenRequest, (input, request) => {
     const contents = track(request.contents);
+    const page = windows.pageOf(contents);
     const { target } = input;
     const selected = windows.targetForSender(contents);
     if (selected?.workspaceId !== target.workspaceId || selected.sessionId !== target.sessionId) {
@@ -70,10 +71,7 @@ export function registerExtensionViewRequests(
           viewId: input.viewId,
           senderId: contents.id,
         },
-        (message) => {
-          if (!contents.isDestroyed())
-            contents.send(desktopIpc.extensionViewMessage, { connectionId, message });
-        },
+        (message) => page?.send(desktopIpc.extensionViewMessage, { connectionId, message }),
       )
       .then((connection) => {
         connectionId = connection.connectionId;
@@ -82,6 +80,7 @@ export function registerExtensionViewRequests(
   });
   handle(desktopIpc.sendExtensionViewMessage, decodeMessageRequest, async (input, request) => {
     const contents = track(request.contents);
+    const page = windows.pageOf(contents);
     const { connectionId, message } = input;
     if (message.type !== "host-action") {
       await owner.receive(connectionId, contents.id, message);
@@ -97,7 +96,7 @@ export function registerExtensionViewRequests(
       pendingActions.set(connectionId, pending);
     }
     if (pending.has(requestId) || pending.size >= 32) {
-      contents.send(desktopIpc.extensionViewMessage, {
+      page?.send(desktopIpc.extensionViewMessage, {
         connectionId,
         message: {
           type: "host-action-result",
@@ -127,8 +126,7 @@ export function registerExtensionViewRequests(
     }
     pending.delete(requestId);
     if (pending.size === 0) pendingActions.delete(connectionId);
-    if (!contents.isDestroyed())
-      contents.send(desktopIpc.extensionViewMessage, { connectionId, message: result });
+    page?.send(desktopIpc.extensionViewMessage, { connectionId, message: result });
   });
   handle(
     desktopIpc.closeExtensionView,

@@ -5,6 +5,7 @@ import type {
   CreateSessionOptions,
   ExtensionFlagValues,
   SessionConfig,
+  SessionMessageInput,
   SessionRef,
   SessionRunOutcome,
   SessionSnapshot,
@@ -52,6 +53,11 @@ type WorkspaceDriver = Pick<
 
 export interface WorkspaceOwnerHost {
   readonly driver: WorkspaceDriver;
+  readonly markNewThreadSent: (
+    draftId: string,
+    thread: SessionRef,
+    message: SessionMessageInput,
+  ) => () => void;
   readonly catalogStore: JsonCatalogStore;
   readonly worktreeManager: GitWorktreeManager;
   readonly worktreeRoot: string;
@@ -69,14 +75,12 @@ export interface WorkspaceOwnerHost {
   withErrorHandling(fn: () => Promise<DesktopAppState>): Promise<DesktopAppState>;
   selectSessionFast(target: WorkspaceSessionTarget): Promise<DesktopAppState>;
   workspaceRefFromState(workspaceId: string): WorkspaceRef | undefined;
-  selectedSessionRef(): SessionRef | undefined;
   sessionFromState(
     sessionRef: SessionRef,
   ):
     | { archivedAt?: string; updatedAt: string; title: string; status: string; preview?: string }
     | undefined;
   ensureSessionReady(sessionRef: SessionRef): Promise<SessionSnapshot | undefined>;
-  cancelPendingDialogsForSession(sessionRef: SessionRef): Promise<void>;
   clearPendingAutoTitle(sessionRef: SessionRef): void;
   updateSessionConfig(sessionRef: SessionRef, config: SessionConfig | undefined): void;
   buildCreateSessionOptions(workspaceId: string): Promise<CreateSessionOptions | undefined>;
@@ -99,7 +103,13 @@ export interface WorkspaceOwnerHost {
     sessionRef: SessionRef,
     text: string,
     attachments: readonly ComposerAttachment[],
-    options?: { readonly rollbackOptimisticMessageOnError?: boolean },
+  ): Promise<void>;
+  /** Puts a first message that was not sent into the box of its thread, to be sent from there. */
+  returnFirstMessage(
+    sessionRef: SessionRef,
+    message: { readonly text: string; readonly attachments: readonly ComposerAttachment[] },
+    draftId: string | undefined,
+    error: unknown,
   ): Promise<void>;
 }
 
@@ -163,7 +173,6 @@ function fallbackSelectionAfterWorkspaceRemoval(
   return {
     selectedWorkspaceId: nextWorkspace?.id,
     selectedSessionId: nextWorkspace?.sessions[0]?.id,
-    composerDraft: "",
     clearLastError: true,
   };
 }
@@ -201,7 +210,6 @@ async function addWorkspace(store: WorkspaceOwnerHost, path: string): Promise<De
     return store.refreshState({
       selectedWorkspaceId: synced.workspace.workspaceId,
       selectedSessionId: firstSession?.sessionRef.sessionId ?? "",
-      composerDraft: "",
       clearLastError: true,
       refreshWorktrees: true,
     });
@@ -255,11 +263,6 @@ async function selectWorkspace(
     return store.emit();
   }
 
-  const currentSessionRef = store.selectedSessionRef();
-  if (currentSessionRef && currentSessionRef.workspaceId !== workspaceId) {
-    await store.cancelPendingDialogsForSession(currentSessionRef);
-  }
-
   return syncWorkspace(store, workspaceId, {
     selectedWorkspaceId: workspaceId,
     selectedSessionId: state.selectedWorkspaceId === workspaceId ? state.selectedSessionId : "",
@@ -274,15 +277,6 @@ async function selectSession(
   target: WorkspaceSessionTarget,
 ): Promise<DesktopAppState> {
   await store.initialize();
-  const currentSessionRef = store.selectedSessionRef();
-  if (
-    currentSessionRef &&
-    (currentSessionRef.workspaceId !== target.workspaceId ||
-      currentSessionRef.sessionId !== target.sessionId)
-  ) {
-    await store.cancelPendingDialogsForSession(currentSessionRef);
-  }
-
   return store.selectSessionFast(target);
 }
 

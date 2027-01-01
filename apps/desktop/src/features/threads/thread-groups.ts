@@ -64,6 +64,8 @@ export interface ThreadSidebarModel {
   readonly recencySections: readonly RecencyThreadSection[];
   readonly archivedThreads: readonly ThreadListEntry[];
   readonly recencyOrder: readonly ThreadListEntry[];
+  /** The keys of the threads with a question that waits for an answer. */
+  readonly askingThreadKeys: ReadonlySet<string>;
 }
 
 export function buildThreadSidebarModel(
@@ -111,6 +113,11 @@ export function buildThreadSidebarModel(
     }),
     archivedThreads,
     recencyOrder,
+    askingThreadKeys: new Set(
+      Object.entries(state.sessionExtensionUiBySession)
+        .filter(([, { pendingDialogs }]) => pendingDialogs.length > 0)
+        .map(([key]) => key),
+    ),
   };
 }
 

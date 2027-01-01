@@ -1,5 +1,4 @@
-import { resolve } from "node:path";
-import { test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import {
   launchPackagedDesktop,
   makeUserDataDir,
@@ -14,9 +13,7 @@ test("launches the packaged app bundle and starts a thread through the real UI",
   const userDataDir = await makeUserDataDir("pi-gui-packaged-user-data-");
   const workspacePath = await makeWorkspace("packaged-smoke-workspace");
   const promptText = "Packaged smoke thread";
-  const expectedExecutablePath = await resolvePackagedAppExecutable(
-    resolve(__dirname, "../..", process.env.PI_APP_TEST_RELEASE_DIR?.trim() || "release"),
-  );
+  const expectedExecutablePath = await resolvePackagedAppExecutable();
   const harness = await launchPackagedDesktop(userDataDir, {
     initialWorkspaces: [workspacePath],
     testMode: "background",
@@ -29,6 +26,12 @@ test("launches the packaged app bundle and starts a thread through the real UI",
       promptText,
       workspacePath,
     });
+    expect(
+      await harness.electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().map((each) => each.getTitle()),
+      ),
+      "nobody takes it for the normal build",
+    ).toEqual(["Mahoraga (test build)"]);
   } finally {
     await harness.close();
   }

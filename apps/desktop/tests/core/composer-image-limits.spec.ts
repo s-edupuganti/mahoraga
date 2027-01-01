@@ -95,7 +95,9 @@ test("rejects oversized drag-drop, picker, and forged IPC images with a composer
         if (!app) {
           throw new Error("piApp IPC bridge is unavailable");
         }
-        await app.addComposerAttachments([
+        const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+          await app.getState();
+        await app.addComposerAttachments({ workspaceId, sessionId }, [
           {
             id: "forged",
             kind: "image",

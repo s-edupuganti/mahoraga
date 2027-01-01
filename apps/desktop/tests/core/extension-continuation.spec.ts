@@ -123,7 +123,7 @@ test("keeps no-tool continuation replies separate and completes only after settl
     await expect(assistantRows).toHaveText(["First response"]);
     await expect(window.locator(".session-row--active")).toHaveAttribute(
       "data-sidebar-indicator",
-      "running",
+      "waiting",
     );
     await expect(window.getByTestId("send")).toHaveAttribute("aria-label", "Stop run");
     expect(

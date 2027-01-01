@@ -5,6 +5,7 @@ import {
   isValidHttpBaseUrl,
 } from "@pi-gui/pi-sdk-driver/custom-provider-types";
 import { trapDialogFocus } from "../../ui/dialog-focus";
+import { takeBackRequest, useWaits } from "../../ui/waiting-window";
 import type { CustomProviderConfig, CustomProviderModelConfig } from "../../../contracts/ipc";
 import { SettingsGroup } from "./settings-utils";
 
@@ -28,6 +29,12 @@ export function SettingsCustomEndpointsSection({
   const [loadError, setLoadError] = useState<string | undefined>();
   const [dialog, setDialog] = useState<DialogMode>({ kind: "closed" });
   const [reloadKey, setReloadKey] = useState(0);
+  /** Whether the last window was closed while its save waited, which took the save back. */
+  const [isNotSaved, setIsNotSaved] = useState(false);
+  const openDialog = (mode: DialogMode) => {
+    setIsNotSaved(false);
+    setDialog(mode);
+  };
 
   useEffect(() => {
     const api = window.piApp;
@@ -106,7 +113,7 @@ export function SettingsCustomEndpointsSection({
                 <button
                   className="button button--secondary"
                   type="button"
-                  onClick={() => setDialog({ kind: "edit", original: entry })}
+                  onClick={() => openDialog({ kind: "edit", original: entry })}
                 >
                   {t("settings.common.edit")}
                 </button>
@@ -131,9 +138,12 @@ export function SettingsCustomEndpointsSection({
             <div className="settings-row__description">
               {t("ui.registerALocalOrCustomOpenAICompatibleServer")}
             </div>
+            <div className="settings-row__description" role="status">
+              {isNotSaved ? t("endpointWindow.notDone") : null}
+            </div>
           </div>
           <div className="settings-row__control">
-            <button className="button" type="button" onClick={() => setDialog({ kind: "create" })}>
+            <button className="button" type="button" onClick={() => openDialog({ kind: "create" })}>
               {t("ui.addEndpoint")}
             </button>
           </div>
@@ -145,6 +155,10 @@ export function SettingsCustomEndpointsSection({
           mode={dialog}
           existingProviderIds={existingProviderIds}
           onClose={() => setDialog({ kind: "closed" })}
+          onTakenBack={() => {
+            setDialog({ kind: "closed" });
+            setIsNotSaved(true);
+          }}
           onSave={handleSave}
         />
       ) : null}
@@ -156,6 +170,8 @@ interface CustomEndpointDialogProps {
   readonly mode: Exclude<DialogMode, { kind: "closed" }>;
   readonly existingProviderIds: readonly string[];
   readonly onClose: () => void;
+  /** It was closed while its save waited, and nothing was saved. */
+  readonly onTakenBack: () => void;
   readonly onSave: (config: CustomProviderConfig) => Promise<string | undefined>;
 }
 
@@ -163,6 +179,7 @@ function CustomEndpointDialog({
   mode,
   existingProviderIds,
   onClose,
+  onTakenBack,
   onSave,
 }: CustomEndpointDialogProps) {
   const { t } = useTranslation();
@@ -180,7 +197,10 @@ function CustomEndpointDialog({
   const [probePending, setProbePending] = useState(false);
   const [formError, setFormError] = useState<string | undefined>();
   const [savePending, setSavePending] = useState(false);
+  /** Whether somebody tried to close it when the save could no longer be taken back. */
+  const [hasBegun, setHasBegun] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const waits = useWaits(savePending, dialogRef);
   const probeButtonRef = useRef<HTMLButtonElement>(null);
   const restoreProbeFocusRef = useRef(false);
 
@@ -265,6 +285,7 @@ function CustomEndpointDialog({
       return;
     }
     setSavePending(true);
+    setHasBegun(false);
     setFormError(undefined);
     const error = await onSave({
       providerId: providerId.trim(),
@@ -272,12 +293,19 @@ function CustomEndpointDialog({
       ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
       models,
     });
+    // It was closed meanwhile, and another one can be open.
+    if (!dialogRef.current) return;
     if (error) {
       setSavePending(false);
       setFormError(error);
       return;
     }
     onClose();
+  };
+
+  const close = () => {
+    if (savePending) takeBackRequest(window.piApp, () => setHasBegun(true), onTakenBack);
+    else onClose();
   };
 
   return (
@@ -287,10 +315,12 @@ function CustomEndpointDialog({
         aria-modal="true"
         className="extension-dialog custom-endpoint-dialog"
         data-testid="custom-endpoint-dialog"
+        data-waits={waits}
+        tabIndex={-1}
         onKeyDown={(event) => {
-          if (event.key === "Escape" && !savePending) {
+          if (event.key === "Escape") {
             event.preventDefault();
-            onClose();
+            close();
             return;
           }
           if (event.key === "Tab") {
@@ -408,12 +438,10 @@ function CustomEndpointDialog({
             <p className="extension-dialog__body settings-warning">{formError}</p>
           ) : null}
           <div className="extension-dialog__actions">
-            <button
-              className="button button--secondary"
-              disabled={savePending}
-              type="button"
-              onClick={onClose}
-            >
+            <span className="extension-dialog__body" role="status">
+              {savePending && hasBegun ? t("endpointWindow.begun") : null}
+            </span>
+            <button className="button button--secondary" type="button" onClick={close}>
               {t("settings.common.cancel")}
             </button>
             <button

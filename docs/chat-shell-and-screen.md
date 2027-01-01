@@ -96,7 +96,7 @@ In code mode, the agent writes a script that calls other tools. Those inner step
 
 ### Questions in a scheduled run
 
-A question in a run that a schedule started waits 10 minutes (`SCHEDULED_ANSWER_MINUTES` in `contracts/held-step.ts`). With no answer it closes and the step is held back, with the reason that nobody answered. In every other run a question waits without a limit.
+A question in a run that a schedule started waits 10 minutes (`SCHEDULED_ANSWER_MINUTES` in `contracts/held-step.ts`). With no answer it closes and the step is held back, with the reason that nobody answered. In every other run a question waits without a limit. Leaving the thread or closing its window is no answer: the question is there again when the thread is shown, and until then a question mark in the sidebar says which thread waits.
 
 - **Which runs count.** The scheduler answers this with `scheduledTaskBehind`: the newest user message in the thread is one that a schedule sent. It uses the same matching as the "Sent by scheduled task" label, plus the runs still in flight, so nothing extra is saved. When a person or another thread writes there, the run that follows is an ordinary one.
 - **One unanswered question ends the asking.** Until the next user message, each later step that needs a yes is held back at once with the same reason, also one that was waiting its turn. Otherwise a run with six such steps would wait an hour. Steps that need no yes, or that an earlier yes covers, still run.

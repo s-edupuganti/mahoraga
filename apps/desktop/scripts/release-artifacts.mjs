@@ -5,7 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseDocument } from "yaml";
 
-const PRODUCT_NAME = "pi-gui";
+/** `productName` of electron-builder.yml, which names the files. */
+const PRODUCT_NAME = "Mahoraga";
 const SCHEMA_VERSION = 1;
 const PLATFORMS = ["macos", "linux", "windows"];
 

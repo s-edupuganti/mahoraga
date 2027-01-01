@@ -32,6 +32,13 @@ export interface SessionQueuedMessage {
   readonly attachments?: readonly SessionAttachment[];
   readonly createdAt: Timestamp;
   readonly updatedAt: Timestamp;
+  /** A person is changing it. It keeps its place, and is not sent before they are done. */
+  readonly held?: true;
+  /**
+   * The app closed before it was sent, so it waits for a person to send it. "unsure" when it was on
+   * its way then, and nothing tells whether the model got it.
+   */
+  readonly leftOver?: "notSent" | "unsure";
 }
 
 /**
@@ -142,6 +149,12 @@ export interface SessionMessageInput {
    * that come from an extension's button, so a button can never start a model turn.
    */
   readonly extensionCommandOnly?: boolean;
+  /**
+   * Keeps the message until its thread has it: when the app is killed before, it is among those that
+   * wait. Called once it is kept, before pi gets it, and not sent if this throws. When it was not
+   * sent, it stays kept until `forget` is called, which is for when it is somewhere else again.
+   */
+  readonly onKept?: (forget: () => void) => void | Promise<void>;
 }
 
 export interface CreateSessionOptions {
@@ -230,6 +243,12 @@ export interface QueuedMessageStartedEvent extends SessionEventBase {
   readonly message: SessionQueuedMessage;
 }
 
+/** It could not be sent after it started, and waits in the queue again, for a turn of its own. */
+export interface QueuedMessageReturnedEvent extends SessionEventBase {
+  readonly type: "queuedMessageReturned";
+  readonly message: SessionQueuedMessage;
+}
+
 export interface ToolStartedEvent extends SessionEventBase {
   readonly type: "toolStarted";
   readonly toolName: string;
@@ -297,7 +316,10 @@ export type HostUiRequest =
       readonly kind: "confirm";
       readonly requestId: string;
       readonly title: string;
+      /** The asker's own words. With a `step`, nothing of that is in here. */
       readonly message: string;
+      /** The exact command, text, keys or script that a yes is for, shown in a place of its own. */
+      readonly step?: string;
       readonly defaultValue?: boolean;
       readonly timeoutMs?: number;
     }
@@ -360,6 +382,8 @@ export type HostUiRequest =
       /** pi closed the dialog with this `requestId` itself, such as a sign-in that finished. */
       readonly kind: "dismiss";
       readonly requestId: string;
+      /** Its time was up, so pi went on without an answer. */
+      readonly timedOut?: true;
     };
 
 export interface HostUiRequestEvent extends SessionEventBase {
@@ -385,6 +409,7 @@ export type SessionDriverEvent =
   | AssistantMessagePersistedEvent
   | TranscriptItemAppendedEvent
   | QueuedMessageStartedEvent
+  | QueuedMessageReturnedEvent
   | ToolStartedEvent
   | ToolUpdatedEvent
   | ToolFinishedEvent
@@ -405,11 +430,28 @@ export interface SessionDriver {
   archiveSession(sessionRef: SessionRef): Promise<void>;
   unarchiveSession(sessionRef: SessionRef): Promise<void>;
   sendUserMessage(sessionRef: SessionRef, input: SessionMessageInput): Promise<void>;
-  replaceQueuedMessages(
+  /**
+   * Holds a waiting message while a person changes it, or lets it wait like the others again.
+   * Resolves to the message as it is now, or to nothing if it does not wait any more.
+   */
+  holdQueuedMessage(
     sessionRef: SessionRef,
-    messages: readonly SessionQueuedMessage[],
+    messageId: string,
+    held: boolean,
+  ): Promise<SessionQueuedMessage | undefined>;
+  /**
+   * Changes the messages that wait. `change` gets them as they are at that moment, so that two
+   * changes at once never undo each other. One that is just being sent is not among them.
+   */
+  changeQueuedMessages(
+    sessionRef: SessionRef,
+    change: (waiting: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
   ): Promise<void>;
-  cancelCurrentRun(sessionRef: SessionRef): Promise<void>;
+  /**
+   * Stops what runs in the session, or with `runId` only that run: a Stop can be late, and the next
+   * run is not the one it was for. Resolves to false when that run no longer goes on.
+   */
+  cancelCurrentRun(sessionRef: SessionRef, runId?: RunId): Promise<boolean>;
   setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void>;
   setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<void>;
   renameSession(sessionRef: SessionRef, title: string): Promise<void>;
@@ -424,7 +466,8 @@ export interface SessionDriver {
   getSessionCommands(
     sessionRef: SessionRef,
   ): Promise<readonly import("./runtime-types.js").RuntimeCommandRecord[]>;
-  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<void>;
+  /** Whether the question still waited for this answer. One that has ended takes none. */
+  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<boolean>;
   subscribe(sessionRef: SessionRef, listener: SessionEventListener): Unsubscribe;
   closeSession(sessionRef: SessionRef): Promise<void>;
 }

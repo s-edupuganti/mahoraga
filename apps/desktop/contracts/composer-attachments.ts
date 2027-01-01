@@ -149,7 +149,8 @@ export function acceptComposerAttachments(
     incomingBytes += bytes;
   }
   const aggregate = composerImageAggregateLimitError(existingBytes + incomingBytes);
-  if (aggregate) {
+  // Files need no room, so they still fit where pictures wait for some.
+  if (aggregate && incomingBytes > 0) {
     return { ok: false, error: aggregate };
   }
   return { ok: true, attachments: incoming };
@@ -166,31 +167,43 @@ export function assertComposerAttachmentsAccepted(
   return result.attachments;
 }
 
-/** Byte and aggregate skip for restore. Main also applies `quarantinePersistedComposerAttachments`. */
+/**
+ * What of a thread's attachments one message can take, first come, first served. A message that
+ * was not sent comes back beside newer ones, and together they can be too much. The rest waits.
+ */
+export function attachmentsWithRoom(attachments: readonly ComposerAttachment[]): {
+  readonly inBox: readonly ComposerAttachment[];
+  readonly waiting: readonly ComposerAttachment[];
+} {
+  const inBox: ComposerAttachment[] = [];
+  const waiting: ComposerAttachment[] = [];
+  let totalBytes = 0;
+  for (const attachment of attachments) {
+    const bytes = attachment.kind === "image" ? decodedImageByteLength(attachment.data) : 0;
+    if (composerImageAggregateLimitError(totalBytes + bytes)) {
+      waiting.push(attachment);
+    } else {
+      totalBytes += bytes;
+      inBox.push(attachment);
+    }
+  }
+  return { inBox, waiting };
+}
+
+/**
+ * Skips what is too large on its own for restore; `attachmentsWithRoom` looks at all together.
+ * Main also applies `quarantinePersistedComposerAttachments`.
+ */
 export function quarantineComposerAttachments(attachments: readonly ComposerAttachment[]): {
   readonly kept: ComposerAttachment[];
   readonly skipped: number;
 } {
-  const kept: ComposerAttachment[] = [];
-  let skipped = 0;
-  let totalBytes = 0;
-  for (const attachment of attachments) {
-    if (attachment.kind !== "image") {
-      kept.push(attachment);
-      continue;
-    }
-    const bytes = decodedImageByteLength(attachment.data);
-    if (
-      composerImageBytesLimitError(bytes) ||
-      composerImageAggregateLimitError(totalBytes + bytes)
-    ) {
-      skipped += 1;
-      continue;
-    }
-    totalBytes += bytes;
-    kept.push(attachment);
-  }
-  return { kept, skipped };
+  const kept = attachments.filter(
+    (attachment) =>
+      attachment.kind !== "image" ||
+      !composerImageBytesLimitError(decodedImageByteLength(attachment.data)),
+  );
+  return { kept, skipped: attachments.length - kept.length };
 }
 
 function formatMegabytes(bytes: number): string {

@@ -1,4 +1,5 @@
 import type { PermissionLevel, ScreenPermission } from "../contracts/mahoraga";
+import type { BuiltInPermission, BuiltInPermissions } from "../contracts/built-in-permissions";
 import type { ScreenSetup, ScreenSetupMode } from "../contracts/setup";
 import type {
   ExtensionViewOpenFile,
@@ -12,6 +13,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { PRELOAD_DEV_RELOAD_MARKER } from "./dev-reload-preload-probe";
 import {
   createDesktopCommandSubscription,
+  builtInScreenArgument,
   desktopIpc,
   drawWindowControlsArgument,
   type PiDesktopApi,
@@ -34,6 +36,7 @@ import {
   type TerminalPanelSnapshot,
   type TerminalSize,
   type LostScreen,
+  type RunTarget,
   type ScreenBarState,
 } from "../contracts/ipc";
 import type { ExtensionActionEffect, ExtensionActionRequest } from "../contracts/extension-actions";
@@ -74,6 +77,8 @@ import type {
   SelectedTranscriptRecord,
   SessionExtensionUiUpdate,
   StartThreadInput,
+  SubmitOptions,
+  SubmittedState,
   ThemePresetId,
   ThreadGrouping,
   WorkspaceSessionTarget,
@@ -125,6 +130,7 @@ ipcRenderer.on(desktopIpc.appCommand, (_event, command: PiDesktopCommand) => {
 contextBridge.exposeInMainWorld("piApp", {
   platform: process.platform,
   drawsWindowControls: process.argv.includes(drawWindowControlsArgument),
+  usesBuiltInScreen: process.argv.includes(builtInScreenArgument),
   versions: process.versions,
   ping: () => ipcRenderer.invoke(desktopIpc.ping) as Promise<string>,
   getState: () => ipcRenderer.invoke(desktopIpc.stateRequest) as Promise<DesktopAppState>,
@@ -285,7 +291,8 @@ contextBridge.exposeInMainWorld("piApp", {
   startThread: (input: StartThreadInput) =>
     ipcRenderer.invoke(desktopIpc.startThread, input) as Promise<DesktopAppState>,
   forkThread: (input: ForkThreadInput) =>
-    ipcRenderer.invoke(desktopIpc.forkThread, input) as Promise<DesktopAppState>,
+    ipcRenderer.invoke(desktopIpc.forkThread, input) as Promise<DesktopAppState | null>,
+  takeBackRequest: () => ipcRenderer.invoke(desktopIpc.takeBackRequest) as Promise<boolean>,
   sendChildThreadFollowUp: (input: SendChildThreadFollowUpInput) =>
     ipcRenderer.invoke(desktopIpc.sendChildThreadFollowUp, input) as Promise<DesktopAppState>,
   setChildSupervisionLoop: (input: SetChildSupervisionLoopInput) =>
@@ -298,8 +305,8 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.deleteScheduledTask, id) as Promise<DesktopAppState>,
   beginScheduledTaskInterview: () =>
     ipcRenderer.invoke(desktopIpc.beginScheduledTaskInterview) as Promise<DesktopAppState>,
-  cancelCurrentRun: () =>
-    ipcRenderer.invoke(desktopIpc.cancelCurrentRun) as Promise<DesktopAppState>,
+  cancelCurrentRun: (target: RunTarget) =>
+    ipcRenderer.invoke(desktopIpc.cancelCurrentRun, target) as Promise<DesktopAppState>,
   setActiveView: (view: AppView) =>
     ipcRenderer.invoke(desktopIpc.setActiveView, view) as Promise<DesktopAppState>,
   setSidebarCollapsed: (collapsed: boolean) =>
@@ -401,6 +408,12 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.useScreenMode, mode) as Promise<void>,
   openScreenPermission: (permission: ScreenPermission) =>
     ipcRenderer.invoke(desktopIpc.openScreenPermission, permission) as Promise<void>,
+  readBuiltInPermissions: () =>
+    ipcRenderer.invoke(desktopIpc.readBuiltInPermissions) as Promise<BuiltInPermissions>,
+  askForBuiltInPermission: (which: BuiltInPermission) =>
+    ipcRenderer.invoke(desktopIpc.askForBuiltInPermission, which) as Promise<void>,
+  openBuiltInPermissionSettings: (which: BuiltInPermission) =>
+    ipcRenderer.invoke(desktopIpc.openBuiltInPermissionSettings, which) as Promise<void>,
   listCustomProviders: () =>
     ipcRenderer.invoke(desktopIpc.listCustomProviders) as Promise<readonly CustomProviderConfig[]>,
   setCustomProvider: (workspaceId: string, config: CustomProviderConfig) =>
@@ -578,37 +591,53 @@ contextBridge.exposeInMainWorld("piApp", {
       ipcRenderer.removeListener(desktopIpc.notificationPermissionStatusChanged, handler);
     };
   },
-  pickComposerAttachments: () =>
-    ipcRenderer.invoke(desktopIpc.pickComposerAttachments) as Promise<DesktopAppState>,
+  pickComposerAttachments: (target: WorkspaceSessionTarget) =>
+    ipcRenderer.invoke(desktopIpc.pickComposerAttachments, target) as Promise<DesktopAppState>,
   readClipboardImage: () =>
     ipcRenderer.sendSync(desktopIpc.readClipboardImage) as ClipboardImageRead,
-  addComposerAttachments: (attachments: readonly ComposerAttachment[]) =>
-    ipcRenderer.invoke(desktopIpc.addComposerAttachments, attachments) as Promise<DesktopAppState>,
-  removeComposerAttachment: (attachmentId: string) =>
+  addComposerAttachments: (
+    target: WorkspaceSessionTarget,
+    attachments: readonly ComposerAttachment[],
+  ) =>
+    ipcRenderer.invoke(
+      desktopIpc.addComposerAttachments,
+      target,
+      attachments,
+    ) as Promise<DesktopAppState>,
+  removeComposerAttachment: (target: WorkspaceSessionTarget, attachmentId: string) =>
     ipcRenderer.invoke(
       desktopIpc.removeComposerAttachment,
+      target,
       attachmentId,
     ) as Promise<DesktopAppState>,
-  editQueuedComposerMessage: (messageId: string, currentDraft?: string) =>
+  editQueuedComposerMessage: (target: WorkspaceSessionTarget, messageId: string) =>
     ipcRenderer.invoke(
       desktopIpc.editQueuedComposerMessage,
+      target,
       messageId,
-      currentDraft,
     ) as Promise<DesktopAppState>,
-  cancelQueuedComposerEdit: () =>
-    ipcRenderer.invoke(desktopIpc.cancelQueuedComposerEdit) as Promise<DesktopAppState>,
-  removeQueuedComposerMessage: (messageId: string) =>
+  cancelQueuedComposerEdit: (target: WorkspaceSessionTarget) =>
+    ipcRenderer.invoke(desktopIpc.cancelQueuedComposerEdit, target) as Promise<DesktopAppState>,
+  removeQueuedComposerMessage: (target: WorkspaceSessionTarget, messageId: string) =>
     ipcRenderer.invoke(
       desktopIpc.removeQueuedComposerMessage,
+      target,
       messageId,
     ) as Promise<DesktopAppState>,
-  steerQueuedComposerMessage: (messageId: string) =>
+  steerQueuedComposerMessage: (target: WorkspaceSessionTarget, messageId: string) =>
     ipcRenderer.invoke(
       desktopIpc.steerQueuedComposerMessage,
+      target,
       messageId,
     ) as Promise<DesktopAppState>,
   persistComposerDraft: (input: { readonly target: SessionRef; readonly draft: string }) =>
     ipcRenderer.invoke(desktopIpc.persistComposerDraft, input) as Promise<void>,
+  saveNewThreadDraft: (draft: StartThreadInput) =>
+    ipcRenderer.invoke(desktopIpc.saveNewThreadDraft, draft) as Promise<string | undefined>,
+  takeNewThreadDraft: (from: { readonly rootWorkspaceId?: string; readonly onlyThere: boolean }) =>
+    ipcRenderer.invoke(desktopIpc.takeNewThreadDraft, from) as ReturnType<
+      PiDesktopApi["takeNewThreadDraft"]
+    >,
   updateComposerDraft: (composerDraft: string, target: SessionRef) =>
     ipcRenderer.invoke(
       desktopIpc.updateComposerDraft,
@@ -621,8 +650,8 @@ contextBridge.exposeInMainWorld("piApp", {
       pendingDraftFlushHandlers.delete(handler);
     };
   },
-  submitComposer: (text: string, options?: { readonly deliverAs?: "steer" | "followUp" }) =>
-    ipcRenderer.invoke(desktopIpc.submitComposer, text, options) as Promise<DesktopAppState>,
+  submitComposer: (target: WorkspaceSessionTarget, text: string, options?: SubmitOptions) =>
+    ipcRenderer.invoke(desktopIpc.submitComposer, target, text, options) as Promise<SubmittedState>,
   getSessionTree: (target: WorkspaceSessionTarget) =>
     ipcRenderer.invoke(desktopIpc.getSessionTree, target) as Promise<SessionTreeSnapshot>,
   navigateSessionTree: (
@@ -633,7 +662,7 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.navigateSessionTree, target, targetId, options) as Promise<{
       readonly state: DesktopAppState;
       readonly result: NavigateSessionTreeResult;
-    }>,
+    } | null>,
   listWorkspaceFiles: (workspaceId: string, options?: { readonly force?: boolean }) =>
     ipcRenderer.invoke(desktopIpc.listWorkspaceFiles, workspaceId, options) as Promise<string[]>,
   readWorkspaceFile: (workspaceId: string, filePath: string) =>
@@ -669,7 +698,9 @@ contextBridge.exposeInMainWorld("piApp", {
   getScreenBar: () => ipcRenderer.invoke(desktopIpc.getScreenBar) as Promise<ScreenBarState | null>,
   onScreenBarChanged: (listener: (state: ScreenBarState | null) => void) =>
     subscribeIpc(desktopIpc.screenBarChanged, listener),
-  leaveScreenBar: () => ipcRenderer.send(desktopIpc.leaveScreenBar),
+  leaveScreenBar: (id: number) => ipcRenderer.send(desktopIpc.leaveScreenBar, id),
+  stopScreenBar: (id: number) => ipcRenderer.invoke(desktopIpc.stopScreenBar, id) as Promise<void>,
+  setShownStop: (run: RunTarget | null) => ipcRenderer.send(desktopIpc.setShownStop, run),
   getStoppedScreenStep: () =>
     ipcRenderer.invoke(desktopIpc.getStoppedScreenStep) as Promise<string | null>,
   onStoppedScreenStepChanged: (listener: (callId: string | null) => void) =>

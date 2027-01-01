@@ -33,8 +33,11 @@ const mainFrameChannels = [
   "getTaskWorkbenchTemplate",
   "saveTaskWorkbenchTemplate",
   "persistComposerDraft",
+  "saveNewThreadDraft",
+  "takeNewThreadDraft",
   "pendingComposerDraftFlushed",
   "runExtensionAction",
+  "takeBackRequest",
 ];
 
 function ipcViolations(filePath, source) {

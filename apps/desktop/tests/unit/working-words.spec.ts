@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { PermissionLevel } from "../../contracts/mahoraga";
 import type { TimelineTranscriptItem } from "../../contracts/timeline-types";
+import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { freefallToolName, SCREEN_DO, withScreenMode } from "../../contracts/screen-tools";
 import { activeStepWord, thinkingWord } from "../../src/features/conversation/working-words";
 
@@ -103,4 +104,22 @@ test("the step inside a script gives the word, and no step gives none", () => {
   expect(word(step("bash", { done: true }))).toBeUndefined();
   expect(word(step("mcp__mail__search"))).toBeUndefined();
   expect(activeStepWord([step("bash"), prompt], "drive")).toBeUndefined();
+});
+
+test("a built-in screen step gives the word for what it does, whatever the level", () => {
+  const at = (tool: string, input: unknown = {}) =>
+    word(step(builtInScreenToolName(tool), { input }));
+  const click = { tool: "click", args: { x: 1, y: 2 } };
+  expect(at("list_windows")).toBe("Observing…");
+  expect(at("get_window_state", { pid: 1 })).toBe("Observing…");
+  expect(at("get_window_state", { screenshot_out_file: "/tmp/a.png" })).toBe("Observing…");
+  expect(at("hover", { x: 1, y: 2 })).toBe("Guiding…");
+  expect(at("click", { x: 1, y: 2 })).toBe("Acting…");
+  expect(at("run_steps", { steps: [click], observe: {} })).toBe("Acting…");
+  expect(at("kill_app", { pid: 1 })).toBe("Acting…");
+  expect(at("click", { x: 1, y: 2, delivery_mode: "foreground" })).toBe("Driving…");
+  expect(at("press_key", { key: "a", scope: "desktop" })).toBe("Driving…");
+  expect(at("bring_to_front", { pid: 1 })).toBe("Driving…");
+  expect(at("run_steps", { steps: [click], foreground_fallback: true })).toBe("Driving…");
+  expect(at("run_steps", { steps: [{ click: { scope: "desktop" } }] })).toBe("Driving…");
 });

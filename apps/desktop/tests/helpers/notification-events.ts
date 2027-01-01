@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { SessionDriverEvent } from "@pi-gui/session-driver";
 import type { DesktopHarness } from "./electron-app";
 import { emitTestSessionEvent } from "./electron-app";
@@ -10,6 +11,39 @@ export async function readOptionalLog(path: string): Promise<string> {
   } catch {
     return "";
   }
+}
+
+/**
+ * A file for `preload` that counts how often the app asks Electron whether it can notify. To answer,
+ * Electron connects to macOS's notification system, and on a new Mac that alone shows the prompt.
+ * Here it only says yes, so a test never causes one.
+ */
+export async function countNotificationAsks(folder: string): Promise<string> {
+  const file = join(folder, "count-notification-asks.cjs");
+  await writeFile(
+    file,
+    `const Module = require("node:module");
+const load = Module._load;
+Module._load = function (request, ...rest) {
+  const loaded = load.call(this, request, ...rest);
+  if (request === "electron" && loaded.Notification && globalThis.__notificationAsks === undefined) {
+    globalThis.__notificationAsks = 0;
+    loaded.Notification.isSupported = () => {
+      globalThis.__notificationAsks += 1;
+      return true;
+    };
+  }
+  return loaded;
+};`,
+  );
+  return file;
+}
+
+/** Undefined when the counter was not there before the app's own code. */
+export function notificationAsks(harness: DesktopHarness): Promise<number | undefined> {
+  return harness.electronApp.evaluate(
+    () => (globalThis as { __notificationAsks?: number }).__notificationAsks,
+  );
 }
 
 export async function emitRunningEvent(

@@ -412,7 +412,10 @@ test("a new message sent at once ends the work under an open question", async ()
     await send(window, "Add them");
     await expect(window.getByTestId("extension-dialog")).toBeVisible();
     await window.evaluate(async () => {
-      await globalThis.window.piApp?.submitComposer("Never mind", { deliverAs: "steer" });
+      const app = globalThis.window.piApp!;
+      const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+        await app.getState();
+      await app.submitComposer({ workspaceId, sessionId }, "Never mind", { deliverAs: "steer" });
     });
     await expect(window.getByTestId("transcript")).toContainText("Finished: Never mind");
     await expect(window.getByTestId("extension-dialog")).toHaveCount(0);

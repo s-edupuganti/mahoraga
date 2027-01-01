@@ -1,5 +1,6 @@
 import type { SessionConfig } from "@pi-gui/session-driver";
 import type { RuntimeCommandRecord, RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
+import type { BoxChange } from "./desktop-state";
 
 export type ParsedComposerCommand =
   | { type: "model"; provider: string; modelId: string }
@@ -198,4 +199,18 @@ export function incompleteComposerCommandMessage(value: string): string | undefi
 
   const [command] = trimmed.split(/\s+/);
   return INCOMPLETE_COMMAND_MESSAGES[command as keyof typeof INCOMPLETE_COMMAND_MESSAGES];
+}
+
+/**
+ * The box after a message came back that was not sent: before what was written since, and once,
+ * however often it is put back.
+ */
+export function withReturnedText(text: string, since: string): string {
+  if (!text || !since) return text || since;
+  return since === text || since.startsWith(`${text}\n\n`) ? since : `${text}\n\n${since}`;
+}
+
+export function withBoxChange(box: string, { text, taken }: BoxChange): string {
+  if (!taken) return withReturnedText(text, box);
+  return box === text ? "" : box;
 }

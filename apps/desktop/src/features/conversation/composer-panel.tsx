@@ -11,11 +11,14 @@ import type { ExtensionFlagValues, SessionUsageSnapshot } from "@pi-gui/session-
 import type { RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
 import type {
   ComposerAttachment,
+  DesktopAppState,
   QueuedComposerMessage,
   SessionExtensionNoticeRecord,
   SessionRecord,
 } from "../../../contracts/desktop-state";
+import type { RunTarget } from "../../../contracts/ipc";
 import type { MentionOption } from "./hooks/use-mention-menu";
+import { useShownStop } from "./hooks/use-shown-stop";
 import { ArrowUpIcon, PlusIcon, StopSquareIcon } from "../../ui/icons";
 import type {
   ComposerSlashCommand,
@@ -36,6 +39,7 @@ import type {
 import { ContextMeter } from "./context-meter";
 import { findRefusedModel, ModelRefusedNotice } from "./model-refused-notice";
 import { LostScreenNotice } from "./lost-screen-notice";
+import { WaitingAttachments } from "./waiting-attachments";
 import { ModelSelector } from "./model-selector";
 import { ExtensionNotices } from "../extensions/extension-notices";
 import { ExtensionFlagsBadge } from "../threads/extension-flags-selector";
@@ -55,6 +59,7 @@ interface ComposerPanelProps {
   readonly setComposerDraft: Dispatch<SetStateAction<string>>;
   readonly composerRef: RefObject<HTMLTextAreaElement | null>;
   readonly attachments: readonly ComposerAttachment[];
+  readonly waitingAttachments: DesktopAppState["waitingAttachments"];
   readonly queuedMessages: readonly QueuedComposerMessage[];
   readonly editingQueuedMessageId?: string;
   readonly provider: string | undefined;
@@ -83,9 +88,12 @@ interface ComposerPanelProps {
   readonly onSetThinking: (level: string) => void;
   readonly modelOnboarding: ModelOnboardingState;
   readonly levelState: PermissionLevelState;
-  readonly onOpenSettings: (section: ModelOnboardingSettingsSection | "general") => void;
+  readonly onOpenSettings: (section: ModelOnboardingSettingsSection) => void;
   readonly onSubmit: () => void;
   readonly onStop: () => void;
+  /** The run that Stop is for, while there is one. */
+  readonly stopTarget: RunTarget | null;
+  readonly onStopShown: ((run: RunTarget | null) => void) | undefined;
   readonly showMentionMenu: boolean;
   readonly mentionOptions: readonly MentionOption[];
   readonly selectedMentionIndex: number;
@@ -115,6 +123,7 @@ export function ComposerPanel({
   setComposerDraft,
   composerRef,
   attachments,
+  waitingAttachments,
   queuedMessages,
   editingQueuedMessageId,
   provider,
@@ -146,6 +155,8 @@ export function ComposerPanel({
   onOpenSettings,
   onSubmit,
   onStop,
+  stopTarget,
+  onStopShown,
   showMentionMenu,
   mentionOptions,
   selectedMentionIndex,
@@ -162,6 +173,7 @@ export function ComposerPanel({
   const hasComposerInput =
     composerDraft.trim().length > 0 || attachments.length > 0 || annotations.list.length > 0;
   const primaryActionIsStop = selectedSession.status === "running" && !hasComposerInput;
+  useShownStop(onStopShown, primaryActionIsStop || preparingTaskDraft ? stopTarget : null);
 
   const refusedModel =
     selectedSession.status === "running" ? undefined : findRefusedModel(runtime, provider, modelId);
@@ -177,6 +189,7 @@ export function ComposerPanel({
           activeSlashCommandMeta={activeSlashCommandMeta}
           topNotice={
             <>
+              <WaitingAttachments attachments={waitingAttachments} onRemove={onRemoveAttachment} />
               <LostScreenNotice session={selectedSession} levelState={levelState} />
               {refusedModel ? (
                 <ModelRefusedNotice
@@ -249,7 +262,7 @@ export function ComposerPanel({
                     onSetModel={onSetModel}
                     onSetThinking={onSetThinking}
                   />
-                  <LevelButton state={levelState} onOpen={() => onOpenSettings("general")} />
+                  <LevelButton state={levelState} />
                   <ExtensionFlagsBadge values={extensionFlags} />
                   <ContextMeter usage={usage} />
                 </div>

@@ -67,8 +67,9 @@ export function SecondarySurfaces({
   const { t } = useTranslation();
   // Rebuilt only when the locale changes, so the nav list keeps a stable identity.
   const navItems = useMemo(() => settingsNavItems(t), [t]);
+  // Undefined until the first look has ended. "unknown" is what a look says that found nothing.
   const [notificationPermissionStatus, setNotificationPermissionStatus] =
-    useState<DesktopNotificationPermissionStatus>("unknown");
+    useState<DesktopNotificationPermissionStatus>();
   const [notificationPermissionPending, setNotificationPermissionPending] = useState(false);
 
   const settingsWorkspace = settingsWorkspaceId
@@ -104,23 +105,25 @@ export function SecondarySurfaces({
     });
   }, []);
 
-  const refreshNotificationPermissionStatus = useCallback(() => {
-    if (!api.getNotificationPermissionStatus) {
-      return Promise.resolve("unknown" as DesktopNotificationPermissionStatus);
-    }
-    return api.getNotificationPermissionStatus().then((status) => {
-      setNotificationPermissionStatus(status);
-      return status;
-    });
-  }, [api]);
+  const refreshNotificationPermissionStatus = useCallback(
+    (ended?: () => void) => {
+      void api
+        .getNotificationPermissionStatus()
+        .then(setNotificationPermissionStatus)
+        .catch((error: unknown) => {
+          console.error("[renderer] refreshNotificationPermissionStatus failed", error);
+          setNotificationPermissionStatus((known) => known ?? "unknown");
+        })
+        .finally(ended);
+    },
+    [api],
+  );
 
   useEffect(() => {
     if (activeView !== "settings" || settingsSection !== "notifications") {
       return;
     }
-    void refreshNotificationPermissionStatus().catch((error: unknown) => {
-      console.error("[renderer] refreshNotificationPermissionStatus failed", error);
-    });
+    refreshNotificationPermissionStatus();
   }, [activeView, refreshNotificationPermissionStatus, settingsSection]);
 
   const handleSetDefaultModel = (provider: string, modelId: string) => {
@@ -338,6 +341,11 @@ export function SecondarySurfaces({
     );
   };
 
+  const handleCheckNotificationPermission = () => {
+    setNotificationPermissionPending(true);
+    refreshNotificationPermissionStatus(() => setNotificationPermissionPending(false));
+  };
+
   const handleRequestNotificationPermission = () => {
     if (!api.requestNotificationPermission) {
       return;
@@ -474,6 +482,7 @@ export function SecondarySurfaces({
           onSetDefaultModel={handleSetDefaultModel}
           onSetNotificationPreferences={handleSetNotificationPreferences}
           onSetIntegratedTerminalShell={handleSetIntegratedTerminalShell}
+          onCheckNotificationPermission={handleCheckNotificationPermission}
           onRequestNotificationPermission={handleRequestNotificationPermission}
           onOpenSystemNotificationSettings={handleOpenSystemNotificationSettings}
           onSetScopedModelPatterns={handleSetScopedModelPatterns}

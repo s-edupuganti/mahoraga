@@ -458,7 +458,9 @@ test("keeps sender dialog actions scoped without blocking another window", async
       if (!app) {
         throw new Error("piApp IPC bridge is unavailable");
       }
-      await app.pickComposerAttachments();
+      const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+        await app.getState();
+      await app.pickComposerAttachments({ workspaceId, sessionId });
     });
     await waitForDelayedOpenDialog(harness);
 
@@ -644,7 +646,7 @@ test("applies editor text sync to the window showing the target session", async 
   }
 });
 
-test("cancels pending dialogs when the last visible same-session window closes", async () => {
+test("keeps pending dialogs when the last visible same-session window closes", async () => {
   test.setTimeout(120_000);
 
   const userDataDir = await makeUserDataDir();
@@ -704,9 +706,11 @@ test("cancels pending dialogs when the last visible same-session window closes",
 
     await secondWindow.close();
     await waitForWindowCount(harness, 1);
-    await expect
-      .poll(() => pendingDialogCount(firstWindow, sessionRef), { timeout: 5_000 })
-      .toBe(0);
+    expect(await pendingDialogCount(firstWindow, sessionRef)).toBe(1);
+    await selectSessionViaIpc(firstWindow, "Shared dialog thread");
+    await expect(firstWindow.getByTestId("extension-dialog")).toContainText(
+      "Confirm shared dialog?",
+    );
   } finally {
     await harness.close();
   }

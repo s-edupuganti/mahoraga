@@ -16,6 +16,10 @@ import type {
   ComposerImageAttachment,
 } from "../../../contracts/desktop-state";
 
+/** For what was picked or dropped on a message that is not the one shown any more. */
+export const ADDED_TOO_LATE =
+  "What you added was not ready before you went somewhere else, so it was not added. Add it again where you need it.";
+
 export function handleClipboardImageShortcut(
   event: KeyboardEvent<HTMLTextAreaElement>,
   readClipboardImage: (() => ClipboardImageRead) | undefined,

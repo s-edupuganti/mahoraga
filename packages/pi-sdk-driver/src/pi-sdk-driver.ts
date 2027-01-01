@@ -90,15 +90,31 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.sendUserMessage(sessionRef, input);
   }
 
-  replaceQueuedMessages(
-    sessionRef: SessionRef,
-    messages: readonly SessionQueuedMessage[],
-  ): Promise<void> {
-    return this.supervisor.replaceQueuedMessages(sessionRef, messages);
+  stopSending(): ReadonlySet<string> {
+    return this.supervisor.stopSending();
   }
 
-  cancelCurrentRun(sessionRef: SessionRef): Promise<void> {
-    return this.supervisor.cancelCurrentRun(sessionRef);
+  stopRuns(): Promise<void> {
+    return this.supervisor.stopRuns();
+  }
+
+  holdQueuedMessage(
+    sessionRef: SessionRef,
+    messageId: string,
+    held: boolean,
+  ): Promise<SessionQueuedMessage | undefined> {
+    return this.supervisor.holdQueuedMessage(sessionRef, messageId, held);
+  }
+
+  changeQueuedMessages(
+    sessionRef: SessionRef,
+    change: (waiting: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
+  ): Promise<void> {
+    return this.supervisor.changeQueuedMessages(sessionRef, change);
+  }
+
+  cancelCurrentRun(sessionRef: SessionRef, runId?: string): Promise<boolean> {
+    return this.supervisor.cancelCurrentRun(sessionRef, runId);
   }
 
   setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {
@@ -142,7 +158,7 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.getSessionCommands(sessionRef);
   }
 
-  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<void> {
+  respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<boolean> {
     return this.supervisor.respondToHostUiRequest(sessionRef, response);
   }
 

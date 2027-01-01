@@ -26,6 +26,7 @@ import {
 import { ComposerSurface } from "../conversation/composer-surface";
 import { LevelButton } from "../settings/level-button";
 import type { PermissionLevelState } from "../settings/permission-level-picker";
+import { levelNotSaved } from "../settings/permission-levels";
 import { ModelOnboardingNoticeBanner } from "../settings/model-onboarding-notice";
 import type {
   ModelOnboardingState,
@@ -37,6 +38,8 @@ import { ExtensionFlagsSelector } from "./extension-flags-selector";
 interface NewThreadViewProps {
   readonly workspaces: readonly WorkspaceRecord[];
   readonly selectedWorkspaceId: string;
+  /** The folder this was written for is not open any more, and no other was picked yet. */
+  readonly folderGone: boolean;
   readonly runtime?: RuntimeSnapshot;
   readonly environment: NewThreadEnvironment;
   readonly prompt: string;
@@ -67,7 +70,7 @@ interface NewThreadViewProps {
   readonly extensionFlags: ExtensionFlagValues;
   readonly onSetExtensionFlag: (name: string, value: boolean | string) => void;
   readonly levelState: PermissionLevelState;
-  readonly onOpenSettings: (section: ModelOnboardingSettingsSection | "general") => void;
+  readonly onOpenSettings: (section: ModelOnboardingSettingsSection) => void;
   readonly onComposerKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onComposerPaste: (event: ClipboardEvent<HTMLDivElement>) => void;
   readonly onComposerDrop: (event: DragEvent<HTMLDivElement>) => void;
@@ -78,7 +81,8 @@ interface NewThreadViewProps {
   readonly onEnableMentionExtension: (
     option: Extract<MentionOption, { kind: "extension" }>,
   ) => void;
-  readonly onAddAttachments: (files: File[]) => void;
+  /** Called when files are asked for. What it returns takes them once they are picked. */
+  readonly onPickAttachments: () => (files: File[]) => void;
   readonly onRemoveAttachment: (attachmentId: string) => void;
   readonly onSubmit: () => void;
 }
@@ -86,6 +90,7 @@ interface NewThreadViewProps {
 export function NewThreadView({
   workspaces,
   selectedWorkspaceId,
+  folderGone,
   runtime,
   environment,
   prompt,
@@ -125,7 +130,7 @@ export function NewThreadView({
   onSelectSlashOption,
   onSelectMention,
   onEnableMentionExtension,
-  onAddAttachments,
+  onPickAttachments,
   onRemoveAttachment,
   onSubmit,
 }: NewThreadViewProps) {
@@ -146,7 +151,7 @@ export function NewThreadView({
     composer.style.height = `${Math.min(composer.scrollHeight, 260)}px`;
   }, [composerRef, prompt]);
 
-  if (!workspace) {
+  if (!workspace && !folderGone) {
     return (
       <section className="canvas canvas--empty">
         <div className="empty-panel">
@@ -171,9 +176,14 @@ export function NewThreadView({
             <span className="sr-only">Workspace</span>
             <select
               className="new-thread__workspace"
-              value={workspace.id}
+              value={workspace?.id ?? ""}
               onChange={(event) => onSelectWorkspace(event.target.value)}
             >
+              {folderGone ? (
+                <option value="" disabled>
+                  Choose a folder
+                </option>
+              ) : null}
               {workspaces.map((entry) => (
                 <option key={entry.id} value={entry.id}>
                   {entry.name}
@@ -186,7 +196,14 @@ export function NewThreadView({
         <div className="new-thread__composer composer">
           <div className="conversation conversation--composer">
             <ComposerSurface
-              lastError={lastError}
+              lastError={[
+                folderGone &&
+                  "The folder this was written for is no longer open here. Choose a folder to start the thread in.",
+                lastError,
+                levelNotSaved(levelState),
+              ]
+                .filter(Boolean)
+                .join(" ")}
               activeSlashCommand={activeSlashCommand}
               activeSlashCommandMeta={activeSlashCommandMeta}
               topNotice={
@@ -236,15 +253,14 @@ export function NewThreadView({
                   thinkingLevel={thinkingLevel}
                   modelOnboarding={modelOnboarding}
                   levelState={levelState}
-                  onOpenLevel={() => onOpenSettings("general")}
-                  hasContent={Boolean(prompt.trim() || attachments.length > 0)}
+                  hasContent={!folderGone && Boolean(prompt.trim() || attachments.length > 0)}
                   fileInputRef={fileInputRef}
                   onSelectEnvironment={onSelectEnvironment}
                   onSetModel={onSetModel}
                   onSetThinking={onSetThinking}
                   extensionFlags={extensionFlags}
                   onSetExtensionFlag={onSetExtensionFlag}
-                  onAddAttachments={onAddAttachments}
+                  onPickAttachments={onPickAttachments}
                   onSubmit={onSubmit}
                 />
               }
@@ -264,7 +280,6 @@ interface NewThreadComposerFooterProps {
   readonly thinkingLevel: string | undefined;
   readonly modelOnboarding: ModelOnboardingState;
   readonly levelState: PermissionLevelState;
-  readonly onOpenLevel: () => void;
   readonly hasContent: boolean;
   readonly fileInputRef: RefObject<HTMLInputElement | null>;
   readonly onSelectEnvironment: (environment: NewThreadEnvironment) => void;
@@ -272,7 +287,7 @@ interface NewThreadComposerFooterProps {
   readonly onSetThinking: (level: string) => void;
   readonly extensionFlags: ExtensionFlagValues;
   readonly onSetExtensionFlag: (name: string, value: boolean | string) => void;
-  readonly onAddAttachments: (files: File[]) => void;
+  readonly onPickAttachments: () => (files: File[]) => void;
   readonly onSubmit: () => void;
 }
 
@@ -284,7 +299,6 @@ function NewThreadComposerFooter({
   thinkingLevel,
   modelOnboarding,
   levelState,
-  onOpenLevel,
   hasContent,
   fileInputRef,
   onSelectEnvironment,
@@ -292,9 +306,10 @@ function NewThreadComposerFooter({
   onSetThinking,
   extensionFlags,
   onSetExtensionFlag,
-  onAddAttachments,
+  onPickAttachments,
   onSubmit,
 }: NewThreadComposerFooterProps) {
+  const addPickedRef = useRef<((files: File[]) => void) | undefined>(undefined);
   return (
     <>
       <div className="composer__footer">
@@ -330,7 +345,7 @@ function NewThreadComposerFooter({
               onSetModel={onSetModel}
               onSetThinking={onSetThinking}
             />
-            <LevelButton state={levelState} onOpen={onOpenLevel} />
+            <LevelButton state={levelState} />
             <ExtensionFlagsSelector
               runtime={runtime}
               values={extensionFlags}
@@ -347,7 +362,7 @@ function NewThreadComposerFooter({
               onChange={(event) => {
                 const files = Array.from(event.target.files ?? []);
                 if (files.length > 0) {
-                  onAddAttachments(files);
+                  (addPickedRef.current ?? onPickAttachments())(files);
                 }
                 event.currentTarget.value = "";
               }}
@@ -356,7 +371,10 @@ function NewThreadComposerFooter({
               aria-label="Attach files"
               className="icon-button composer__attach"
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                addPickedRef.current = onPickAttachments();
+                fileInputRef.current?.click();
+              }}
             >
               <PlusIcon />
             </button>

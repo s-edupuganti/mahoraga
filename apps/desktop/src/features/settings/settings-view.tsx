@@ -37,7 +37,7 @@ interface SettingsViewProps {
   readonly headerAccessory?: ReactNode;
   readonly onSelectSection: (section: SettingsSection) => void;
   readonly notificationPreferences: NotificationPreferences;
-  readonly notificationPermissionStatus: DesktopNotificationPermissionStatus;
+  readonly notificationPermissionStatus: DesktopNotificationPermissionStatus | undefined;
   readonly notificationPermissionPending: boolean;
   readonly modelSettingsScopeMode: ModelSettingsScopeMode;
   readonly integratedTerminalShell: string;
@@ -61,6 +61,7 @@ interface SettingsViewProps {
   readonly onDeleteCustomProvider: (providerId: string) => Promise<string | undefined>;
   readonly onSetNotificationPreferences: (preferences: Partial<NotificationPreferences>) => void;
   readonly onSetIntegratedTerminalShell: (shellPath: string) => void;
+  readonly onCheckNotificationPermission: () => void;
   readonly onRequestNotificationPermission: () => void;
   readonly onOpenSystemNotificationSettings: () => void;
   readonly onSetThemeMode: (mode: "system" | "light" | "dark") => void;
@@ -102,6 +103,7 @@ export function SettingsView({
   onDeleteCustomProvider,
   onSetNotificationPreferences,
   onSetIntegratedTerminalShell,
+  onCheckNotificationPermission,
   onRequestNotificationPermission,
   onOpenSystemNotificationSettings,
   onSetThemeMode,
@@ -215,6 +217,7 @@ export function SettingsView({
               notificationPermissionStatus={notificationPermissionStatus}
               notificationPermissionPending={notificationPermissionPending}
               onSetNotificationPreferences={onSetNotificationPreferences}
+              onCheckNotificationPermission={onCheckNotificationPermission}
               onRequestNotificationPermission={onRequestNotificationPermission}
               onOpenSystemNotificationSettings={onOpenSystemNotificationSettings}
             />
