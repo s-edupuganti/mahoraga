@@ -330,7 +330,7 @@ interface ManagedSessionRecord {
   reloadInFlight: Promise<void> | undefined;
   /** Extension commands (such as `/mcp login`) still running; a reload would end them. */
   extensionCommandsRunning: number;
-  /** The end of the thread as it was shown last. */
+  /** The end of what another program added, if that was shown and the open thread lacks it. */
   seenEnd: string | undefined;
   /** What the person has to know before a message goes on from what another program added. */
   untold: string | undefined;
@@ -735,7 +735,8 @@ export class SessionSupervisor {
     const record = this.records.get(sessionKey(sessionRef));
     if (record && record.session && !record.closed) {
       const shown = shownSession(record.session);
-      record.seenEnd = shown.getLeafId() ?? undefined;
+      const isAdded = shown !== record.session.sessionManager;
+      record.seenEnd = (isAdded && shown.getLeafId()) || undefined;
       return transcriptFromSession(shown, record.updatedAt);
     }
     return this.readTranscriptFromDisk(sessionRef);
@@ -1651,7 +1652,7 @@ export class SessionSupervisor {
     });
     await this.bindSessionRuntimeOrDispose(record);
     record.untold = news?.first;
-    record.seenEnd = opened.getLeafId() ?? undefined;
+    record.seenEnd = undefined;
     this.queueDriverEvents(
       record,
       [

@@ -1,3 +1,5 @@
+import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
   createNamedThread,
@@ -5,13 +7,12 @@ import {
   selectSession,
   stubNextOpenDialog,
   triggerApplicationMenuItem,
+  triggerWindowActivation,
   type DesktopHarness,
 } from "../helpers/electron-app";
 import { scriptedApp } from "../helpers/scripted-app";
 import { appendMessagesToSessionFile, sessionFilePathFromCatalog } from "../helpers/session-file";
 import type { ScriptedChatRequest } from "../helpers/scripted-openai-server";
-import { appendFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 
 /**
  * Another program goes on with a thread that is open here. The next message goes on from there and
@@ -140,6 +141,36 @@ test("without an answer there, the person is told first and keeps what is in the
   await expect(window.locator(".composer-attachment--image")).toHaveCount(0);
   await expect(banner()).toHaveCount(0);
 });
+
+for (const isSeen of [false, true])
+  test(`another branch is ${isSeen ? "gone on with once it was shown" : "shown and told before anything is sent"}`, async () => {
+    await say(2);
+    const path = await file();
+    const first = (await readFile(path, "utf8"))
+      .split("\n")
+      .find((line) => line.includes('"role":"assistant"') && line.includes("Answer to 1"));
+    const { id: parentId } = JSON.parse(first!) as { readonly id: string };
+    const timestamp = new Date().toISOString();
+    const place = { type: "custom", id: "another", parentId, timestamp, customType: "another" };
+    await appendFile(path, `${JSON.stringify(place)}\n`);
+    await another(["Question there", "Answer there"]);
+    const there = [...said(1), "Question there", "Answer there"];
+
+    if (isSeen) {
+      await triggerWindowActivation(harness);
+      await shows(there);
+    } else {
+      await composer().fill("Question 3");
+      await composer().press("Enter");
+      await expect(banner()).toContainText("from an earlier place, so nothing was sent");
+      await expect(composer()).toHaveValue("Question 3");
+      await shows(there);
+    }
+    expect(told).toHaveLength(2);
+    await say(3);
+    expect(told.at(-1)).toEqual([...there, "Question 3"]);
+    await shows([...there, ...said(3)]);
+  });
 
 test("while another program writes a line, the person is told and nothing is sent", async () => {
   await appendFile(await file(), '{"type":"message","id":"half","par');

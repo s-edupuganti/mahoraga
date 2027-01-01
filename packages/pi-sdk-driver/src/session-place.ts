@@ -114,7 +114,7 @@ const ASIDE =
 
 /**
  * What a person has to know about what another program added. `first` before anything is sent from
- * there. `seen` is the end of the thread as it was shown last.
+ * there. `seen` is the end of what was shown of that already.
  */
 export function newsOf(
   session: AgentSession,

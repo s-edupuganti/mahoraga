@@ -178,6 +178,8 @@ await test("once the other program has its answer, nothing is told", async (t) =
 await test("another branch is told first, unless it was shown already", async (t) => {
   for (const isShown of [false, true]) {
     const thread = await openThread(t);
+    // A window read it then, which says nothing about what came later.
+    assert.deepEqual(await thread.shown(), HERE);
     await thread.send("two");
     const other = thread.another();
     other.manager.branch(
