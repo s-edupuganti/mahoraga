@@ -51,6 +51,7 @@ import { freefallInstallerFor } from "./freefall/install";
 import { createScreenSetup } from "./freefall/setup";
 import { createActivityLog } from "./application/activity-log";
 import { openRunLog } from "./platform/run-log";
+import { findStartProblem } from "./platform/start-problem";
 import { createFreefallExtension } from "./freefall/extension";
 import { createBuiltInScreenExtension } from "./screen-driver/extension";
 import {
@@ -1015,7 +1016,10 @@ const logFolder = process.env.PI_APP_USER_DATA_DIR?.trim()
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
   // app.quit() before ready can leave a windowless macOS process alive.
-  // Duplicate instances have no store or windows, so exit immediately.
+  // Duplicate instances have no store or windows, so exit immediately. The lock is also refused
+  // when its file could not be made, and then no other copy shows a window.
+  const problem = findStartProblem(configuredUserDataDir);
+  if (problem) dialog.showErrorBox(problem.title, problem.content);
   app.exit(0);
 }
 
