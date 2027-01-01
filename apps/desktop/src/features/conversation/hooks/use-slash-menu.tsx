@@ -297,12 +297,13 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
 
     if (submitMode === "immediate") {
       if (mode === "enter" && immediateCommandMode === "submit") {
-        if (!api) {
+        if (!api || !selectedWorkspace || !selectedSession) {
           return;
         }
+        const shown = { workspaceId: selectedWorkspace.id, sessionId: selectedSession.id };
         resetSlashUi();
         setComposerDraft(command.command);
-        void updateSnapshot(setSnapshot, () => api.submitComposer(command.command))
+        void updateSnapshot(setSnapshot, () => api.submitComposer(shown, command.command))
           .then((state) => {
             setComposerDraft(state.composerDraft);
           })
