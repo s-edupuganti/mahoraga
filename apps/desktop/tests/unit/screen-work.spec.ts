@@ -63,7 +63,12 @@ async function startPi(options: {
   readonly stdio?: boolean;
   readonly eyes?: readonly Reply[];
   /** The driver inside Mahoraga in place of Freefall, with what its steps answer. */
-  readonly driver?: (tool: string) => string | Error;
+  readonly driver?: (
+    tool: string,
+    signal: AbortSignal | undefined,
+  ) => string | Error | Promise<string | Error>;
+  /** Its start_session: there from the start, or alone until it has been called. */
+  readonly driverSession?: "listed" | "first";
   readonly level?: PermissionLevel;
   readonly choice?: SessionModelSelection;
   readonly mode?: string | ((look: number) => string);
@@ -209,17 +214,19 @@ async function startPi(options: {
     const called = (options.eyes ?? []).flatMap((reply) =>
       typeof reply === "object" && "tool" in reply ? (builtInScreenTool(reply.tool) ?? []) : [],
     );
-    for (const tool of new Set([...listed, ...called])) {
+    const rest = new Set([...listed, ...called]);
+    const register = (tool: string) => {
       api.registerTool({
         name: builtInScreenToolName(tool),
         label: tool,
         description: `THE DRIVER'S OWN ${tool}.`,
         ...(tool === "get_config" ? { exposure: "hidden" as const } : {}),
         parameters: { type: "object", properties: { pid: { type: "integer" } } } as never,
-        execute: async () => {
+        execute: async (_id, _input, signal) => {
           steps.push(tool);
-          const answer = options.driver?.(tool) ?? "";
+          const answer = (await options.driver?.(tool, signal)) ?? "";
           if (answer instanceof Error) throw answer;
+          if (tool === "start_session" && options.driverSession === "first") rest.forEach(register);
           const text = { type: "text" as const, text: answer };
           if (tool !== "get_window_state") return { content: [text], details: {} };
           looks += 1;
@@ -227,7 +234,9 @@ async function startPi(options: {
           return { content: [text, { type: "image", data, mimeType: "image/png" }], details: {} };
         },
       });
-    }
+    };
+    if (options.driverSession) register("start_session");
+    if (options.driverSession !== "first") rest.forEach(register);
   };
   const connect = (api: Parameters<ExtensionFactory>[0]) => {
     if (options.driver) return connectDriver(api);
@@ -694,6 +703,91 @@ for (const [words, tool, answer, counted, steps = [key, key]] of [
     expect(pi.result().includes("Eyes Co): done.")).toBe(counted === "1 done");
   });
 }
+
+const STARTED = "Session 'work' active.";
+const withSession = (tool: string) => (tool === "start_session" ? STARTED : answers(tool));
+const workerTools = ["click", "get_window_state", "run_steps", "start_session"].map(
+  builtInScreenToolName,
+);
+
+test("a driver that starts on first use is started, and the worker gets all its tools", async () => {
+  const pi = await startPi({
+    driver: withSession,
+    driverSession: "first",
+    choice: EYES,
+    chat: [handOver],
+    eyes: [read, press, { text: "Done: clicked." }],
+  });
+  await pi.session.prompt("Click it.");
+  expect([...(pi.requests.eyes[0]?.tools ?? [])].sort()).toEqual(workerTools);
+  expect(pi.steps).toEqual(["start_session", "get_window_state", "click"]);
+  expect(pi.result()).toContain("Eyes Co): done.");
+  expect(pi.result()).toContain("counted the steps that act: 1 done.");
+});
+
+test("starting the driver is not a step of the work", async () => {
+  const pi = await startPi({
+    driver: withSession,
+    driverSession: "first",
+    choice: EYES,
+    chat: [handOver],
+    eyes: [{ text: "Done: clicked." }],
+  });
+  await pi.session.prompt("Click it.");
+  expect(pi.steps).toEqual(["start_session"]);
+  expect(pi.result()).toContain("Mahoraga counted no step at all.");
+});
+
+test("a driver that does not start fails the work, and no model begins", async () => {
+  let began = false;
+  const pi = await startPi({
+    driver: () => new Error("session is not available to this transport"),
+    driverSession: "first",
+    choice: EYES,
+    chat: [handOver],
+    eyes: [read],
+    whenStarted: () => {
+      began = true;
+    },
+  });
+  await pi.session.prompt("Click it.");
+  expect(pi.steps).toEqual(["start_session"]);
+  expect(began).toBe(false);
+  expect(pi.requests.eyes).toEqual([]);
+  expect(pi.result()).toContain("session is not available to this transport");
+  expect(pi.rows().at(-1)?.[1]).toContain("Screen work not done");
+});
+
+test("a driver with all its tools there is not started again", async () => {
+  const pi = await startPi({
+    driver: withSession,
+    driverSession: "listed",
+    choice: EYES,
+    chat: [handOver],
+    eyes: [read, { text: "Done: it is open." }],
+  });
+  await pi.session.prompt("Look.");
+  expect([...(pi.requests.eyes[0]?.tools ?? [])].sort()).toEqual(workerTools);
+  expect(pi.steps).toEqual(["get_window_state"]);
+});
+
+test("a message that steers while the driver starts ends the work before the model begins", async () => {
+  let started = (_words: string) => {};
+  const pi = await startPi({
+    driver: () => new Promise<string>((done) => (started = done)),
+    driverSession: "first",
+    choice: EYES,
+    chat: [handOver, { text: "All right." }],
+    eyes: [read],
+  });
+  const running = pi.session.prompt("Work.");
+  await until(() => pi.steps.length === 1);
+  await pi.session.steer("Do something else.");
+  started(STARTED);
+  await running;
+  expect(pi.requests.eyes).toEqual([]);
+  expect(pi.result()).toContain("new message");
+});
 
 test("the chat's model cannot use a built-in tool itself while another one works the screen", async () => {
   const pi = await startPi({ driver: answers, choice: EYES, chat: [read] });

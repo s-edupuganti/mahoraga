@@ -18,6 +18,7 @@ import {
   BUILT_IN_SCREEN_BATCH_TOOL,
   builtInScreenStepKind,
   builtInScreenTool,
+  builtInScreenToolName,
   isRecord,
 } from "../../contracts/screen-driver-tools";
 import {
@@ -44,6 +45,7 @@ import { screenWorkerPrompt } from "./screen-guide";
 /** What one piece of screen work may take. Time spent waiting for the person does not count. */
 const LIMITS = { steps: 40, minutes: 10, dollars: 2 } as const;
 const MODEL_RETRIES = 2;
+const START_DRIVER = builtInScreenToolName("start_session");
 
 const TASK = Type.Object({
   task: Type.String({
@@ -90,6 +92,8 @@ const ENDED: Readonly<Record<EndReason, string>> = {
   changed: "It was ended before it was finished, because the person changed the screen model.",
   limit: "Mahoraga ended it before it was finished.",
 };
+const NO_DRIVER =
+  "No picture went to another model. Tell the person this. Do not use the screen another way.";
 const OTHER_CHOICES =
   'No picture went to another model. Tell the person this, and that under Settings > Models they can connect it again, pick another screen model, or choose "Same as chat". Do not use the screen another way.';
 
@@ -369,8 +373,9 @@ export function createScreenWork(
       await keepPictures(done.content);
       return done;
     };
-    const builtInTools = ctx.tools.flatMap(
-      ({ name: toolName, label, description, parameters }): ToolDefinition[] => {
+    /** Read when the work begins: the driver may show its other tools only once it has started. */
+    const builtInTools = () =>
+      ctx.tools.flatMap(({ name: toolName, label, description, parameters }): ToolDefinition[] => {
         const tool = builtInScreenTool(toolName);
         if (tool === undefined) return [];
         return [
@@ -397,24 +402,43 @@ export function createScreenWork(
             },
           },
         ];
-      },
-    );
+      });
 
     const stop = () => work.end("stopped");
     signal?.addEventListener("abort", stop, { once: true });
     running.set(callId, work);
     try {
+      const names = ctx.tools.map(({ name }) => name).filter((name) => builtInScreenTool(name));
+      if (names.length === 1 && names[0] === START_DRIVER) {
+        const { isError, result: reply } = await ctx.executeTool(
+          START_DRIVER,
+          {},
+          signal ? { signal } : {},
+        );
+        if (isError && !endedBy) {
+          const why = reply.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+          return {
+            ...result(
+              "failed",
+              `Mahoraga's screen driver did not start: ${redact(why.join("\n"))}`,
+              NO_DRIVER,
+            ),
+            isError: true,
+          };
+        }
+      }
+      const driverTools = builtInTools();
       const lines = pi.getAllTools().find((tool) => tool.name === freefallToolName("act"));
       session = await options.start({
         cwd: ctx.cwd,
         agentDir: options.agentDir,
-        systemPrompt: screenWorkerPrompt(options.level(), builtInTools.length > 0),
+        systemPrompt: screenWorkerPrompt(options.level(), driverTools.length > 0),
         model: choice,
         ...(ctx.thinkingLevel ? { thinkingLevel: ctx.thinkingLevel } : {}),
         registry: ctx.modelRegistry,
         maxRetries: MODEL_RETRIES,
-        tools: builtInTools.length
-          ? builtInTools
+        tools: driverTools.length
+          ? driverTools
           : [
               {
                 ...screenDo,
