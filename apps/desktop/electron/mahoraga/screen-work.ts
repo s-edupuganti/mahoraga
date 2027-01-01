@@ -16,6 +16,7 @@ import type { PermissionLevel } from "../../contracts/mahoraga";
 import {
   batchStep,
   BUILT_IN_SCREEN_BATCH_TOOL,
+  builtInScreenPictures,
   builtInScreenStepKind,
   builtInScreenTool,
   builtInScreenToolName,
@@ -556,6 +557,12 @@ export function createScreenWork(
       const work = running.get(parentToolCallId);
       if (work) {
         if (work.parallelRefusal) return work.parallelRefusal;
+        if (builtInScreenTool(toolName) !== undefined && builtInScreenPictures(input).length > 0) {
+          return notRunReason(
+            surface,
+            "it would save a picture of the screen in a file, where the chat's model could read it. Look without a file: you get the picture either way.",
+          );
+        }
         return needsFreefallModel(toolName, input)
           ? notRunReason(
               surface,

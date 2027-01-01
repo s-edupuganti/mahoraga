@@ -884,6 +884,38 @@ test("a Freefall step that Stop ends may have done something", async () => {
   expect(pi.result()).toContain(MAY_BE_DONE);
 });
 
+test("the screen model cannot save a picture to a file, where the chat's model could read it", async () => {
+  const path = join(await mkdtemp(join(tmpdir(), "screen-file-")), "screen.png");
+  const file = { screenshot_out_file: path };
+  for (const step of [
+    builtIn("get_desktop_state", file),
+    builtIn("run_steps", { steps: [key], observe: file }),
+    builtIn("parse_visual_regions", { debug_image_out: path }),
+  ]) {
+    const pi = await startPi({
+      driver: async (tool) => {
+        if (tool !== "get_window_state") await writeFile(path, display(1));
+        return answers(tool);
+      },
+      choice: EYES,
+      chat: [handOver, { tool: "read", args: { path } }],
+      eyes: [step, read, { text: "Done: I saw it." }],
+    });
+    await pi.session.prompt("Look.");
+    expect(pi.requests.chat.map(({ pictures }) => pictures)).toEqual([0, 0, 0]);
+    expect(pi.steps).toEqual(["get_window_state"]);
+    expect(pi.requests.eyes[1]?.text).toContain("would save a picture of the screen in a file");
+    expect(pi.requests.eyes[2]?.pictures).toBe(1);
+  }
+});
+
+test("with the chat's own model a step may still save a picture to a file", async () => {
+  const save = builtIn("get_window_state", { pid: 7, screenshot_out_file: "/tmp/screen.png" });
+  const pi = await startPi({ driver: answers, chat: [save] });
+  await pi.session.prompt("Look.");
+  expect(pi.steps).toEqual(["get_window_state"]);
+});
+
 test("ending the work cancels the built-in step it is in", async () => {
   let cancelled = false;
   const pi = await startPi({
