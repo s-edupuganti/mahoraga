@@ -305,14 +305,11 @@ export function registerDesktopIpc({
     action: () => Promise<DesktopAppState>,
     isStillThere = () => !event.sender.isDestroyed(),
   ) =>
-    waiting.add(
-      event.sender.id,
-      isStillThere,
-      (begin) =>
-        run(event, async () => {
-          begin();
-          return action();
-        }),
+    waiting.add(event.sender.id, isStillThere, (begin) =>
+      run(event, async () => {
+        begin();
+        return action();
+      }),
     );
   /**
    * For what somebody wrote and saves. When the whole window of the app is closed meanwhile, it is
