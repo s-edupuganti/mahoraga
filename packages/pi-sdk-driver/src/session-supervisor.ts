@@ -57,7 +57,7 @@ import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { isMessageSent, sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
 import { describeModelFailure, failureId } from "./model-failure.js";
-import { cannotGoOn, cannotKeep, cannotSaveAnew } from "./disk-errors.js";
+import { cannotGoOn, cannotKeep, cannotSaveAnew, takenOver } from "./disk-errors.js";
 import { copySession, viewSession } from "./session-history.js";
 import { openHeldSession, prepareHeldFile } from "./session-opening.js";
 import {
@@ -77,6 +77,7 @@ import {
 } from "./session-queue-file.js";
 import {
   closeSaving,
+  giveUpSaving,
   hasUnsavedEntries,
   isFileDeleted,
   markClosed,
@@ -2660,6 +2661,7 @@ export class SessionSupervisor {
           );
           record.leasePath = undefined;
           this.heldLeasePaths.delete(leasePath);
+          this.leaveToOther(record);
           await this.closeSession(record.ref);
         } else this.keepOrTell(record);
       } catch (error) {
@@ -2670,6 +2672,32 @@ export class SessionSupervisor {
       }
     }
     this.syncLeaseHeartbeat();
+  }
+
+  /**
+   * For a thread that is closed because its lease is lost: its files belong to somebody else, so nothing
+   * of it is saved from now on, also not how its run ends. The person is told what is lost with that.
+   */
+  private leaveToOther(record: ManagedSessionRecord): void {
+    const { session, leavingMessages, queuedMessages, keptMessages } = record;
+    const kept = new Set([...keptMessages.leaving, ...keptMessages.waiting]);
+    // One that is just being started is in both.
+    const messages = [...new Set([...leavingMessages, ...queuedMessages])].filter(
+      (each) => !kept.has(each),
+    );
+    this.notify(
+      record,
+      "error",
+      takenOver({
+        answer: session?.isStreaming === true,
+        end: session !== undefined && hasUnsavedEntries(session.sessionManager),
+        messages: messages.map(({ text }) => text),
+      }),
+    );
+    record.leavingMessages = [];
+    record.queuedMessages = [];
+    record.keptMessages = { leaving: [], waiting: [] };
+    if (session) giveUpSaving(session.sessionManager);
   }
 
   /** Its folder was deleted with everything in it. The lease comes back with the thread's file. */

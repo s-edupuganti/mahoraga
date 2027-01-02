@@ -40,6 +40,23 @@ export function cannotKeep(error: unknown): string {
     : (words as Error).message;
 }
 
+/** Says in plain words why a thread was closed that somebody else has now, and what is lost with that. */
+export function takenOver(lost: {
+  readonly answer: boolean;
+  readonly end: boolean;
+  readonly messages: readonly string[];
+}): string {
+  const messages = lost.messages.map((text) => `“${text || "(only attachments)"}”`).join(" ");
+  return [
+    "This chat was closed here, because another program opened it or removed its lock. That can happen while the computer sleeps. Open the chat again to see how it goes on.",
+    lost.answer && "The answer that was on its way was stopped, and its end is not in the chat.",
+    lost.end && "What came last here could not be saved, and is not in the chat.",
+    messages && `These messages were not sent, and are kept nowhere else: ${messages}`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 /** Says in plain words why the end of a thread is not in its file. */
 export function cannotSave(error: unknown): unknown {
   return plainError(
