@@ -809,8 +809,8 @@ export class SessionSupervisor {
     });
   }
 
-  /** Reading for history or a preview does not mean the person saw another branch. */
   async getTranscript(sessionRef: SessionRef): Promise<SessionTranscriptItem[]> {
+    // Reading for history or a preview does not mean the person saw another branch.
     return (await this.transcriptForDisplay(sessionRef)).items;
   }
 
