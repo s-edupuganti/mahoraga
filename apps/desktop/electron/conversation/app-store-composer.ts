@@ -175,6 +175,9 @@ export const NOT_STOPPED = "Not stopped. Press Stop again.";
 
 const BEING_SENT = "This message is just being sent, so it cannot be changed any more.";
 
+const ATTACHMENTS_NOT_SAVED =
+  "The files and pictures in this box are not saved as they are now. Check that the disk has room. They are saved with the next one you add or take off, or when you quit Mahoraga.";
+
 export interface ConversationOwner {
   updateComposerDraft(
     sessionRef: SessionRef | undefined,
@@ -346,10 +349,7 @@ async function addComposerAttachments(
   const accepted = assertComposerAttachmentsAccepted(existing, attachments);
   const next = [...existing, ...accepted];
   store.conversationState.composerAttachmentsBySession.set(key, next);
-  if (store.isSelectedSession(sessionRef)) store.clearConversationError();
-  store.publishComposerAttachments(sessionRef);
-  await store.persistComposerAttachments(key, next);
-  return store.emit();
+  return saveChangedAttachments(store, sessionRef, next);
 }
 
 async function removeComposerAttachment(
@@ -366,8 +366,24 @@ async function removeComposerAttachment(
   const existing = store.conversationState.composerAttachmentsBySession.get(key) ?? [];
   const next = existing.filter((attachment) => attachment.id !== attachmentId);
   store.conversationState.composerAttachmentsBySession.set(key, next);
+  return saveChangedAttachments(store, sessionRef, next);
+}
+
+/** The box shows the change, and it is sent like this, also when it cannot be saved. */
+async function saveChangedAttachments(
+  store: ComposerStore,
+  sessionRef: SessionRef,
+  attachments: readonly ComposerAttachment[],
+): Promise<DesktopAppState> {
+  takeMessageAway(store, sessionRef);
+  showMessageTaken(store, sessionRef);
   store.publishComposerAttachments(sessionRef);
-  await store.persistComposerAttachments(key, next);
+  try {
+    await store.persistComposerAttachments(sessionKey(sessionRef), attachments);
+  } catch (error) {
+    console.error("[composer] saving the attachments in the box failed", error);
+    return store.withSessionError(sessionRef, ATTACHMENTS_NOT_SAVED);
+  }
   return store.emit();
 }
 

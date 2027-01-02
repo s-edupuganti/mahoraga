@@ -413,7 +413,7 @@ for (const during of ["", ", also after a look at all threads"])
     try {
       await thread.quit();
       // Its own file is looked at while it opens, and the folder of all boxes with all threads.
-      await thread.hold(`^stat .*${thread.target.sessionId}|^readdir .*attachments$`);
+      await thread.hold(`^stat .*${thread.target.sessionId}|^readdir .*attachments( |$)`);
       await thread.start();
       await thread.isOpening();
       let looked = Promise.resolve();

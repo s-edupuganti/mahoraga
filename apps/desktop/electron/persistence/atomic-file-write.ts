@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 const writeQueueByPath = new Map<string, Promise<void>>();
 
@@ -43,7 +43,8 @@ export async function writeFileAtomicQueued(
       }
       await fsyncDir(dir);
     }
-    const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+    // Without the name of the file, which can be as long as the system allows.
+    const tmpPath = join(dir, `${randomUUID()}.tmp`);
 
     try {
       const handle = await open(tmpPath, "w");

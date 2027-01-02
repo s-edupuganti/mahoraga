@@ -173,3 +173,25 @@ test("the model chosen for the screen is kept", async () => {
   await writePersistedUiState(path, { screenModel });
   expect((await readPersistedUiState(path)).screenModel).toEqual(screenModel);
 });
+
+test("a thinking level of Pi that is not known here does not keep the rest from being saved", async () => {
+  const path = join(await mkdtemp(join(tmpdir(), "ui-state-level-")), "ui-state.json");
+  const settings = { defaultProvider: "eyes", enabledModelPatterns: ["eyes/*"] };
+  const save = (defaultThinkingLevel: string) =>
+    writePersistedUiState(path, {
+      composerDraft: "kept",
+      appGlobalModelSettings: {
+        ...settings,
+        defaultThinkingLevel: defaultThinkingLevel as "high",
+      },
+    });
+  await save("ultra");
+  const saved = await readPersistedUiState(path);
+  expect(saved.composerDraft).toBe("kept");
+  expect(saved.appGlobalModelSettings).toEqual(settings);
+  await save("high");
+  expect((await readPersistedUiState(path)).appGlobalModelSettings).toEqual({
+    ...settings,
+    defaultThinkingLevel: "high",
+  });
+});

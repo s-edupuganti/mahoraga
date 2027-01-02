@@ -1,7 +1,13 @@
-import { readdir, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { readdir, rename, unlink } from "node:fs/promises";
+import { join, relative, sep } from "node:path";
 import { readJsonWithBackup, writeFileAtomicQueued } from "./atomic-file-write";
 import type { ComposerAttachment } from "../../contracts/desktop-state";
+
+/** The system allows 255, and a damaged file that is kept beside has 50 more than its key. */
+const LONGEST_NAME = 205;
+/** At the end of a folder's name. No encoded key has it, so no file can have the same name. */
+const GOES_ON = "+";
 
 export class AttachmentStore {
   private readonly rootDir: string;
@@ -37,9 +43,12 @@ export class AttachmentStore {
 
   /** Also those of which only the backup is left, after the app ended while it repaired a file. */
   async listKeys(): Promise<string[]> {
-    let entries: string[];
+    let names: string[];
     try {
-      entries = await readdir(this.rootDir);
+      const entries = await readdir(this.rootDir, { recursive: true, withFileTypes: true });
+      names = entries
+        .filter((entry) => !entry.isDirectory())
+        .map(({ parentPath, name }) => relative(this.rootDir, join(parentPath, name)));
     } catch (error) {
       if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT")
         return [];
@@ -47,8 +56,8 @@ export class AttachmentStore {
     }
 
     const keys = new Set<string>();
-    for (const name of entries) {
-      const encodedKey = /^(.*)\.json(?:\.bak)?$/.exec(name)?.[1];
+    for (const name of names) {
+      const encodedKey = /^(.*)\.json(?:\.bak)?$/.exec(name.replaceAll(GOES_ON + sep, ""))?.[1];
       if (encodedKey === undefined) {
         continue;
       }
@@ -67,15 +76,19 @@ export class AttachmentStore {
   }
 
   async remove(sessionKey: string): Promise<void> {
+    const path = this.filePath(sessionKey);
+    const { corrupted, recovered } = await readJsonWithBackup(path);
     // Never prune an entry whose contents we cannot understand.
-    if ((await readJsonWithBackup(this.filePath(sessionKey))).corrupted) {
+    if (corrupted && !recovered) {
       throw new Error(
-        `Cannot prune corrupt saved attachments at ${this.filePath(sessionKey)}; original data was retained.`,
+        `Cannot prune corrupt saved attachments at ${path}; original data was retained.`,
       );
     }
     await this.read(sessionKey);
-    await this.unlinkIfPresent(this.filePath(sessionKey));
-    await this.unlinkIfPresent(`${this.filePath(sessionKey)}.bak`);
+    // The backup told what was in a damaged one, which is kept beside as when it is written anew.
+    if (corrupted) await rename(path, `${path}.corrupt.${randomUUID()}`);
+    else await this.unlinkIfPresent(path);
+    await this.unlinkIfPresent(`${path}.bak`);
   }
 
   private async unlinkIfPresent(path: string): Promise<void> {
@@ -92,8 +105,11 @@ export class AttachmentStore {
     }
   }
 
+  /** A key has the path of its folder in it. One too long for a name goes on in folders. */
   private filePath(sessionKey: string): string {
-    return join(this.rootDir, `${encodeURIComponent(sessionKey)}.json`);
+    const name = encodeURIComponent(sessionKey);
+    const parts = name.match(new RegExp(`.{1,${LONGEST_NAME}}`, "g")) ?? [];
+    return `${join(this.rootDir, parts.join(GOES_ON + sep))}.json`;
   }
 }
 
