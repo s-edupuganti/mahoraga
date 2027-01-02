@@ -3097,14 +3097,16 @@ export class DesktopAppStore {
       return;
     }
 
+    const { items, markSeen } = await this.driver.transcriptForDisplay(sessionRef);
     const transcript = timelineFromDriverTranscript(
-      await this.driver.getTranscript(sessionRef),
+      items,
       extensionToolLabels(this.runtimeByWorkspace.get(sessionRef.workspaceId)),
     );
     // Somebody else was faster, and what is shown can be newer than this by now.
     if (this.sessionState.loadedTranscriptKeys.has(key)) return;
     this.sessionState.loadedTranscriptKeys.add(key);
     this.sessionState.transcriptCache.set(key, transcript);
+    markSeen();
     await this.recordSelectedTranscriptFileStat(sessionRef);
   }
 
@@ -3112,7 +3114,7 @@ export class DesktopAppStore {
     const key = sessionKey(sessionRef);
     const { transcriptCache, rowsOnTheirWay, runningSinceBySession } = this.sessionState;
     const before = transcriptCache.get(key);
-    const rows = await this.driver.getTranscript(sessionRef);
+    const { items, markSeen } = await this.driver.transcriptForDisplay(sessionRef);
     if (source === "focus") {
       // Pi can write our message before the running event reaches us. A whole turn can
       // even finish during the read. In either case leave the rows and file baseline alone.
@@ -3120,7 +3122,7 @@ export class DesktopAppStore {
       if (runningSinceBySession.has(key) || transcriptCache.get(key) !== before) return;
     }
     const transcript = timelineFromDriverTranscript(
-      rows,
+      items,
       extensionToolLabels(this.runtimeByWorkspace.get(sessionRef.workspaceId)),
     );
     // As with transcriptReplaced, a message shown while its thread opens may not be on disk yet.
@@ -3131,6 +3133,7 @@ export class DesktopAppStore {
     }
     this.sessionState.loadedTranscriptKeys.add(key);
     transcriptCache.set(key, transcript);
+    markSeen();
     await this.recordSelectedTranscriptFileStat(sessionRef);
     this.publishSelectedTranscriptFor(sessionRef);
   }

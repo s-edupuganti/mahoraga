@@ -43,10 +43,11 @@ async function openThread(t: TestContext, extension?: Parameters<typeof setUp>[1
   const file = await thread.file();
   const heard: SessionDriverEvent[] = [];
   thread.hear((event) => void heard.push(event));
-  const shown = async () =>
-    (await thread.driver().getTranscript(ref)).flatMap((item) =>
-      item.kind === "message" ? [item.text] : [],
-    );
+  const shown = async () => {
+    const { items, markSeen } = await thread.driver().transcriptForDisplay(ref);
+    markSeen();
+    return items.flatMap((item) => (item.kind === "message" ? [item.text] : []));
+  };
   return {
     ...thread,
     heard,
@@ -239,6 +240,8 @@ await test("another branch is told first, unless it was shown already", async (t
     );
     other.says("two, otherwise", "Answer there");
     const there = [...HERE, "two, otherwise", "Answer there"];
+    // Reading history for a fork title or discarding a slow read does not show that branch.
+    await thread.driver().getTranscript(thread.ref);
     if (isShown) assert.deepEqual(await thread.shown(), there);
     else assert.match(await thread.sending("three"), ELSEWHERE);
     assert.equal(thread.asked.length, 2);

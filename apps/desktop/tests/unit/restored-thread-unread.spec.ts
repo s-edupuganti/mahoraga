@@ -260,9 +260,9 @@ test("focus does not replace an answer that arrived during the transcript read",
     const stats = started["selectedTranscriptFileStats"];
     stats.delete(key);
     const driver = started["driver"];
-    const read = driver.getTranscript.bind(driver);
-    driver.getTranscript = async (ref) => {
-      driver.getTranscript = read;
+    const read = driver.transcriptForDisplay.bind(driver);
+    driver.transcriptForDisplay = async (ref) => {
+      driver.transcriptForDisplay = read;
       const old = await read(ref);
       await started.submitComposer(thread, "Water the garden");
       await events.get(key);
@@ -305,14 +305,17 @@ test("a branch read on focus but never shown still warns before sending", async 
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     const driver = started["driver"];
-    const read = driver.getTranscript.bind(driver);
-    driver.getTranscript = async (ref) => {
-      driver.getTranscript = read;
+    const read = driver.transcriptForDisplay.bind(driver);
+    driver.transcriptForDisplay = async (ref) => {
+      driver.transcriptForDisplay = read;
       const rows = await read(ref);
       release();
       return rows;
     };
-    events.set(key, held.then(() => started.tellThread(thread, "Notice")));
+    events.set(
+      key,
+      held.then(() => started.tellThread(thread, "Notice")),
+    );
     await started["reloadSelectedTranscriptIfChangedOnFocus"](thread.workspaceId);
     const shown = async () =>
       (await started.getSelectedTranscript())?.transcript.flatMap((row) =>
