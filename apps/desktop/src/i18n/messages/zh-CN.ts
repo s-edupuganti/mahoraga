@@ -6,6 +6,15 @@ import type { Messages } from "./en";
  * `pnpm i18n:check zh-CN` lists what is still untranslated.
  */
 export const zhCN: Partial<Messages> = {
+  "copy.button": "复制",
+  "copy.copied": "已复制",
+  "copy.notCopied": "未复制",
+  "copy.answer": "复制回答",
+  "copy.answerCopied": "已复制回答",
+  "copy.answerNotCopied": "无法复制回答",
+  "copy.code": "复制代码",
+  "copy.codeCopied": "已复制代码",
+  "copy.codeNotCopied": "无法复制代码",
   "models.enabledCount": "{enabled} / {total}",
   "models.count": "{count} 个模型",
   "providers.manageKey": "管理 API 密钥",
