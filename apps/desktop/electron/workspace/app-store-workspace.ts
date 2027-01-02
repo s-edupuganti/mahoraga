@@ -44,6 +44,7 @@ type WorkspaceDriver = Pick<
   | "forkSession"
   | "generateThreadTitle"
   | "getTranscript"
+  | "isWorkspaceAtWork"
   | "removeWorkspace"
   | "renameSession"
   | "renameWorkspace"

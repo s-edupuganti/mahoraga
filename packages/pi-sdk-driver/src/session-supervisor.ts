@@ -799,6 +799,18 @@ export class SessionSupervisor {
     });
   }
 
+  /** Whether a thread of this project works, waits for an answer, gets a message or is opening. */
+  isWorkspaceAtWork(workspaceId: WorkspaceId): boolean {
+    return (
+      [...this.records.values()].some(
+        (record) => record.ref.workspaceId === workspaceId && isAtWork(record),
+      ) ||
+      [...this.ensureRecordInFlight.keys()].some(
+        (key) => key.slice(0, key.lastIndexOf(":")) === workspaceId,
+      )
+    );
+  }
+
   async removeWorkspace(workspaceId: WorkspaceId): Promise<void> {
     await this.runWorkspaceMutation(workspaceId, async () => {
       const records = () =>
@@ -1201,19 +1213,7 @@ export class SessionSupervisor {
     // fail) before the checks below; nothing awaits between the last one and the checks.
     for (let write; (write = this.stopMarkWrites.get(sessionKey(record.ref)));) await write;
     const session = this.requireSession(record);
-    if (
-      isRecordBusy(record) ||
-      record.runAwaitingSettle ||
-      record.status !== "idle" ||
-      record.eventsWaiting > 0 ||
-      record.queuedMessages.length > 0 ||
-      record.queuedStartScheduled ||
-      record.sendsSettling > 0 ||
-      record.queueStepsPending > 0 ||
-      session.pendingMessageCount > 0 ||
-      record.startingQueuedMessage ||
-      record.pendingHostUiRequests.size > 0
-    ) {
+    if (isAtWork(record) || record.status !== "idle" || record.queuedMessages.length > 0) {
       throw new Error(
         "The thread is running, waiting, or has queued messages; it was not archived.",
       );
@@ -4915,6 +4915,22 @@ function isBeingContinued(record: ManagedSessionRecord): boolean {
 /** Asked anew after each wait, for it can have been removed meanwhile. */
 function isRemoved(record: ManagedSessionRecord): boolean {
   return record.closed === "removed";
+}
+
+/** Busy, about to be, or waiting for an answer. Messages that a person has to send do not count. */
+function isAtWork(record: ManagedSessionRecord): boolean {
+  return (
+    isRecordBusy(record) ||
+    record.runAwaitingSettle ||
+    record.status === "running" ||
+    record.eventsWaiting > 0 ||
+    record.queuedStartScheduled ||
+    record.sendsSettling > 0 ||
+    record.queueStepsPending > 0 ||
+    (record.session?.pendingMessageCount ?? 0) > 0 ||
+    record.startingQueuedMessage !== undefined ||
+    record.pendingHostUiRequests.size > 0
+  );
 }
 
 /** A turn (or the steps before it), a compaction or an extension command is running. */

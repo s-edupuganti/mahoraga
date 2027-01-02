@@ -515,6 +515,7 @@ test("Remove worktree works once the folder it was made from is no longer open",
 
   const errors: unknown[] = [];
   const removed: string[] = [];
+  let atWork: string | undefined = inUse.path;
   const owner = createWorkspaceOwner({
     initialize: async () => undefined,
     workspaceRefFromState: () => undefined,
@@ -524,8 +525,18 @@ test("Remove worktree works once the folder it was made from is no longer open",
     refreshState: async () => ({}),
     worktreeManager: manager,
     catalogStore: catalog,
-    driver: { removeWorkspace: async (id: string) => removed.push(id) },
+    driver: {
+      removeWorkspace: async (id: string) => removed.push(id),
+      isWorkspaceAtWork: (id: string) => id === atWork,
+    },
   } as never);
+
+  // Git would delete the folder under a thread that still writes there.
+  await owner.removeWorktree({ workspaceId: repo, worktreeId: inUse.worktreeId });
+  expect(errors.splice(0)).toEqual(["A thread is still working in this worktree. Stop it first."]);
+  expect(await pathExists(inUse.path)).toBe(true);
+  expect(removed).toEqual([]);
+  atWork = undefined;
 
   await owner.removeWorktree({ workspaceId: repo, worktreeId: inUse.worktreeId });
   expect(errors).toEqual([]);

@@ -141,6 +141,42 @@ for (const [name, mutate] of Object.entries(busyCases)) {
     assert.equal(f.emitted.length, 0);
   });
 }
+
+await test("a project is at work for what goes on in its threads, not for what a person left there", async () => {
+  const isAtWork = (change: (record: ReturnType<typeof fixture>["record"]) => void, id = "ws") => {
+    const f = fixture();
+    change(f.record);
+    return f.supervisor.isWorkspaceAtWork(id);
+  };
+  assert.equal(
+    isAtWork(() => undefined),
+    false,
+  );
+  for (const [name, change] of Object.entries(busyCases)) {
+    const isLeft = name === "queued follow-up" || name === "failed session";
+    assert.equal(isAtWork(change), !isLeft, name);
+    assert.equal(isAtWork(change, "another"), false, name);
+  }
+});
+
+await test("a project is at work while one of its threads is opening for a message", async () => {
+  const f = fixture();
+  let answer!: (entry: undefined) => void;
+  Object.assign((f.supervisor as unknown as { catalogs: { sessions: object } }).catalogs.sessions, {
+    getSession: () => new Promise((resolve) => (answer = resolve)),
+  });
+  const sending = f.supervisor.sendUserMessage(
+    { workspaceId: "ws", sessionId: "not-open-yet" },
+    { text: "go on" },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.supervisor.isWorkspaceAtWork("ws"), true);
+  assert.equal(f.supervisor.isWorkspaceAtWork("another"), false);
+  answer(undefined);
+  await assert.rejects(sending, /not in the catalog/);
+  assert.equal(f.supervisor.isWorkspaceAtWork("ws"), false);
+});
+
 await test("idle archive checks after awaiting session loading, not an earlier idle snapshot", async () => {
   const f = fixture();
   const promise = f.supervisor.archiveSessionIfIdle(f.record.ref);

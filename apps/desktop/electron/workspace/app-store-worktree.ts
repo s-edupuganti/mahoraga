@@ -102,6 +102,11 @@ export async function removeWorktree(
     if (!rootWorkspace) {
       return store.withError(`Unknown workspace: ${input.workspaceId}`);
     }
+    // Before Git, which deletes the folder under whatever still writes there.
+    if (worktree?.path && store.driver.isWorkspaceAtWork(worktree.path)) {
+      return store.withError("A thread is still working in this worktree. Stop it first.");
+    }
+
     await store.worktreeManager.removeWorktree(rootWorkspace, input.worktreeId);
     if (worktree?.path) {
       await store.driver.removeWorkspace(worktree.path).catch(() => undefined);
