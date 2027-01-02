@@ -455,7 +455,7 @@ export const zhCN: Partial<Messages> = {
   "timeline.held.not-run": "未执行",
   "timeline.unanswered": "此消息没有保存回答。",
   "timeline.stoppedAnswer": "回答已在此处停止。",
-  "queued.notSent": "未发送，因为 Mahoraga 在此之前已关闭。",
+  "queued.notSent": "未发送，因为智能体已停止或 Mahoraga 已关闭。请发送或删除。",
   "queued.unsure": "Mahoraga 在发送此消息时关闭，因此不知道它是否已发送。再次发送前请先检查。",
   "queued.send": "发送",
   "sidebar.unsent": "此会话中有消息在等待，直到你发送或删除它们。",

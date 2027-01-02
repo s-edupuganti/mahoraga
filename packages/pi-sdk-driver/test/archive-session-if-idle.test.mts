@@ -20,6 +20,7 @@ function fixture() {
     queuedStartRecheck: false,
     sendsSettling: 0,
     queueStepsPending: 0,
+    stops: 0,
     piQueueSync: Promise.resolve() as Promise<unknown>,
     reloadInFlight: undefined as Promise<void> | undefined,
     reloadPending: false,

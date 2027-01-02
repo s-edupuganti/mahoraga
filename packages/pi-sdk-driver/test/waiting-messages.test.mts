@@ -208,7 +208,7 @@ for (const reopens of [false, true])
   });
 
 await test("what is written after a Stop is sent, also when the turn takes long to end", async (t) => {
-  const { queue, stop, answer, second, whenSaved, asked } = await working(t);
+  const { queue, stop, answer, second, whenSaved, asked, waiting } = await working(t);
   await queue("A", { id: "a" });
   // The end of the turn reaches the app late.
   whenSaved(() => new Promise((resolve) => setTimeout(resolve, 50)));
@@ -218,25 +218,33 @@ await test("what is written after a Stop is sent, also when the turn takes long 
   await Promise.all([stopped, second]);
   await until(() => asked.length === 3);
   assert.deepEqual(asked.at(-1), ["First", "Second", "B"]);
+  // What waited before it still does.
+  await until(() => waiting().length === 1);
+  assert.deepEqual(waiting(), ["A"]);
 });
 
 await test("a Stop leaves the message that a person is changing, and does not send it", async (t) => {
-  const { queue, hold, letGo, stop, answer, second, idle, asked, waiting } = await working(t);
+  const { queue, hold, letGo, stop, answer, second, idle, asked, waiting, ...thread } =
+    await working(t);
   await queue("A", { id: "a" });
   await queue("B", { id: "b" });
   await hold("a");
   const stopped = stop();
   answer.release();
   await Promise.all([stopped, second]);
-  assert.deepEqual(waiting(), ["A"]);
+  assert.deepEqual(waiting(), ["A", "B"]);
   assert.equal((await letGo("a"))?.text, "A");
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(asked.length, 2);
+  // Nor does it go along with something else, as they left it as it was.
+  const left = () => thread.snapshot()?.queuedMessages?.map(({ leftOver }) => leftOver);
+  await until(() => left()?.[0] === "notSent");
+  assert.deepEqual(left(), ["notSent", "notSent"]);
   await queue("A, changed", { id: "a" });
   await until(() => asked.length === 3);
   await idle();
   assert.deepEqual(asked.at(-1), ["First", "Second", "A, changed"]);
-  assert.deepEqual(waiting(), []);
+  assert.deepEqual(waiting(), ["B"]);
 });
 
 await test("a waiting message is not sent to another thread that an extension opens instead", async (t) => {
@@ -279,14 +287,16 @@ await test("a message that an extension takes for itself waits no more, nor does
   await until(idle);
 });
 
-await test("a Stop works, and tells what waits no longer, also while nothing can be saved", async (t) => {
-  const { queue, waiting, stop, answer, second, whenSaved, snapshot } = await working(t);
+await test("a Stop works, and tells that what waited was not sent, also while nothing can be saved", async (t) => {
+  const { queue, stop, answer, second, whenSaved, snapshot } = await working(t);
   await queue("A", { id: "a" });
   whenSaved(noRoom);
   const stopping = stop();
   answer.release();
   await Promise.all([stopping, second]);
-  await until(() => snapshot()?.status === "idle" && waiting().length === 0);
+  await until(
+    () => snapshot()?.status === "idle" && snapshot()?.queuedMessages?.[0]?.leftOver === "notSent",
+  );
   whenSaved(async () => undefined);
 });
 
@@ -303,4 +313,9 @@ await test("a waiting message that could not be sent is not lost when a Stop com
   assert.deepEqual(thread.waiting(), ["A"]);
   assert.equal(thread.asked.length, 2);
   assert.deepEqual(thread.said(), ["First", "Answer 1", "Second", "Answer 2"]);
+  // The person stopped it, so it does not go along with what they send next either.
+  assert.equal(await thread.send("Third"), "sent");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(thread.asked.at(-1), ["First", "Second", "Third"]);
+  assert.equal(thread.snapshot()?.queuedMessages?.[0]?.leftOver, "notSent");
 });

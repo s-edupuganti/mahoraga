@@ -175,7 +175,8 @@ export const en = {
   "timeline.held.not-run": "Not run",
   "timeline.unanswered": "No answer was saved for this message.",
   "timeline.stoppedAnswer": "The answer was stopped here.",
-  "queued.notSent": "Not sent, because Mahoraga closed before.",
+  "queued.notSent":
+    "Not sent, because the agent was stopped or Mahoraga closed. Send it or delete it.",
   "queued.unsure":
     "Mahoraga closed while this was being sent, so it is not known whether it was. Check before you send it again.",
   "queued.send": "Send",

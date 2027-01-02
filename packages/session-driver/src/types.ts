@@ -37,8 +37,8 @@ export interface SessionQueuedMessage {
   /** A person is changing it. It keeps its place, and is not sent before they are done. */
   readonly held?: true;
   /**
-   * The app closed before it was sent, so it waits for a person to send it. "unsure" when it was on
-   * its way then, and nothing tells whether the model got it.
+   * The run was stopped or the app closed before it was sent, so it waits for a person to send it.
+   * "unsure" when it was on its way as the app closed, and nothing tells whether the model got it.
    */
   readonly leftOver?: "notSent" | "unsure";
 }
@@ -257,7 +257,10 @@ export interface QueuedMessageStartedEvent extends SessionEventBase {
   readonly message: SessionQueuedMessage;
 }
 
-/** It could not be sent after it started, and waits in the queue again, for a turn of its own. */
+/**
+ * It is not sent, whatever its row says: it could not be after it started, or a Stop came first. It
+ * waits in the queue.
+ */
 export interface QueuedMessageReturnedEvent extends SessionEventBase {
   readonly type: "queuedMessageReturned";
   readonly message: SessionQueuedMessage;
