@@ -203,7 +203,10 @@ const FILE_ASKS = [
 function scriptFiles({ messages, toolNames }: ScriptedChatRequest): ScriptedReply {
   if (!toolNames.includes("bash")) return { text: "Thread title" };
   const last = messages.at(-1);
-  if (last?.role === "tool") return { text: "Done with that." };
+  if (last?.role === "tool") {
+    const step = messages.filter(({ role }) => role === "tool").length;
+    return { text: `Done with step ${step}.` };
+  }
   return FILE_ASKS.find(({ ask }) => last?.content.includes(ask))?.call ?? { text: "ok" };
 }
 
@@ -219,7 +222,7 @@ test("a question about a file says what happens to it and shows the text", async
     const box = dialog.locator(".extension-dialog__step code");
     const yes = dialog.getByTestId("extension-dialog-confirm");
 
-    for (const { ask, words, box: text, picture } of FILE_ASKS) {
+    for (const [index, { ask, words, box: text, picture }] of FILE_ASKS.entries()) {
       await test.step(ask, async () => {
         if (text === WRAPPED_TEXT) {
           await harness.electronApp.evaluate(({ BrowserWindow }) => {
@@ -254,21 +257,17 @@ test("a question about a file says what happens to it and shows the text", async
         }
         await yes.click();
         await expect(dialog).toHaveCount(0);
-        // A short window keeps only the latest rows in the DOM. Count all replies in the thread.
+        // Older rows can leave the DOM. Check the whole sequence and the newest visible reply.
         await expect
-          .poll(
-            async () =>
-              (await getSelectedTranscript(window))?.transcript.filter(
-                (row) =>
-                  row.kind === "message" &&
-                  row.role === "assistant" &&
-                  row.text === "Done with that.",
-              ).length,
+          .poll(async () =>
+            (await getSelectedTranscript(window))?.transcript.flatMap((row) =>
+              row.kind === "message" && row.role === "assistant" ? [row.text] : [],
+            ),
           )
-          .toBe(FILE_ASKS.findIndex((entry) => entry.ask === ask) + 1);
+          .toEqual(FILE_ASKS.slice(0, index + 1).map((_, n) => `Done with step ${n + 1}.`));
         await expect(
           window.getByTestId("transcript").locator(".timeline-item--assistant").last(),
-        ).toContainText("Done with that.");
+        ).toContainText(`Done with step ${index + 1}.`);
       });
     }
     expect(await readFile(join(workspace, "list.txt"), "utf8")).toBe(LONG_TEXT);
