@@ -364,6 +364,38 @@ for (const [when, way] of [
     assert.deepEqual(thread.left(), aside("B"));
   });
 
+for (const when of ["kept", "saved"] as const)
+  await test(`a correction that is being ${when} until the stopped turn is over starts none of its own`, async (t) => {
+    const busy = pause(t);
+    const seen: string[] = [];
+    const thread = await working(t, (pi) => {
+      pi.on("input", ({ text }) => {
+        seen.push(text);
+        return undefined;
+      });
+    });
+    if (when === "saved") thread.whenSaved(busy.here);
+    const sent = thread.driver().sendUserMessage(thread.ref, {
+      text: "B",
+      deliverAs: "steer",
+      ...(when === "kept" ? { onKept: () => busy.here() } : {}),
+    });
+    await busy.arrived;
+    if (when === "saved") thread.whenSaved(async () => undefined);
+    await thread.stopNow();
+    await thread.idle();
+    busy.release();
+    await sent;
+    await rest();
+    assert.equal(thread.asked.length, 2);
+    // An extension could do work of its own with it.
+    assert.equal(seen.includes("B"), false);
+    assert.deepEqual(thread.left(), aside("B"));
+    assert.equal(await thread.send("Third"), "sent");
+    await rest();
+    assert.deepEqual(thread.asked.at(-1), ["First", "Second", "Third"]);
+  });
+
 await test("a correction that an extension still looks at when a Stop comes waits, and does not go out", async (t) => {
   const looking = pause(t);
   const thread = await working(t, (pi) => {

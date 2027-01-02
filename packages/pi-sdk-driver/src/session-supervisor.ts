@@ -1404,7 +1404,10 @@ export class SessionSupervisor {
     input: SendInput,
     isExtensionCommand: boolean,
   ): Promise<void> {
-    const isQueuedMessage = session.isStreaming && !isExtensionCommand && Boolean(input.deliverAs);
+    // A correction to a turn that was stopped since starts none of its own. It waits.
+    const isStopped = () => record.stops !== input.stops;
+    const isQueuedMessage =
+      !isExtensionCommand && Boolean(input.deliverAs) && (session.isStreaming || isStopped());
     const runId = isQueuedMessage || isExtensionCommand ? undefined : crypto.randomUUID();
     if (!isQueuedMessage && !isExtensionCommand) {
       record.cancellationRequested = false;
@@ -1467,23 +1470,22 @@ export class SessionSupervisor {
           new Error(
             "Session finished streaming before the queued message could be delivered. Retry to send it as a new turn.",
           );
-        if (!session.isStreaming) throw finished();
+        if (!session.isStreaming && !isStopped()) throw finished();
         // Added to pi's queue as it is, in a queue step so it can't interleave with a change.
         const entry = queuedMessageFromInput(input, record.updatedAt);
         let queued = false;
         await this.queueStep(record, async (current) => {
-          if (!current.isStreaming) throw finished();
-          const isStopped = record.stops !== input.stops;
-          if (isStopped) this.stoppedMessages.add(entry);
+          if (!current.isStreaming && !isStopped()) throw finished();
+          if (isStopped()) this.stoppedMessages.add(entry);
           this.setWaiting(record, [...record.queuedMessages, entry]);
           try {
-            await this.giveToPi(current, entry);
+            if (this.maySendNow(entry)) await this.giveToPi(current, entry);
           } catch (error) {
             this.forgetMessage(record, entry);
             throw error;
           }
           // What the Stop itself does to the queue can be over by now.
-          if (isStopped) this.setStoppedAside(record);
+          this.setStoppedAside(record);
           queued = true;
         });
         // The step is skipped when the session closed while it waited.
