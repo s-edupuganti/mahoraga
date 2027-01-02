@@ -2733,6 +2733,15 @@ export class DesktopAppStore {
         workspaceId: this.state.selectedWorkspaceId,
         sessionId: this.state.selectedSessionId,
       };
+      const titles = () =>
+        new Map(
+          this.state.workspaces.flatMap(({ id, sessions }) =>
+            sessions.map(
+              (each) => [sessionKey({ workspaceId: id, sessionId: each.id }), each.title] as const,
+            ),
+          ),
+        );
+      const titlesBefore = titles();
       const [workspacesSnapshot, sessionsSnapshot] = await Promise.all([
         this.driver.listWorkspaces(),
         this.driver.listSessions(),
@@ -2776,14 +2785,18 @@ export class DesktopAppStore {
       }
 
       // What a thread does is what its news told. The list that was read above can be ahead of the
-      // last steps of a run, or older than its end.
-      const currentWorkspaces = () =>
-        buildWorkspaceRecords(
+      // last steps of a run, or older than its end. It is also older than a name given since.
+      const currentWorkspaces = () => {
+        const titlesNow = titles();
+        return buildWorkspaceRecords(
           workspacesSnapshot.workspaces,
           worktreeEntries,
           sessionsSnapshot.sessions.map((entry) => {
-            const status = this.sessionState.statusBySession.get(sessionKey(entry.sessionRef));
-            return status ? { ...entry, status } : entry;
+            const key = sessionKey(entry.sessionRef);
+            const status = this.sessionState.statusBySession.get(key) ?? entry.status;
+            const title = titlesNow.get(key);
+            const isRenamed = title !== undefined && title !== titlesBefore.get(key);
+            return { ...entry, status, title: isRenamed ? title : entry.title };
           }),
           this.sessionState.transcriptCache,
           this.sessionState.runningSinceBySession,
@@ -2793,6 +2806,7 @@ export class DesktopAppStore {
           this.sessionState.pinnedAtBySession,
           this.sessionState.runMetricsBySession,
         );
+      };
       const workspaces = currentWorkspaces();
       const worktreesByWorkspace = buildWorktreeRecords(
         workspacesSnapshot.workspaces,
