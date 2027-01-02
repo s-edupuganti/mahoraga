@@ -31,9 +31,7 @@ test("threads are there although the saved attachments of a deleted one are dama
     window = await app.firstWindow();
     await expect(window.getByRole("button", { name: /Still there/ }).first()).toBeVisible();
     await expect(window.getByTestId("startup-diagnostics")).toHaveCount(0);
-    expect(await readdir(attachments)).toEqual([
-      expect.stringContaining(`${gone}.corrupt.`),
-    ]);
+    expect(await readdir(attachments)).toEqual([expect.stringContaining(`${gone}.corrupt.`)]);
   } finally {
     await app.close();
   }
