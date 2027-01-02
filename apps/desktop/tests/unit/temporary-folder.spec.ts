@@ -176,6 +176,10 @@ test.describe("a folder stays", () => {
       pretendSame(path, 1n);
       return { why: "it is another folder", kept: join(path, "theirs") };
     },
+    "when only its number tells that it is another one": (path) => {
+      pretendStats((at, stats) => at === path && (stats.ino += 1n));
+      return { why: "it is another folder" };
+    },
     "when it is on another disk": (path) => {
       pretendStats((at, stats) => at === path && (stats.dev += 1n));
       return { why: "it is another folder" };
@@ -458,9 +462,10 @@ test("every folder that a spec makes before all its tests is a shared one", () =
   const specs = readdirSync(tests, { recursive: true, encoding: "utf8" })
     .filter((name) => name.endsWith(".spec.ts") && !name.endsWith("temporary-folder.spec.ts"))
     .map((name) => ({ name, text: read(tests, name) }));
+  const makes = /\b(?:make\w*(?:Dir|Workspace)|temporaryFolder)\(.*/g;
   const wrong = specs.flatMap(({ name, text }) =>
     [...text.matchAll(/^( *)test\.beforeAll\([\s\S]*?^\1\}\);/gm)]
-      .flatMap(([block]) => block.match(/\b(?:make\w*(?:Dir|Workspace)|temporaryFolder)\(.*/g) ?? [])
+      .flatMap(([block]) => block.match(makes) ?? [])
       .filter((call) => !call.includes("sharedFolder"))
       .map((call) => `${name}: ${call}`),
   );

@@ -1,6 +1,6 @@
 // Temporary folders for tests, which go again at the end of the process that made them, once their
-// tests have passed. A failed test keeps its folders, because people look into them. A run that is
-// killed leaves its folders too. PI_APP_TEST_KEEP_FOLDERS=1 keeps all of them.
+// tests have passed. A failed test keeps its folders, because people look into them. A process
+// that is cut off leaves its folders too. PI_APP_TEST_KEEP_FOLDERS=1 keeps all of them.
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { rmdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
