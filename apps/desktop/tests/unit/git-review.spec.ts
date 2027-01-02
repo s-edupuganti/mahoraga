@@ -537,7 +537,7 @@ test("Uncommitted counts staged additions before the first commit", async () => 
 });
 
 test("a folder without Git says so in plain words, and git is not asked", async () => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-gui-git-review-test-"));
+  const cwd = temporaryFolder("pi-gui-git-review-test-");
   const said: string[] = [];
   const review = await createGitReview(cwd, { kind: "uncommitted" }, {}, (text) => said.push(text));
   expect(review).toEqual({

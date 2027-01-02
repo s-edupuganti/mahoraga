@@ -938,7 +938,7 @@ test("a Freefall step that Stop ends may have done something", async () => {
 });
 
 test("the screen model cannot save a picture to a file, where the chat's model could read it", async () => {
-  const path = join(await mkdtemp(join(tmpdir(), "screen-file-")), "screen.png");
+  const path = join(temporaryFolder("screen-file-"), "screen.png");
   const file = { screenshot_out_file: path };
   for (const step of [
     builtIn("get_desktop_state", file),
