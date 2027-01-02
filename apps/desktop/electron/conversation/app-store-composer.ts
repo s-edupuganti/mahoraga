@@ -56,6 +56,7 @@ type ConversationMutableState = Pick<
   | "composerDraftsBySession"
   | "loadedTranscriptKeys"
   | "messagesOnTheirWay"
+  | "rowsOnTheirWay"
   | "boxChangesBySession"
   | "sessionCommandsBySession"
   | "sessionConfigBySession"
@@ -140,11 +141,22 @@ interface ConversationOwnerHost {
   ): void;
   getQueuedComposerEditState(sessionRef: SessionRef): QueuedComposerEditState | undefined;
   reloadTranscriptFromDriver(sessionRef: SessionRef): Promise<void>;
+  /** Ends once all that a thread has told so far is shown. */
+  newsShown(sessionRef: SessionRef): Promise<void>;
   publishSelectedTranscriptFor(sessionRef: SessionRef): void;
   clearPendingAutoTitle(sessionRef: SessionRef): void;
 }
 
-type ComposerStore = ConversationOwnerHost;
+interface StartingTurn {
+  /** Ends once the app shows that the thread works, or that did not happen. */
+  readonly running: Promise<void>;
+  began(): void;
+}
+
+interface ComposerStore extends ConversationOwnerHost {
+  /** Threads that were sent a message, until the app shows that they work on it. */
+  readonly starting: Map<string, StartingTurn>;
+}
 
 /** Also for a message that does not come from the thread's own page, such as an agent's. */
 export interface ThreadSubmitOptions extends SubmitOptions {
@@ -196,6 +208,8 @@ export interface ConversationOwner {
   /** For quitting: what is on its way either reached its thread by now or is in its box again. */
   stopSending(): Promise<void>;
   composerSubmitNeedsSenderView(sessionRef: SessionRef | undefined, textInput: string): boolean;
+  /** To be told once the app shows that a thread works. */
+  noteRunning(sessionRef: SessionRef): void;
   /**
    * Runs an extension command for a card button. It is not a user message: nothing is added
    * to the thread or taken from the composer, and the driver refuses anything that is not an
@@ -237,7 +251,8 @@ export interface ConversationOwner {
   ): Promise<string | undefined>;
 }
 
-export function createConversationOwner(store: ConversationOwnerHost): ConversationOwner {
+export function createConversationOwner(host: ConversationOwnerHost): ConversationOwner {
+  const store: ComposerStore = { ...host, starting: new Map() };
   return {
     updateComposerDraft: (sessionRef, draft, seen) =>
       updateComposerDraft(store, sessionRef, draft, seen),
@@ -256,6 +271,7 @@ export function createConversationOwner(store: ConversationOwnerHost): Conversat
     returnToBox: (sessionRef, { text, attachments }, error) =>
       returnToBox(store, sessionRef, text, attachments, error),
     stopSending: () => stopSending(store),
+    noteRunning: (sessionRef) => store.starting.get(sessionKey(sessionRef))?.began(),
     runExtensionCommand: (sessionRef, command) => runExtensionCommand(store, sessionRef, command),
     composerSubmitNeedsSenderView: (sessionRef, text) =>
       sessionRef
@@ -513,11 +529,7 @@ async function submitComposer(
 ): Promise<SubmittedState> {
   await store.initialize();
   const text = textInput.trim();
-  const attachments = sessionRef
-    ? attachmentsWithRoom(
-        store.conversationState.composerAttachmentsBySession.get(sessionKey(sessionRef)) ?? [],
-      ).inBox
-    : [];
+  const attachments = sessionRef ? attachmentsToSend(store, sessionRef) : [];
   if (!text && attachments.length === 0) {
     return store.emit();
   }
@@ -529,6 +541,21 @@ async function submitComposer(
   }
 
   return submitComposerToSession(store, sessionRef, textInput, attachments, options);
+}
+
+/** What is in the box, but for what goes with a message that is on its way from there already. */
+function attachmentsToSend(
+  store: ComposerStore,
+  sessionRef: SessionRef,
+): readonly ComposerAttachment[] {
+  const { composerAttachmentsBySession: boxes, messagesOnTheirWay } = store.conversationState;
+  const key = sessionKey(sessionRef);
+  const leaving = [...messagesOnTheirWay]
+    .filter((message) => sessionKey(message.sessionRef) === key)
+    .flatMap((message) => message.attachments);
+  return attachmentsWithRoom(
+    (boxes.get(key) ?? []).filter(({ id }) => !leaving.some((each) => each.id === id)),
+  ).inBox;
 }
 
 /** Takes what is sent out of the box. What was added since or waits for room stays there. */
@@ -654,8 +681,6 @@ async function submitComposerToSession(
   const sessionCommands =
     store.conversationState.sessionCommandsBySession.get(sessionKey(sessionRef)) ?? [];
   const allowCommands = options.allowCommands ?? true;
-  // Only a person changes a waiting message. What an agent sends is a message of its own.
-  let editingState = allowCommands ? store.getQueuedComposerEditState(sessionRef) : undefined;
   let attachments = boxAttachments;
   const runtimeSlashCommand =
     allowCommands && hasRuntimeSlashCommand(text, runtime, sessionCommands);
@@ -670,6 +695,23 @@ async function submitComposerToSession(
     }
   }
 
+  let isBoxNewer = false;
+  if (!runtimeSlashCommand && store.starting.has(key)) {
+    const { composerDraftsBySession: drafts, messagesOnTheirWay } = store.conversationState;
+    const draftBefore = drafts.get(key);
+    const onItsWay: MessageOnItsWay = { sessionRef, text: textInput, attachments };
+    if (!options.leaveBox) messagesOnTheirWay.add(onItsWay);
+    // Until then it is not known whether this one has to wait for that turn.
+    while (store.starting.has(key)) await store.starting.get(key)?.running;
+    // Quitting has put it back into the box by now.
+    if (!options.leaveBox && !messagesOnTheirWay.delete(onItsWay)) {
+      return { ...store.emit(), notSent: true };
+    }
+    isBoxNewer = drafts.get(key) !== draftBefore;
+  }
+
+  // Only a person changes a waiting message. What an agent sends is a message of its own.
+  let editingState = allowCommands ? store.getQueuedComposerEditState(sessionRef) : undefined;
   if (slashCommand?.source !== "extension" && options.editing !== editingState?.messageId) {
     // Sent from a page that did not know yet that a change had ended, or begun.
     if (!editingState) {
@@ -726,7 +768,7 @@ async function submitComposerToSession(
         mode: options.deliverAs ?? "followUp",
       });
       if (!options.leaveBox) {
-        takeDraft(store, key);
+        if (!isBoxNewer) takeDraft(store, key);
         takeAttachments(store, key, attachments);
       }
       if (editingState) store.setQueuedComposerEditState(sessionRef, undefined);
@@ -767,6 +809,7 @@ async function submitComposerToSession(
       try {
         await sendMessageToSession(store, sessionRef, text, attachments, {
           keepDraft: options.leaveBox,
+          isBoxNewer,
           onItsWay,
         });
       } finally {
@@ -862,9 +905,8 @@ async function sendExtensionCommand(
   sessionRef: SessionRef,
   text: string,
 ): Promise<void> {
-  if (!store.conversationState.loadedTranscriptKeys.has(sessionKey(sessionRef))) {
-    await store.ensureSessionReady(sessionRef);
-  }
+  // Also while the thread is still opening: what the command does is only heard by who listens.
+  await store.ensureSessionReady(sessionRef);
   await store.driver.sendUserMessage(sessionRef, { text, extensionCommandOnly: true });
 }
 
@@ -935,6 +977,8 @@ async function resendWithModel(
     await store.ensureSessionReady(sessionRef);
     // An extension can have gone to another branch, which only the driver knows.
     const canSend = await store.driver.canSendAgain(sessionRef, failure);
+    // To tell, it can have opened the thread again with what another program added.
+    await store.newsShown(sessionRef);
     if (!canSend || !unansweredMessage(rows(), failure)) throw new Error(NOT_LAST);
     const config = store.conversationState.sessionConfigBySession.get(key);
     if (config?.provider !== provider || config.modelId !== modelId) {
@@ -1046,7 +1090,7 @@ async function deliverBackgroundInstruction(
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
   store.conversationState.sessionErrorsBySession.delete(key);
   try {
-    await store.driver.sendUserMessage(sessionRef, {
+    await sendShown(store, sessionRef, optimisticMessageId, {
       text: instruction,
       attachments: [],
     });
@@ -1070,13 +1114,53 @@ async function deliverBackgroundInstruction(
   return optimisticMessageId;
 }
 
+/** Sends a message whose row is shown already. It stays if the thread is shown anew meanwhile. */
+async function sendShown(
+  store: ComposerStore,
+  sessionRef: SessionRef,
+  row: string,
+  message: Parameters<ConversationDriver["sendUserMessage"]>[1],
+): Promise<void> {
+  const { rowsOnTheirWay } = store.conversationState;
+  rowsOnTheirWay.add(row);
+  try {
+    await store.driver.sendUserMessage(sessionRef, message);
+  } finally {
+    const forget = () => rowsOnTheirWay.delete(row);
+    store.newsShown(sessionRef).then(forget, forget);
+  }
+}
+
 async function sendMessageToSession(
+  ...[store, sessionRef, ...message]: Parameters<typeof startTurn>
+): Promise<void> {
+  const key = sessionKey(sessionRef);
+  let tell = () => {};
+  const running = new Promise<void>((resolve) => (tell = resolve));
+  const turn: StartingTurn = {
+    running,
+    began: () => {
+      if (store.starting.get(key) === turn) store.starting.delete(key);
+      tell();
+    },
+  };
+  store.starting.set(key, turn);
+  try {
+    await startTurn(store, sessionRef, ...message);
+  } finally {
+    turn.began();
+  }
+}
+
+async function startTurn(
   store: ComposerStore,
   sessionRef: SessionRef,
   text: string,
   attachments: readonly ComposerAttachment[],
   options: {
     readonly keepDraft?: boolean | undefined;
+    /** The box has something else by now, so only what goes with the message leaves it. */
+    readonly isBoxNewer?: boolean;
     /** It comes from the box, and is kept beside its thread until that has it. */
     readonly onItsWay?: MessageOnItsWay | undefined;
     /** The failure that the message got, when it is sent again in its place. */
@@ -1085,9 +1169,8 @@ async function sendMessageToSession(
 ): Promise<void> {
   const key = sessionKey(sessionRef);
   const draftBefore = store.conversationState.composerDraftsBySession.get(key);
-  if (!store.conversationState.loadedTranscriptKeys.has(key)) {
-    await store.ensureSessionReady(sessionRef);
-  }
+  const isLoaded = store.conversationState.loadedTranscriptKeys.has(key);
+  if (!isLoaded) await store.ensureSessionReady(sessionRef);
   if (store.sessionFromState(sessionRef)?.archivedAt) {
     await store.driver.unarchiveSession(sessionRef);
   }
@@ -1110,14 +1193,16 @@ async function sendMessageToSession(
   try {
     if (!options.keepDraft) {
       // What was typed since, while the thread was still opening, is for the next message.
-      if (store.conversationState.composerDraftsBySession.get(key) === draftBefore)
-        takeDraft(store, key);
+      const draft = store.conversationState.composerDraftsBySession.get(key);
+      if (!options.isBoxNewer && draft === draftBefore) takeDraft(store, key);
       takeAttachments(store, key, attachments);
     }
+    // Its history can be shown while it is still opening. The answer is only heard by who listens.
+    if (isLoaded) await store.ensureSessionReady(sessionRef);
     const { keepDraft, onItsWay } = options;
     // Saved before the model has the message, so that it never comes back into the box.
     if (!keepDraft && !onItsWay) await saveAttachments(store, key);
-    await store.driver.sendUserMessage(sessionRef, {
+    await sendShown(store, sessionRef, optimisticMessageId, {
       text,
       attachments: toSessionAttachments(attachments),
       ...(again === undefined ? {} : { again }),
@@ -1133,11 +1218,14 @@ async function sendMessageToSession(
   } catch (error) {
     if (!isMessageSent(error)) {
       const transcript = store.conversationState.transcriptCache.get(key) ?? [];
+      // They are there already if the thread was shown anew meanwhile.
+      const isBack = again !== undefined && transcript.some(({ id }) => id === again);
       store.conversationState.transcriptCache.set(
         key,
-        transcript.flatMap((message) =>
-          message.id === optimisticMessageId ? rows.slice(kept) : [message],
-        ),
+        transcript.flatMap((message) => {
+          if (message.id !== optimisticMessageId) return [message];
+          return isBack ? [] : rows.slice(kept);
+        }),
       );
       store.publishSelectedTranscriptFor(sessionRef);
     }

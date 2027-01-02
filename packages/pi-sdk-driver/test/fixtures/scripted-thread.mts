@@ -85,7 +85,10 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
           baseUrl: "http://127.0.0.1:9/never-contact",
           apiKey: "unused",
           api: "openai-completions",
-          models: [{ id: "scripted" }],
+          models: [
+            { id: "scripted", reasoning: true },
+            { id: "second", reasoning: true },
+          ],
         },
       },
     }),

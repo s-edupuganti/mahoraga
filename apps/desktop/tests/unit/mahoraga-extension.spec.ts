@@ -638,8 +638,8 @@ test("names survive a batch and a read of only the changes", async () => {
     "since s00000001: 1 added, 1 changed, 2 removed",
     '~ [11] AXButton "Count down"\n+ [34] AXButton "Send"\n- [12] AXTextField "Lab text"\n- AXGroup "Old"',
   );
-  expect(await asked("s00000002:11", full, moved)).toContain("the button “Count down”");
-  expect(await asked("s00000002:34", full, moved)).toContain("the button “Send”");
+  expect(await asked("s00000002:11", full, moved)).toContain(cannot);
+  expect(await asked("s00000002:34", full, moved)).toContain(cannot);
   expect(await asked("s00000002:12", full, moved)).toContain(cannot);
   for (const unsure of [
     changed("since s00000009: 0 added, 1 changed, 0 removed", '~ [10] AXStaticText = "x"'),
@@ -659,13 +659,15 @@ test("names survive a batch and a read of only the changes", async () => {
   );
 });
 
-test("the question names a button after the rows of its window got other numbers", async () => {
+test("the question names no button after the rows of its window got other numbers", async () => {
   const h = await load("look");
   await h.result(builtIn("get_window_state"), CALCULATOR, CALCULATOR_READ);
   const { steps, reply } = CALCULATOR_CLEARED;
   await h.result(builtIn("run_steps"), { ...CALCULATOR, steps, observe: {} }, reply);
   await h.call(builtIn("click"), { ...CALCULATOR, element_token: "s00000002:14" });
-  expect(h.asked[0]).toContain("Click the button “1” in a window Mahoraga cannot name.");
+  expect(h.asked[0]).toContain(
+    "Click an element Mahoraga cannot name in a window Mahoraga cannot name.",
+  );
 });
 
 test("a finished built-in step carries what its elements were called when it ran", async () => {
@@ -1184,9 +1186,10 @@ test("a changed text that imitates a row does not rename the real one", async ()
       ),
     ],
   ] as const;
-  const at = (row: number) => ({ ...CHROME, element_token: `s00000003:${row}` });
-  expect(await questionFor("click", at(11), seen)).toContain("an element Mahoraga cannot name");
-  expect(await questionFor("click", at(18), seen)).toContain("the button “New Tab”");
+  for (const row of [11, 18]) {
+    const click = { ...CHROME, element_token: `s00000003:${row}` };
+    expect(await questionFor("click", click, seen)).toContain("an element Mahoraga cannot name");
+  }
 });
 
 test("a full read that answers a since keeps its names", async () => {
