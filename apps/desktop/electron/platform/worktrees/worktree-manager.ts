@@ -258,16 +258,19 @@ export class GitWorktreeManager {
     ) {
       throw new Error("The primary workspace cannot be removed as a git worktree.");
     }
-    if (this.options.isAppWorktreePath && !(await this.isRemovableAppWorktree(targetPath))) {
+    if (
+      this.options.isAppWorktreePath &&
+      !(await this.isRemovableAppWorktree(repoRoot, targetPath))
+    ) {
       throw new Error("Only worktrees created by Mahoraga can be removed here.");
     }
 
     try {
       await runGit([
+        ...COUNT_NEW_FILES,
         "-C",
         repoRoot,
         "worktree",
-        ...COUNT_NEW_FILES,
         "remove",
         ...(options.force ? ["--force"] : []),
         targetPath,
@@ -278,15 +281,15 @@ export class GitWorktreeManager {
         await deleteAppWorktreeBranch(repoRoot, existing?.branchName);
         return;
       }
-      throw error;
-    }
-
       if (!options.force && (await holdsUnsavedFiles(targetPath).catch(() => false))) {
         throw new Error(
           "This worktree has changes that are not committed, so it was not removed. Commit or delete them first.",
           { cause: error },
         );
       }
+      throw error;
+    }
+
     await this.refreshWorktrees(workspace);
     await deleteAppWorktreeBranch(repoRoot, existing?.branchName);
   }
@@ -294,12 +297,13 @@ export class GitWorktreeManager {
   /**
    * Location alone does not prove pi-gui made a checkout, so removal also needs
    * the `pi/*` branch every app worktree is created on (as the startup prune does).
+   * The repository is asked, because the folder itself can be gone.
    */
-  private async isRemovableAppWorktree(path: string): Promise<boolean> {
+  private async isRemovableAppWorktree(repoRoot: string, path: string): Promise<boolean> {
     if (!(await this.options.isAppWorktreePath?.(path))) {
       return false;
     }
-    const info = await inspectLinkedWorktree(path).catch(() => undefined);
+    const info = await inspectLinkedWorktree(path, repoRoot).catch(() => undefined);
     return Boolean(info?.branchName?.startsWith("pi/"));
   }
 
@@ -376,13 +380,13 @@ export class GitWorktreeManager {
       }
 
       try {
+        if (await holdsUnsavedFiles(candidatePath, ["--ignored"])) {
+          throw new Error("it holds files that are in no commit");
+        }
         // No `--force`: git refuses to remove a dirty worktree, protecting user work.
         await runGit([...COUNT_NEW_FILES, "-C", repoRoot, "worktree", "remove", candidatePath]);
         removed.push(candidatePath);
         await deleteAppWorktreeBranch(repoRoot, branchName);
-        if (await holdsUnsavedFiles(candidatePath, ["--ignored"])) {
-          throw new Error("it holds files that are in no commit");
-        }
       } catch (error) {
         skipped.push(candidatePath);
         console.warn(`pi-gui: kept orphaned worktree ${candidatePath}: ${errorMessage(error)}`);
@@ -414,10 +418,6 @@ async function deleteAppWorktreeBranch(
   }
 }
 
-async function isBranchMergedIntoHead(repoRoot: string, branchName: string): Promise<boolean> {
-  try {
-    await runGit([
-      "-C",
 /** Git removes a worktree with new files in it when it is set to hide them, unless told otherwise. */
 const COUNT_NEW_FILES = ["-c", "status.showUntrackedFiles=normal"];
 
@@ -447,6 +447,10 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+async function isBranchMergedIntoHead(repoRoot: string, branchName: string): Promise<boolean> {
+  try {
+    await runGit([
+      "-C",
       repoRoot,
       "merge-base",
       "--is-ancestor",
@@ -488,8 +492,9 @@ async function listAppWorktreeCandidates(worktreeRoot: string): Promise<readonly
 
 async function inspectLinkedWorktree(
   worktreePath: string,
+  askedIn = worktreePath,
 ): Promise<{ readonly repoRoot: string; readonly branchName?: string } | undefined> {
-  const output = await runGit(["-C", worktreePath, "worktree", "list", "--porcelain"]);
+  const output = await runGit(["-C", askedIn, "worktree", "list", "--porcelain"]);
   const blocks = output.split(/\n\s*\n/).filter((block) => block.trim());
   let repoRoot: string | undefined;
   let branchName: string | undefined;

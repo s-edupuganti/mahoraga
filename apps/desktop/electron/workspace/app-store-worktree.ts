@@ -89,13 +89,19 @@ export async function removeWorktree(
   input: RemoveWorktreeInput,
 ): Promise<DesktopAppState> {
   await store.initialize();
-  const rootWorkspace = store.workspaceRefFromState(input.workspaceId);
-  if (!rootWorkspace) {
-    return store.withError(`Unknown workspace: ${input.workspaceId}`);
-  }
 
   return store.withErrorHandling(async () => {
     const worktree = await store.catalogStore.worktrees.getWorktree(input.worktreeId);
+    // Its folder can be closed: the sidebar offers this for a worktree only then. A folder's ID is
+    // its path, and the worktree's row still says which folder it was made from.
+    const rootWorkspace =
+      store.workspaceRefFromState(input.workspaceId) ??
+      (worktree?.workspaceId === input.workspaceId
+        ? { workspaceId: input.workspaceId, path: input.workspaceId }
+        : undefined);
+    if (!rootWorkspace) {
+      return store.withError(`Unknown workspace: ${input.workspaceId}`);
+    }
     await store.worktreeManager.removeWorktree(rootWorkspace, input.worktreeId);
     if (worktree?.path) {
       await store.driver.removeWorkspace(worktree.path).catch(() => undefined);

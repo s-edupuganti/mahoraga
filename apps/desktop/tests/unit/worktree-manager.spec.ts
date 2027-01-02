@@ -4,6 +4,7 @@ import {
   mkdtemp,
   mkdir,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -18,6 +19,7 @@ import type { WorkspaceRef } from "@pi-gui/session-driver";
 import { listWorktreesWhereGitIs } from "../../electron/application/app-store-utils";
 import { appWorktreeRootMatcher } from "../../electron/platform/worktrees/app-worktree-roots";
 import { GitWorktreeManager, lookForGit } from "../../electron/platform/worktrees/worktree-manager";
+import { createWorkspaceOwner } from "../../electron/workspace/app-store-workspace";
 
 const execFileAsync = promisify(execFile);
 
@@ -493,5 +495,53 @@ test("a repository without a commit says what is missing", async () => {
       { path: join(root, "worktrees", "repo", "task-1"), branchName: "pi/task-1" },
     ),
   ).rejects.toThrow(/^This folder has no commit yet\./);
+  await rm(root, { recursive: true, force: true });
+});
+
+test("Remove worktree works once the folder it was made from is no longer open", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wt-orphan-"));
+  const repo = await makeRepo(root);
+  // The app knows a folder by its path.
+  const main: WorkspaceRef = { workspaceId: repo, path: repo, displayName: "repo" };
+  const { manager, catalog } = makeManager(join(root, "worktrees"));
+  const make = (name: string) =>
+    manager.createWorktree(main, {
+      path: join(root, "worktrees", "repo", name),
+      branchName: `pi/${name}`,
+    });
+  const inUse = await make("in-use");
+  const movedAway = await make("moved-away");
+  await rename(movedAway.path, join(root, "moved"));
+
+  const errors: unknown[] = [];
+  const removed: string[] = [];
+  const owner = createWorkspaceOwner({
+    initialize: async () => undefined,
+    workspaceRefFromState: () => undefined,
+    workspaceState: () => ({ workspaces: [] }),
+    withError: async (error: unknown) => errors.push(error),
+    withErrorHandling: (work: () => unknown) => work(),
+    refreshState: async () => ({}),
+    worktreeManager: manager,
+    catalogStore: catalog,
+    driver: { removeWorkspace: async (id: string) => removed.push(id) },
+  } as never);
+
+  await owner.removeWorktree({ workspaceId: repo, worktreeId: inUse.worktreeId });
+  expect(errors).toEqual([]);
+  expect(await pathExists(inUse.path)).toBe(false);
+  expect(await branchExists(repo, "pi/in-use")).toBe(false);
+  // One whose folder was moved or deleted in Finder goes as well, and what was moved stays.
+  await owner.removeWorktree({ workspaceId: repo, worktreeId: movedAway.worktreeId });
+  expect(errors).toEqual([]);
+  expect(removed).toEqual([inUse.path, movedAway.path]);
+  expect(await pathExists(join(root, "moved", "seed.txt"))).toBe(true);
+  expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("moved-away");
+
+  // A worktree of another folder is not taken on the word of the window.
+  const other = await make("other");
+  await owner.removeWorktree({ workspaceId: join(root, "else"), worktreeId: other.worktreeId });
+  expect(errors).toHaveLength(1);
+  expect(await pathExists(other.path)).toBe(true);
   await rm(root, { recursive: true, force: true });
 });

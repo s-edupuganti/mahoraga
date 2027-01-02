@@ -328,6 +328,24 @@ test("keeps orphaned worktree workspaces visible after removing the root workspa
         return state.workspaces.some((workspace) => workspace.id === createdWorkspace.id);
       })
       .toBe(true);
+
+    // Its own row has the way to remove it, and only now.
+    await window
+      .getByRole("button", { name: `Workspace actions for ${createdWorkspace.name}` })
+      .click();
+    const acceptWorktreeRemoval = window.waitForEvent("dialog").then((dialog) => dialog.accept());
+    await Promise.all([
+      window.getByRole("button", { name: "Remove worktree" }).click(),
+      acceptWorktreeRemoval,
+    ]);
+    await expect
+      .poll(async () => {
+        const state = await getDesktopState(window);
+        return { folders: state.workspaces.length, error: state.lastError };
+      })
+      .toEqual({ folders: 0, error: undefined });
+    expect(await pathExists(createdWorkspace.path)).toBe(false);
+    expect(await pathExists(workspacePath)).toBe(true);
   } finally {
     await harness.close();
   }
