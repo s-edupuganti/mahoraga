@@ -1,4 +1,5 @@
-import { readdir, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readdir, rename, unlink } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { readJsonWithBackup, writeFileAtomicQueued } from "./atomic-file-write";
 import type { ComposerAttachment } from "../../contracts/desktop-state";
@@ -70,15 +71,19 @@ export class AttachmentStore {
   }
 
   async remove(sessionKey: string): Promise<void> {
+    const path = this.filePath(sessionKey);
+    const { corrupted, recovered } = await readJsonWithBackup(path);
     // Never prune an entry whose contents we cannot understand.
-    if ((await readJsonWithBackup(this.filePath(sessionKey))).corrupted) {
+    if (corrupted && !recovered) {
       throw new Error(
-        `Cannot prune corrupt saved attachments at ${this.filePath(sessionKey)}; original data was retained.`,
+        `Cannot prune corrupt saved attachments at ${path}; original data was retained.`,
       );
     }
     await this.read(sessionKey);
-    await this.unlinkIfPresent(this.filePath(sessionKey));
-    await this.unlinkIfPresent(`${this.filePath(sessionKey)}.bak`);
+    // The backup told what was in a damaged one, which is kept beside as when it is written anew.
+    if (corrupted) await rename(path, `${path}.corrupt.${randomUUID()}`);
+    else await this.unlinkIfPresent(path);
+    await this.unlinkIfPresent(`${path}.bak`);
   }
 
   private async unlinkIfPresent(path: string): Promise<void> {
