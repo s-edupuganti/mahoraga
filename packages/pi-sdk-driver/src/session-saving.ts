@@ -236,6 +236,12 @@ export function stopSaving(manager: SessionManager): void {
   manager._persist = () => undefined;
 }
 
+/** For a thread that somebody else has now: also what waits is not saved any more. */
+export function giveUpSaving(manager: SessionManager): void {
+  unsaved.delete(manager);
+  stopSaving(manager);
+}
+
 /**
  * The same while the app quits. What could not be saved still gets its last try when the process
  * ends, for that one notices when anybody else had the thread in between.
