@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { access, realpath } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import {
   ModelRegistry,
   ModelRuntime,
@@ -451,6 +451,8 @@ export class SessionSupervisor {
   /** Latest plan limits a provider reported, shared by every session on that provider. */
   private readonly planLimitsByProvider = new Map<string, SessionPlanLimits>();
   private readonly ensureRecordInFlight = new Map<string, Promise<ManagedSessionRecord>>();
+  /** One for each thread that is being made, forked or opened, which has no record yet. */
+  private readonly comingThreads = new Set<{ readonly workspaceId: WorkspaceId }>();
   /** Preserve invocation order so stale touches cannot undo a later rename or removal. */
   private readonly workspaceMutationQueues = new Map<WorkspaceId, Promise<void>>();
   private readonly readMachineId: () => Promise<string | undefined>;
@@ -799,16 +801,28 @@ export class SessionSupervisor {
     });
   }
 
-  /** Whether a thread of this project works, waits for an answer, gets a message or is opening. */
+  /**
+   * Whether a thread of this project, or of one in a folder inside it, works, waits for an answer,
+   * gets a message or is coming.
+   */
   isWorkspaceAtWork(workspaceId: WorkspaceId): boolean {
+    const isInside = (id: WorkspaceId) => id === workspaceId || id.startsWith(workspaceId + sep);
     return (
+      [...this.comingThreads].some((thread) => isInside(thread.workspaceId)) ||
       [...this.records.values()].some(
-        (record) => record.ref.workspaceId === workspaceId && isAtWork(record),
-      ) ||
-      [...this.ensureRecordInFlight.keys()].some(
-        (key) => key.slice(0, key.lastIndexOf(":")) === workspaceId,
+        (record) => isInside(record.ref.workspaceId) && isAtWork(record),
       )
     );
+  }
+
+  private async whileComing<T>(workspaceId: WorkspaceId, come: () => Promise<T>): Promise<T> {
+    const thread = { workspaceId };
+    this.comingThreads.add(thread);
+    try {
+      return await come();
+    } finally {
+      this.comingThreads.delete(thread);
+    }
   }
 
   async removeWorkspace(workspaceId: WorkspaceId): Promise<void> {
@@ -960,9 +974,13 @@ export class SessionSupervisor {
     return true;
   }
 
-  async createSession(
+  createSession(workspace: WorkspaceRef, options?: CreateSessionOptions): Promise<SessionSnapshot> {
+    return this.whileComing(workspace.workspaceId, () => this.createSessionNow(workspace, options));
+  }
+
+  private async createSessionNow(
     workspace: WorkspaceRef,
-    options?: CreateSessionOptions,
+    options: CreateSessionOptions | undefined,
   ): Promise<SessionSnapshot> {
     await this.registerWorkspaceRef(workspace);
 
@@ -1022,7 +1040,13 @@ export class SessionSupervisor {
     await this.resolveForkSource(sourceRef, options);
   }
 
-  async forkSession(
+  forkSession(sourceRef: SessionRef, options: ForkSessionOptions): Promise<ForkSessionResult> {
+    return this.whileComing(options.targetWorkspace.workspaceId, () =>
+      this.forkSessionNow(sourceRef, options),
+    );
+  }
+
+  private async forkSessionNow(
     sourceRef: SessionRef,
     options: ForkSessionOptions,
   ): Promise<ForkSessionResult> {
@@ -1746,7 +1770,10 @@ export class SessionSupervisor {
     const opened = new Promise<void>((resolve) => (hasOpened = resolve));
     const turn = this.takeTurn(record, async () => {
       const added = this.addedToFile(record);
-      if (added) await this.openAgain(record, added, hasOpened);
+      if (added)
+        await this.whileComing(record.ref.workspaceId, () =>
+          this.openAgain(record, added, hasOpened),
+        );
     });
     const opening = Promise.race([opened, turn]).finally(() => {
       if (record.opening === opening) record.opening = undefined;
@@ -2482,7 +2509,7 @@ export class SessionSupervisor {
     // callers both pass the guard above, both build a runtime across the awaits
     // below, and the second overwrites (and leaks) the first.
     return singleFlight(this.ensureRecordInFlight, key, () =>
-      this.createOrReopenRecord(sessionRef, key),
+      this.whileComing(sessionRef.workspaceId, () => this.createOrReopenRecord(sessionRef, key)),
     );
   }
 
