@@ -597,6 +597,14 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     return snapshot;
   }
 
+  /** Apply shared switches without auto-enabling models or replacing saved model choices. */
+  async refreshResources(workspace: WorkspaceRef): Promise<RuntimeSnapshot> {
+    const context = await this.ensureContext(workspace);
+    await context.settingsManager.reload();
+    await this.reloadResources(context);
+    return this.buildSnapshot(context);
+  }
+
   async setSkillEnabled(
     workspace: WorkspaceRef,
     filePath: string,

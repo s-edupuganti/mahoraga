@@ -195,6 +195,7 @@ function branchEnd(rows: readonly TranscriptMessage[]) {
   return rows;
 }
 
+type SharedRuntimeChange = "providers" | "resources" | "full";
 type StateListener = (state: DesktopAppState) => void;
 type SelectedTranscriptListener = (payload: SelectedTranscriptRecord | null) => void;
 type SessionEventListener = (
@@ -307,6 +308,7 @@ export class DesktopAppStore {
   /** Threads whose box holds other attachments than the disk, because saving them failed. */
   private readonly unsavedAttachments = new Set<string>();
   private readonly runtimeByWorkspace = new Map<string, RuntimeSnapshot>();
+  private latestSharedRefresh?: symbol;
   private readonly extensionCommandCompatibilityByWorkspace = new Map<
     string,
     Map<string, ExtensionCommandCompatibilityRecord>
@@ -1866,14 +1868,17 @@ export class DesktopAppStore {
       const snapshot = await this.driver.runtimeSupervisor.login(ws, providerId, callbacks);
       this.runtimeByWorkspace.set(workspaceId, snapshot);
       await this.autoEnableModelsForConnectedProvider(targetWorkspaceId, providerId, snapshot);
+      await this.refreshOtherWorkspaces(workspaceId, "providers");
       await this.refreshSessionCommandsForWorkspace(workspaceId);
       return this.refreshState({ clearLastError: true });
     });
   }
 
   async logoutProvider(workspaceId: string, providerId: string): Promise<DesktopAppState> {
-    return this.withRuntimeUpdate(workspaceId, (ws) =>
-      this.driver.runtimeSupervisor.logout(ws, providerId),
+    return this.withRuntimeUpdate(
+      workspaceId,
+      (ws) => this.driver.runtimeSupervisor.logout(ws, providerId),
+      { refreshPeers: "providers" },
     );
   }
 
@@ -1882,16 +1887,20 @@ export class DesktopAppStore {
     providerId: string,
     apiKey: string,
   ): Promise<DesktopAppState> {
-    return this.withRuntimeUpdate(workspaceId, async (ws) => {
-      const { runtimeSupervisor } = this.driver;
-      try {
-        await runtimeSupervisor.testProviderApiKey(ws, providerId, apiKey);
-      } catch (error) {
-        // A model this key cannot use, or no connection, says nothing about the key.
-        if (error instanceof ProviderKeyRejectedError) throw error;
-      }
-      return runtimeSupervisor.setProviderApiKey(ws, providerId, apiKey);
-    });
+    return this.withRuntimeUpdate(
+      workspaceId,
+      async (ws) => {
+        const { runtimeSupervisor } = this.driver;
+        try {
+          await runtimeSupervisor.testProviderApiKey(ws, providerId, apiKey);
+        } catch (error) {
+          // A model this key cannot use, or no connection, says nothing about the key.
+          if (error instanceof ProviderKeyRejectedError) throw error;
+        }
+        return runtimeSupervisor.setProviderApiKey(ws, providerId, apiKey);
+      },
+      { refreshPeers: "providers" },
+    );
   }
 
   /** Tries the key, then saves it and makes the provider's recommended model the default. */
@@ -1900,10 +1909,14 @@ export class DesktopAppStore {
     providerId: string,
     apiKey: string,
   ): Promise<DesktopAppState> {
-    const state = await this.withRuntimeUpdate(workspaceId, async (ws) => {
-      await this.driver.runtimeSupervisor.testProviderApiKey(ws, providerId, apiKey);
-      return this.driver.runtimeSupervisor.setProviderApiKey(ws, providerId, apiKey);
-    });
+    const state = await this.withRuntimeUpdate(
+      workspaceId,
+      async (ws) => {
+        await this.driver.runtimeSupervisor.testProviderApiKey(ws, providerId, apiKey);
+        return this.driver.runtimeSupervisor.setProviderApiKey(ws, providerId, apiKey);
+      },
+      { refreshPeers: "providers" },
+    );
     return state.lastError ? state : this.useRecommendedModel(workspaceId, providerId);
   }
 
@@ -1994,7 +2007,7 @@ export class DesktopAppStore {
             ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
           })),
         }),
-      { refreshAllWorkspaces: true },
+      { refreshPeers: "full" },
     );
   }
 
@@ -2002,7 +2015,7 @@ export class DesktopAppStore {
     return this.withRuntimeUpdate(
       workspaceId,
       (ws) => this.driver.runtimeSupervisor.deleteCustomProvider(ws, providerId),
-      { refreshAllWorkspaces: true },
+      { refreshPeers: "full" },
     );
   }
 
@@ -2095,10 +2108,13 @@ export class DesktopAppStore {
     filePath: string,
     enabled: boolean,
   ): Promise<DesktopAppState> {
+    const skill = this.runtimeByWorkspace
+      .get(workspaceId)
+      ?.skills.find((entry) => entry.filePath === filePath);
     return this.withRuntimeUpdate(
       workspaceId,
       (ws) => this.driver.runtimeSupervisor.setSkillEnabled(ws, filePath, enabled),
-      { reloadSessions: true },
+      { reloadSessions: true, refreshPeers: skill?.scope === "user" ? "resources" : undefined },
     );
   }
 
@@ -2111,13 +2127,15 @@ export class DesktopAppStore {
     if (builtinName) {
       return this.setBuiltinExtensionEnabled(workspaceId, builtinName, enabled);
     }
-    // pi's own add-ons (`builtin:mcp` …) are switched in pi's global settings, so every
-    // workspace's runtime and threads pick the change up.
-    const global = filePath.startsWith("builtin:");
+    // Pi add-ons and user extensions are switched in Pi's global settings.
+    const extension = this.runtimeByWorkspace
+      .get(workspaceId)
+      ?.extensions.find((entry) => entry.path === filePath);
+    const shared = filePath.startsWith("builtin:") || extension?.sourceInfo.scope === "user";
     return this.withRuntimeUpdate(
       workspaceId,
       (ws) => this.driver.runtimeSupervisor.setExtensionEnabled(ws, filePath, enabled),
-      { reloadSessions: true, refreshAllWorkspaces: global },
+      { reloadSessions: true, refreshPeers: shared ? "resources" : undefined },
     );
   }
 
@@ -2150,7 +2168,8 @@ export class DesktopAppStore {
 
     return this.withErrorHandling(async () => {
       const snapshot = await this.driver.runtimeSupervisor.refreshRuntime(ws);
-      await this.refreshRuntimeForAllWorkspaces(workspaceId, snapshot);
+      this.runtimeByWorkspace.set(workspaceId, snapshot);
+      await this.refreshOtherWorkspaces(workspaceId, "full");
       const reloaded = await this.reloadOpenSessions(
         this.state.workspaces.map((workspace) => workspace.id),
       );
@@ -2293,7 +2312,7 @@ export class DesktopAppStore {
     action: (ws: WorkspaceRef) => Promise<RuntimeSnapshot>,
     options?: {
       readonly reloadSessions?: boolean;
-      readonly refreshAllWorkspaces?: boolean;
+      readonly refreshPeers?: SharedRuntimeChange | undefined;
     },
   ): Promise<DesktopAppState> {
     await this.initialize();
@@ -2307,19 +2326,20 @@ export class DesktopAppStore {
       // The action just flushed settings files that focus reconcile watches by mtime; record the
       // new mtimes so this self-write is not mistaken for an external edit on the next focus.
       await this.recordSettingsSelfWrite();
-      if (options?.refreshAllWorkspaces) {
-        await this.refreshRuntimeForAllWorkspaces(workspaceId, snapshot);
-      } else {
-        this.runtimeByWorkspace.set(workspaceId, snapshot);
+      this.runtimeByWorkspace.set(workspaceId, snapshot);
+      if (options?.refreshPeers) {
+        await this.refreshOtherWorkspaces(workspaceId, options.refreshPeers);
       }
+      const sharedResources =
+        options?.refreshPeers === "resources" || options?.refreshPeers === "full";
       const reloaded = options?.reloadSessions
         ? await this.reloadOpenSessions(
-            options.refreshAllWorkspaces
+            sharedResources
               ? this.state.workspaces.map((workspace) => workspace.id)
               : [workspaceId],
           )
         : true;
-      if (options?.refreshAllWorkspaces) {
+      if (sharedResources) {
         await this.refreshSessionCommandsForAllWorkspaces();
       } else {
         await this.refreshSessionCommandsForWorkspace(workspaceId);
@@ -2333,36 +2353,42 @@ export class DesktopAppStore {
     });
   }
 
-  private async refreshRuntimeForAllWorkspaces(
+  /** Account changes need only a fresh catalog. User skills and extensions also change the
+   * resources of open folders, but must not reapply defaults from the terminal. */
+  private async refreshOtherWorkspaces(
     updatedWorkspaceId: string,
-    updatedSnapshot: RuntimeSnapshot,
+    change: SharedRuntimeChange,
   ): Promise<void> {
-    this.runtimeByWorkspace.set(updatedWorkspaceId, updatedSnapshot);
-    const workspacesToRefresh = this.state.workspaces.filter(
-      (workspace) => workspace.id !== updatedWorkspaceId,
-    );
-    const snapshots = await Promise.allSettled(
-      workspacesToRefresh.map(async (workspace) => {
-        const runtime = await this.driver.runtimeSupervisor.refreshRuntime({
-          workspaceId: workspace.id,
-          path: workspace.path,
-          displayName: workspace.name,
-        });
-        return [workspace, runtime] as const;
+    // Every shared update covers every open folder. An earlier read may finish in either order.
+    const refresh = Symbol();
+    this.latestSharedRefresh = refresh;
+    const supervisor = this.driver.runtimeSupervisor;
+    await Promise.all(
+      this.state.workspaces.map(async ({ id }) => {
+        if (id === updatedWorkspaceId) return;
+        const ws = this.workspaceRefFromState(id);
+        if (!ws) return;
+        const previous = this.runtimeByWorkspace.get(id);
+        if (!previous) return;
+        try {
+          const runtime =
+            change === "providers"
+              ? await supervisor.getRuntimeSnapshot(ws)
+              : change === "resources"
+                ? await supervisor.refreshResources(ws)
+                : await supervisor.refreshRuntime(ws);
+          // A newer update or folder removal during the read wins.
+          if (
+            this.latestSharedRefresh === refresh &&
+            this.runtimeByWorkspace.get(id) === previous
+          ) {
+            this.runtimeByWorkspace.set(id, runtime);
+          }
+        } catch (error) {
+          console.warn("[pi-gui] Could not refresh another folder after a shared change", error);
+        }
       }),
     );
-    snapshots.forEach((result, index) => {
-      const workspace = workspacesToRefresh[index];
-      if (result.status === "fulfilled") {
-        this.runtimeByWorkspace.set(result.value[0].id, result.value[1]);
-        return;
-      }
-      console.warn(
-        `[pi-gui] Failed to refresh runtime for ${workspace?.path ?? "unknown workspace"} after custom provider update: ${
-          result.reason instanceof Error ? result.reason.message : String(result.reason)
-        }`,
-      );
-    });
   }
 
   private async refreshSessionCommandsForAllWorkspaces(): Promise<void> {
@@ -2377,7 +2403,7 @@ export class DesktopAppStore {
       }
       const workspace = this.state.workspaces[index];
       console.warn(
-        `[pi-gui] Failed to refresh session commands for ${workspace?.path ?? "unknown workspace"} after custom provider update: ${
+        `[pi-gui] Failed to refresh session commands for ${workspace?.path ?? "unknown workspace"} after a shared change: ${
           result.reason instanceof Error ? result.reason.message : String(result.reason)
         }`,
       );
