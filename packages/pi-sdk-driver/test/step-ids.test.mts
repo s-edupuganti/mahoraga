@@ -553,3 +553,39 @@ await test("behind something that is lost, a result is of no step before it", ()
     );
   }
 });
+
+for (const ids of [
+  ["step", "step/1"],
+  ["step/1", "step"],
+  ["step", "step/2/3"],
+]) {
+  await test(`a model step cannot take a script step's ID: ${ids.join(", ")}`, async () => {
+    const own = (await idsFor(SessionManager.inMemory(), ids)) ?? ids;
+    assert.equal(own[ids.indexOf("step")], "step");
+    assert.doesNotMatch(own[1 - ids.indexOf("step")]!, /^step\//);
+  });
+}
+
+await test("a later reply leaves room for children of earlier steps, including other branches", async () => {
+  const manager = SessionManager.inMemory();
+  const first = manager.appendMessage({ role: "user", content: "Start", timestamp: 1 });
+  manager.appendMessage(resultOf("script", "finished"));
+  manager.appendMessage(resultOf("call|item", "finished"));
+  manager.appendMessage(resultOf("earlier/1", "finished"));
+  manager.branch(first);
+  const unchanged = ["unrelated/1", "script/0", "script/01", "script/text", "script/1x", "call/1"];
+  assert.equal(await idsFor(manager, unchanged), undefined);
+  const ids = ["script/1", "script/1/2", "call|item/1", "earlier"];
+  const own = (await idsFor(manager, ids)) ?? ids;
+  assert.equal(new Set(own).size, ids.length);
+  for (const id of own) assert.doesNotMatch(id, /^(?:script\/|call\|item\/|earlier$)/);
+});
+
+await test("a replacement ID cannot take a nested step's place either", async () => {
+  const ids = ["step-0", "step-0", "step-1/1", "step-1/2"];
+  const own = (await idsFor(SessionManager.inMemory(), ids)) ?? ids;
+  assert.equal(new Set(own).size, ids.length);
+  assert.equal(own[0], "step-0");
+  assert.deepEqual(own.slice(2), ids.slice(2));
+  assert.notEqual(own[1], "step-1");
+});
