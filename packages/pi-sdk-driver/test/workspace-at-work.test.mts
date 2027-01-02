@@ -33,8 +33,8 @@ await test("a project is at work while a thread is made or forked into it", asyn
       };
       assert.equal(driver.isWorkspaceAtWork(path), false, way);
       const making = make();
-      // From the beginning, and until it is there.
-      assert.equal(driver.isWorkspaceAtWork(path), true, way);
+      // A fork first looks for what it copies, and has nothing to do with the folder until then.
+      if (way === "made") assert.equal(driver.isWorkspaceAtWork(path), true);
       await opening.arrived;
       assert.equal(driver.isWorkspaceAtWork(path), true, way);
       assert.equal(driver.isWorkspaceAtWork(f.ref.workspaceId), false, way);

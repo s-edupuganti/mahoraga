@@ -428,6 +428,13 @@ interface SkillAdapter {
   readonly source?: string;
 }
 
+interface ForkSource {
+  readonly sourceRecord: ManagedSessionRecord;
+  readonly sourceFile: string;
+  readonly branch: readonly SessionBranchEntry[];
+  readonly selectedEntry: SessionMessageBranchEntry;
+}
+
 export class SessionSupervisor {
   /**
    * Sessions whose last stopped-run mark write failed: the catalog may be missing a Stop,
@@ -1040,21 +1047,23 @@ export class SessionSupervisor {
     await this.resolveForkSource(sourceRef, options);
   }
 
-  forkSession(sourceRef: SessionRef, options: ForkSessionOptions): Promise<ForkSessionResult> {
-    return this.whileComing(options.targetWorkspace.workspaceId, () =>
-      this.forkSessionNow(sourceRef, options),
-    );
-  }
-
-  private async forkSessionNow(
+  async forkSession(
     sourceRef: SessionRef,
     options: ForkSessionOptions,
   ): Promise<ForkSessionResult> {
-    const { sourceRecord, sourceFile, branch, selectedEntry } = await this.resolveForkSource(
-      sourceRef,
-      options,
+    const source = await this.resolveForkSource(sourceRef, options);
+    const { targetWorkspace } = options;
+    return this.whileComing(targetWorkspace.workspaceId, () =>
+      this.forkInto(targetWorkspace, sourceRef, source, options),
     );
+  }
 
+  private async forkInto(
+    targetWorkspace: WorkspaceRef,
+    sourceRef: SessionRef,
+    { sourceRecord, sourceFile, branch, selectedEntry }: ForkSource,
+    options: Omit<ForkSessionOptions, "targetWorkspace">,
+  ): Promise<ForkSessionResult> {
     const position = options.position ?? "before";
     let targetLeafId: string | undefined;
     let selectedText: string | undefined;
@@ -1093,7 +1102,6 @@ export class SessionSupervisor {
         messageText(selectedEntry.message as unknown as Record<string, unknown>) || undefined;
     }
 
-    const targetWorkspace = options.targetWorkspace;
     const { workspaceId } = targetWorkspace;
     // Its own project is there already, or was removed since, and then it does not come back.
     if (workspaceId !== sourceRef.workspaceId) await this.registerWorkspaceRef(targetWorkspace);
@@ -1173,12 +1181,7 @@ export class SessionSupervisor {
   private async resolveForkSource(
     sourceRef: SessionRef,
     options: ForkSessionOptions,
-  ): Promise<{
-    readonly sourceRecord: ManagedSessionRecord;
-    readonly sourceFile: string;
-    readonly branch: readonly SessionBranchEntry[];
-    readonly selectedEntry: SessionMessageBranchEntry;
-  }> {
+  ): Promise<ForkSource> {
     const sourceRecord = await this.ensureRecord(sourceRef);
     const sourceSession = this.requireSession(sourceRecord);
     const sourceManager = sourceSession.sessionManager;
