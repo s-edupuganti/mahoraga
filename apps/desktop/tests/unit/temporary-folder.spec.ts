@@ -8,7 +8,6 @@ import { createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 import { makeFolder, notOurs, removeFolder } from "../../../../scripts/temporary-folder.mjs";
@@ -104,6 +103,16 @@ const takesItsPlace = (path: string) => {
   mkdirSync(path);
   writeFileSync(join(path, "theirs"), "x");
 };
+/** Another folder takes its place, with the same disk and number, and made this much later. */
+const pretendSame = (path: string, later: bigint) => {
+  const { dev, ino, birthtimeNs } = fs.lstatSync(path, { bigint: true });
+  takesItsPlace(path);
+  // The helper looks at it from outside and from inside.
+  pretendStats((at, stats) => {
+    if (at !== path && at !== ".") return;
+    Object.assign(stats, { dev, ino, birthtimeNs: birthtimeNs + later });
+  });
+};
 const read = (...parts: string[]) => readFileSync(join(...parts), "utf8");
 
 test("on Windows every folder stays", () => {
@@ -127,10 +136,21 @@ test("a folder is removed with all in it, but not what its links lead to", () =>
   expect(readdirSync(elsewhere)).toEqual(["theirs"]);
 });
 
+// The limit of the three: only who was told the path can have made this one, in the same step of the
+// clock and after the first was gone. So it is taken for the test's own.
+test("a folder that is the same in disk, number and time counts as the one that was made", () => {
+  skipOnWindows();
+  const path = makeFull();
+  pretendSame(path, 0n);
+  expect(removeFolder(path)).toBeUndefined();
+  expect(readdirSync(own)).toEqual(["moved"]);
+  expect(read(own, "moved/file")).toBe("x");
+});
+
 test.describe("a folder stays", () => {
   skipOnWindows();
   /** What happens to a folder, and why it then stays. `kept` is what must be left. */
-  type Case = (path: string) => { why: string; kept?: string } | Promise<{ why: string }>;
+  type Case = (path: string) => { why: string; kept?: string };
   const cases: Record<string, Case> = {
     "when a link has taken its place": (path) => {
       renameSync(path, join(own, "moved"));
@@ -141,20 +161,19 @@ test.describe("a folder stays", () => {
       takesItsPlace(path);
       return { why: "it is another folder", kept: join(path, "theirs") };
     },
-    "when it was removed and another one was made in its place": async (path) => {
-      rmSync(path, { recursive: true });
-      // Some disks count the time in steps of a few milliseconds.
-      await delay(50);
-      mkdirSync(path);
+    "when it was removed and another one was made in its place": (path) => {
+      const time = () => fs.lstatSync(path, { bigint: true }).birthtimeNs;
+      const first = time();
+      // Some disks count the time in steps of a few milliseconds, so until it is a later one.
+      do {
+        rmSync(path, { recursive: true });
+        mkdirSync(path);
+      } while (time() === first);
       writeFileSync(join(path, "file"), "x");
       return { why: "it is another folder" };
     },
-    "when that other one even has the same number": (path) => {
-      const { dev, ino } = fs.lstatSync(path, { bigint: true });
-      takesItsPlace(path);
-      // Also where it is looked at again before the removal.
-      const same = (at: string) => basename(at) === basename(path);
-      pretendStats((at, stats) => same(at) && Object.assign(stats, { dev, ino }));
+    "when only its time tells that it is another one": (path) => {
+      pretendSame(path, 1n);
       return { why: "it is another folder", kept: join(path, "theirs") };
     },
     "when it is on another disk": (path) => {
@@ -172,9 +191,9 @@ test.describe("a folder stays", () => {
     },
   };
   for (const [name, happens] of Object.entries(cases)) {
-    test(name, async () => {
+    test(name, () => {
       const path = makeFull();
-      const { why, kept = join(path, "file") } = { kept: undefined, ...(await happens(path)) };
+      const { why, kept = join(path, "file") } = happens(path);
       expect(removeFolder(path)).toContain(why);
       expect(read(kept)).toBe("x");
     });
