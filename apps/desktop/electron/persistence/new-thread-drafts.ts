@@ -99,7 +99,7 @@ export class NewThreadDrafts {
   ): Promise<string | undefined> {
     await this.load();
     const id = rest.draftId;
-    if (this.sent.has(id)) return undefined;
+    if (this.sent.has(id)) return this.problem();
     const attachments = given && this.thatFit(given);
     const tooLarge = namesOfOthers(given, attachments);
     const problem = tooLarge && `${tooLarge} too large to be kept here. The rest is saved.`;
@@ -110,10 +110,10 @@ export class NewThreadDrafts {
         : undefined;
     if (!rest.prompt?.trim() && !attachmentsIn) {
       // Nothing of it can be kept, but the person has not cleared it either.
-      if (problem) return problem;
+      if (problem) return this.problem(problem);
       if (this.starting.has(id)) this.cleared.add(id);
-      else if (!(await this.remove(id))) return NOT_REMOVED;
-      return undefined;
+      else if (!(await this.remove(id))) return this.problem(NOT_REMOVED);
+      return this.problem();
     }
     this.cleared.delete(id);
     this.show(id, windowId);
@@ -124,7 +124,7 @@ export class NewThreadDrafts {
       savedAt: Date.now(),
       ...(attachmentsIn ? { attachmentsIn } : {}),
     });
-    return (await this.store(id)) ? problem : NOT_SAVED;
+    return this.problem((await this.store(id)) ? problem : undefined);
   }
 
   /**
@@ -152,7 +152,7 @@ export class NewThreadDrafts {
       free.find((draft) => draft.rootWorkspaceId === rootWorkspaceId) ??
       (onlyThere ? undefined : free[0]);
     if (!found) {
-      const problem = this.sayUnreadable();
+      const problem = this.problem(this.sayUnreadable());
       return problem
         ? { rootWorkspaceId: rootWorkspaceId ?? "", environment: "local", problem }
         : undefined;
@@ -164,16 +164,19 @@ export class NewThreadDrafts {
       : { attachments: [] };
     // The window asked for another meanwhile, and shows that one.
     if (this.shownIn.get(found.draftId) !== windowId) return undefined;
-    const problems = [
-      problem,
-      this.failed.has(found.draftId) && NOT_SAVED,
-      this.sayUnreadable(),
-    ].filter(Boolean);
+    const warning = this.problem(problem, this.sayUnreadable());
     return {
       ...draft,
       attachments,
-      ...(problems.length > 0 ? { problem: problems.join(" ") } : {}),
+      ...(warning ? { problem: warning } : {}),
     };
+  }
+
+  /** A different folder can save normally while a first message is still only in memory. */
+  private problem(...messages: (string | undefined)[]): string | undefined {
+    // A failed removal is in the same retry list, but its message was cleared.
+    if ([...this.failed].some((id) => this.drafts.has(id))) messages.push(NOT_SAVED);
+    return messages.filter(Boolean).join(" ") || undefined;
   }
 
   /** Starts one thread for each draft. Meanwhile the draft is not offered to another page. */

@@ -916,9 +916,17 @@ test("a save failure before switching folders stays visible until the next answe
       await chmod(inDraft(draftId), 0o700);
     }
     await expect.poll(prompts, { timeout: 15_000 }).toEqual(["Newer words", "Other words"]);
-    await plus("first").click();
-    await expect(fresh(window)).toHaveValue("Newer words");
+    // The next successful save clears only the disk warning, even if the page has a new error.
+    await holdTimers(window);
+    await fresh(window).fill("/tree");
+    await fresh(window).press("Enter");
+    const validation = "/tree is only available inside an existing session.";
+    await expect(page).toContainText(validation);
+    await expect(page).toContainText(warning);
+    await window.clock.resume();
+    await expect.poll(prompts).toEqual(["/tree", "Newer words"]);
     await expect(page).not.toContainText(warning);
+    await expect(page).toContainText(validation);
   } finally {
     await harness.close();
   }

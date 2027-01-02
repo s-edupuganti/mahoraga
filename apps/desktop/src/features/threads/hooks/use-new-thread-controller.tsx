@@ -99,8 +99,11 @@ export function useNewThreadController(params: UseNewThreadControllerParams) {
     pageRef.current = next;
     setPageState(next);
   }, []);
-  const [composerError, setComposerError] = useState<string | undefined>();
-  const draft = useNewThreadDraft(api, page, pageRef, setComposerError);
+  const [pageError, setComposerError] = useState<string | undefined>();
+  // A successful draft reply must not dismiss a validation error on this page.
+  const [draftProblem, setDraftProblem] = useState<string | undefined>();
+  const draft = useNewThreadDraft(api, page, pageRef, setDraftProblem);
+  const composerError = [pageError, draftProblem].filter(Boolean).join(" ") || undefined;
   const {
     rootWorkspaceId,
     environment,
