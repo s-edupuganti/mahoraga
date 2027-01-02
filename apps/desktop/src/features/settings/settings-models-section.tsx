@@ -25,7 +25,7 @@ interface SettingsModelsSectionProps {
   readonly onSetThinkingLevel: (
     thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"],
   ) => void;
-  readonly onSetScopedModelPatterns: (patterns: readonly string[]) => void;
+  readonly onSetScopedModelPatterns: (patterns: readonly string[]) => Promise<void>;
   readonly onOpenProviders: () => void;
 }
 
@@ -51,16 +51,24 @@ export function SettingsModelsSection({
   const [query, setQuery] = useState("");
   const [showUnconnected, setShowUnconnected] = useState(false);
 
+  // Each save sends the whole list. A second click must start with the first
+  // choice even if the window still has the snapshot from before it.
+  const [pending, setPending] = useState<readonly string[]>();
   const models = runtime?.models ?? [];
   const availableModels = models.filter((model) => model.available);
   const unconnectedModels = models.filter((model) => !model.available && !model.notOffered);
   const notOfferedModels = models.filter((model) => model.notOffered);
 
   // No saved patterns means pi enables every available model.
-  const savedPatterns = runtime?.settings.enabledModelPatterns ?? [];
+  const savedPatterns = pending ?? runtime?.settings.enabledModelPatterns ?? [];
   const activePatterns =
     savedPatterns.length === 0 ? availableModels.map(modelPattern) : savedPatterns;
-  const enabledModels = availableModels.filter((model) => model.scope !== "off");
+  const pendingPatterns = pending && new Set(pending);
+  const isEnabled = (model: RuntimeModelRecord) =>
+    pendingPatterns
+      ? model.scope === "matched" || pendingPatterns.has(modelPattern(model))
+      : model.scope !== "off";
+  const enabledModels = availableModels.filter(isEnabled);
 
   const defaultProvider = runtime?.settings.defaultProvider;
   const defaultModelId = runtime?.settings.defaultModelId;
@@ -79,7 +87,12 @@ export function SettingsModelsSection({
     const next = enabled
       ? [...activePatterns, pattern]
       : activePatterns.filter((entry) => entry !== pattern);
-    if (next.length > 0) onSetScopedModelPatterns(next);
+    if (!next.length) return;
+    setPending(next);
+    void onSetScopedModelPatterns(next).finally(() => {
+      // A reply to an earlier save must not undo a later click.
+      setPending((current) => (current === next ? undefined : current));
+    });
   };
 
   return (
@@ -161,7 +174,7 @@ export function SettingsModelsSection({
           ) : (
             visibleAvailable.map((model) => {
               const pattern = modelPattern(model);
-              const enabled = model.scope !== "off";
+              const enabled = isEnabled(model);
               return (
                 <ModelRow
                   isDefault={
