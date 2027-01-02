@@ -15,6 +15,7 @@ import { unstartedSteps } from "../../electron/mahoraga/unstarted-steps";
 interface Call {
   readonly tool: string;
   readonly args: Readonly<Record<string, unknown>>;
+  readonly id?: string;
 }
 
 const AT_QUESTION = "the run ended before the question was answered.";
@@ -72,9 +73,9 @@ async function startPi(options: {
         content:
           stopReason === "stop"
             ? [{ type: "text", text: "Done." }]
-            : given.map(({ tool, args }, index) => ({
+            : given.map(({ tool, args, id }, index) => ({
                 type: "toolCall",
-                id: `${model.id}-${index + 1}`,
+                id: id ?? `${model.id}-${index + 1}`,
                 name: tool,
                 arguments: args,
               })),
@@ -334,6 +335,15 @@ test("the steps around the one with the open question are saved as not run too",
   });
 });
 
+const stoppedResult = (toolCallId: string) => ({
+  role: "toolResult" as const,
+  toolCallId,
+  toolName: "bash",
+  content: [{ type: "text" as const, text: ABORTED }],
+  isError: true,
+  timestamp: 1,
+});
+
 test("a step that ran is not called unstarted for another one of the reply with its ID", () => {
   const end = { type: "tool_execution_end", toolCallId: "same", toolName: "bash" } as const;
   const ran = { ...end, result: undefined, isError: true, durationMs: 5 };
@@ -344,16 +354,62 @@ test("a step that ran is not called unstarted for another one of the reply with 
   ]) {
     const steps = unstartedSteps();
     ends.forEach(steps.ended);
-    const message = {
-      role: "toolResult" as const,
-      toolCallId: "same",
-      toolName: "bash",
-      content: [{ type: "text" as const, text: ABORTED }],
-      isError: true,
-      timestamp: 1,
-    };
+    const message = stoppedResult("same");
     expect([steps.reworded(message), steps.reworded(message)]).toEqual([undefined, undefined]);
   }
+});
+
+for (const second of ["shared-1", "shared/1"]) {
+  test(`a step with the ID ${second} is saved as not run beside one with the ID shared`, async () => {
+    const calls = [
+      { ...bash("rm a"), id: "shared" },
+      { ...bash("touch b"), id: second },
+    ];
+    await withPi({ calls }, async (pi) => {
+      await pi.stopOnce(() => pi.asked.length === 1);
+      expect(pi.made("b")).toBe(false);
+      expect(await pi.reopened()).toEqual([
+        notRun("shared", AT_QUESTION),
+        notRun(second, BEFORE_IT),
+      ]);
+    });
+  });
+}
+
+test("a closed question does not speak for a step that ran with the same ID", () => {
+  const steps = unstartedSteps();
+  const end = { type: "tool_execution_end", toolName: "bash", result: undefined } as const;
+  steps.ended({ ...end, toolCallId: "shared/1", isError: true, durationMs: 5 });
+  steps.questionEnded("shared/1", NOT_RUN_CLICK);
+  expect(steps.reworded(stoppedResult("shared/1"))).toBeUndefined();
+});
+
+test("the saved outputs stay within their limit, and a large reply makes room for why a step was not run", () => {
+  const large = (length: number) => ({
+    content: [{ type: "text", text: "x".repeat(length) }],
+    details: { screenMode: "drive" },
+  });
+  const mark = { details: { shellUndoMark: "Deletes files" } };
+  const nestedOutputs = { 1: large(16_000), 2: mark, 3: large(16_500) };
+  const size = (outputs: unknown) => Buffer.byteLength(JSON.stringify(outputs));
+  expect(size(nestedOutputs)).toBeLessThanOrEqual(32 * 1024);
+  const steps = unstartedSteps();
+  steps.questionEnded("outer/4", NOT_RUN_CLICK);
+  const sentence = { content: [{ type: "text", text: NOT_RUN_CLICK }] };
+  expect(size({ ...nestedOutputs, 4: sentence })).toBeGreaterThan(32 * 1024);
+  const saved = steps.reworded({
+    ...stoppedResult("outer"),
+    details: { calls: [], nestedOutputs },
+    nestedCalls: {
+      calls: [{ id: "outer/4", name: ACT, status: "error", error: ABORTED }],
+      complete: true,
+    },
+  })?.details;
+  expect(saved).toEqual({
+    calls: [],
+    nestedOutputs: { 1: nestedOutputs[1], 2: mark, 4: sentence },
+  });
+  expect(size((saved as { nestedOutputs: unknown }).nestedOutputs)).toBeLessThanOrEqual(32 * 1024);
 });
 
 for (const [what, call, clicked] of [

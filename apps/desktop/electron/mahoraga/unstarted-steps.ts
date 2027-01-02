@@ -3,6 +3,7 @@ import type { NestedOutput, NestedOutputs } from "@pi-gui/session-driver";
 import { notRunReason } from "../../contracts/held-step";
 import { SCREEN_DO } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
+import { fitNestedOutputs } from "./inner-steps";
 
 type ToolResultMessage = Extract<MessageEndEvent["message"], { role: "toolResult" }>;
 
@@ -14,7 +15,9 @@ export function unstartedSteps() {
   // Undefined for a step that ran: another one of the reply with the same ID must not speak for it.
   const reasons = new Map<string, string | undefined>();
   return {
-    questionEnded: (callId: string, reason: string) => void reasons.set(callId, reason),
+    questionEnded: (callId: string, reason: string) => {
+      if (!reasons.has(callId)) reasons.set(callId, reason);
+    },
     ended: ({ toolCallId, toolName, durationMs }: ToolExecutionEndEvent) => {
       if (durationMs !== undefined) reasons.set(toolCallId, undefined);
       else if (!reasons.has(toolCallId)) {
@@ -39,16 +42,15 @@ export function unstartedSteps() {
       // screen_do ends well even then, and answers with what its first step was told.
       const told = toolName === SCREEN_DO ? calls[0]?.id : undefined;
       const own = reasons.get(toolCallId) ?? (told && reasons.get(told));
-      for (const id of reasons.keys()) {
-        if (id === toolCallId || id.startsWith(`${toolCallId}/`)) reasons.delete(id);
-      }
+      reasons.delete(toolCallId);
+      for (const { id } of calls) reasons.delete(id);
       const [part, ...others] = content;
       const rewords = own !== undefined && part?.type === "text" && part.text === ABORTED;
       const inside = Object.keys(nested).length > 0;
       if (!rewords && !inside) return undefined;
       const kept = message.details as { nestedOutputs?: NestedOutputs } | undefined;
       const details: unknown = inside
-        ? { ...kept, nestedOutputs: { ...kept?.nestedOutputs, ...nested } }
+        ? { ...kept, nestedOutputs: fitNestedOutputs({ ...kept?.nestedOutputs, ...nested }) }
         : kept;
       return {
         ...message,
