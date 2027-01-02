@@ -96,6 +96,22 @@ await test("a Stop tells that each waits, so that no row goes on showing one as 
   );
 });
 
+await test("what waited can be changed and removed at once after a Stop, also while the turn takes long to end", async (t) => {
+  const thread = await working(t);
+  await thread.queue("A", { id: "a" });
+  await thread.queue("B", { id: "b" });
+  const stopped = thread.stop();
+  await until(() => thread.returned.length === 2);
+  assert.equal(await thread.remove("a"), true);
+  assert.deepEqual(thread.left(), aside("B"));
+  assert.equal(thread.snapshot()?.status, "running");
+  thread.answer.release();
+  await Promise.all([stopped, thread.second]);
+  await rest();
+  assert.deepEqual(thread.left(), aside("B"));
+  assert.equal(thread.asked.length, 2);
+});
+
 await test("a message that Pi took right before a Stop is in the thread once, and waits no more", async (t) => {
   const taking = pause(t);
   let holdTurn = false;
@@ -108,9 +124,17 @@ await test("a message that Pi took right before a Stop is in the thread once, an
   thread.answer.release();
   await taking.arrived;
   const stopped = thread.stop();
+  await until(() => thread.returned.length > 0);
+  // It is too late to take it back, so it is not told to be unsent either.
+  assert.equal(await thread.remove("a"), false);
+  assert.deepEqual(thread.left(), [["A", "followUp", undefined], ...aside("B")]);
   taking.release();
   await Promise.all([stopped, thread.second]);
   await rest();
+  assert.deepEqual(
+    thread.returned.map(({ id }) => id),
+    ["b"],
+  );
   assert.equal(thread.said().filter((text) => text === "A").length, 1);
   assert.deepEqual(thread.started, ["A"]);
   assert.deepEqual(thread.left(), aside("B"));
