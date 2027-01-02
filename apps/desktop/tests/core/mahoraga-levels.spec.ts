@@ -152,6 +152,11 @@ test("at the look level a shell write asks first, and the yes ends with the next
 });
 
 const LONG_TEXT = Array.from({ length: 3_000 }, (_, n) => `line ${n} of the list`).join("\n");
+const WRAPPED_TEXT = [
+  LONG_TEXT,
+  ...Array.from({ length: 60 }, (_, n) => (n % 2 ? "salt" : "paper and ".repeat(14) + "ink")),
+  "Last line",
+].join("\n");
 const FILE_ASKS = [
   {
     ask: "Write the list.",
@@ -185,6 +190,13 @@ const FILE_ASKS = [
     box: LONG_TEXT,
     picture: "file-long.png",
   },
+  {
+    ask: "Write the list with wrapped lines.",
+    call: { tool: "write", args: { path: "wrapped.txt", content: WRAPPED_TEXT } },
+    words: "Create “wrapped.txt” with the text below. This needs the write level",
+    box: WRAPPED_TEXT,
+    picture: "file-long-wrapped.png",
+  },
 ] as const;
 
 function scriptFiles({ messages, toolNames }: ScriptedChatRequest): ScriptedReply {
@@ -208,12 +220,18 @@ test("a question about a file says what happens to it and shows the text", async
 
     for (const { ask, words, box: text, picture } of FILE_ASKS) {
       await test.step(ask, async () => {
+        if (text === WRAPPED_TEXT) {
+          await harness.electronApp.evaluate(({ BrowserWindow }) => {
+            BrowserWindow.getAllWindows()[0]!.setSize(560, 600);
+          });
+          await expect.poll(() => window.evaluate(() => globalThis.innerWidth)).toBe(560);
+        }
         await composer.fill(ask);
         await composer.press("Enter");
         await expect(window.getByRole("dialog", { name: "Allow this shell step?" })).toBeVisible();
         await expect(dialog).toContainText(words);
         await expect.poll(() => box.textContent()).toBe(text);
-        if (text === LONG_TEXT) {
+        if (text === LONG_TEXT || text === WRAPPED_TEXT) {
           await expect(yes).toBeInViewport({ ratio: 1 });
           await expect(dialog.getByTestId("extension-dialog-cancel")).toBeInViewport({ ratio: 1 });
           await expect(dialog.getByText("More below")).toBeVisible();
@@ -224,6 +242,11 @@ test("a question about a file says what happens to it and shows the text", async
           await content.evaluate((area) => area.scrollTo({ top: area.scrollHeight }));
           await expect(content).toHaveAttribute("data-scrolls", "at-end");
           await expect(yes).toHaveAttribute("aria-disabled", "false");
+          await expect
+            .poll(() =>
+              content.evaluate((area) => area.scrollHeight - area.clientHeight - area.scrollTop),
+            )
+            .toBeLessThanOrEqual(1);
         } else {
           await expect(yes).toHaveAttribute("aria-disabled", "false");
           await window.screenshot({ path: join(ARTIFACTS, picture) });
@@ -236,6 +259,7 @@ test("a question about a file says what happens to it and shows the text", async
       });
     }
     expect(await readFile(join(workspace, "list.txt"), "utf8")).toBe(LONG_TEXT);
+    expect(await readFile(join(workspace, "wrapped.txt"), "utf8")).toBe(WRAPPED_TEXT);
   } finally {
     await close();
   }
