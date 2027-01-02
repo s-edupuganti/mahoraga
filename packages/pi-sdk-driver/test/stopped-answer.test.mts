@@ -317,9 +317,9 @@ for (const [moment, replies, shows] of [
 
 const NOT_RUN = "It was not run, because nobody answered before the Stop.";
 /** Asks before `quick`, and puts its own words in the result if a Stop ends the question. */
-const asksFirst: ExtensionFactory = (pi) => {
+const asksFirst: ExtensionFactory = async (pi) => {
   const unanswered = new Set<string>();
-  steps(pi);
+  await steps(pi);
   pi.on("tool_call", async ({ toolCallId, toolName }, { signal }) => {
     if (toolName === "wrong") return { block: true, reason: "The person said no" };
     if (toolName !== "quick") return undefined;

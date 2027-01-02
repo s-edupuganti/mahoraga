@@ -146,9 +146,7 @@ test("a step says its kind, decision, outcome and time, and never its content", 
   const refused = notRunReason("shell", "screen input cannot run beside a script.");
   expect(step("write", {}, false, text(refused))).toMatch(/decision=blocked ok=false/);
   // Pi says this of a step that had begun too, so it is no proof that nothing ran.
-  expect(step("write", {}, false, text("Operation aborted"))).toMatch(
-    /decision=allowed ok=false/,
-  );
+  expect(step("write", {}, false, text("Operation aborted"))).toMatch(/decision=allowed ok=false/);
 });
 
 test("a screen step says Freefall's mode and outcome words, but not what was typed", () => {
