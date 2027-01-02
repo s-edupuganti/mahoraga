@@ -128,6 +128,7 @@ test("what waits when the person presses Stop still does, in every window and af
       await expect(window.getByTestId("composer")).toHaveValue("Draft");
     }
     await other.close();
+    await expect(thread.window().locator(".session-row__unsent")).toHaveCount(1);
     // The agent did not read it, so the thread does not show it as sent any more.
     await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
 
