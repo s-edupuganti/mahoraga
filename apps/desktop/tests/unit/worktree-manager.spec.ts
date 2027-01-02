@@ -1,5 +1,14 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, mkdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -396,4 +405,93 @@ test("every folder but one without Git has a list of worktrees, be it empty", ()
     site: listed.site,
     "not open": listed["not open"],
   });
+});
+
+test("a worktree with new files is kept, also when Git is set to hide them", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wt-hidden-"));
+  const repo = await makeRepo(root);
+  const main: WorkspaceRef = { workspaceId: "main", path: repo, displayName: "repo" };
+  const worktreeRoot = join(root, "worktrees");
+  const { manager } = makeManager(worktreeRoot);
+  await git(repo, "config", "status.showUntrackedFiles", "no");
+  const created = await manager.createWorktree(main, {
+    path: join(worktreeRoot, "repo", "task-1"),
+    branchName: "pi/task-1",
+  });
+  const work = join(created.path, "new.txt");
+  await writeFile(work, "not committed\n");
+
+  await expect(manager.removeWorktree(main, created.worktreeId)).rejects.toThrow(
+    "has changes that are not committed",
+  );
+  expect(await pathExists(work)).toBe(true);
+  // At the start nobody is even asked.
+  const pruned = await manager.pruneOrphanedWorktrees({ worktreeRoot, referencedPaths: new Set() });
+  expect(pruned).toEqual({ removed: [], skipped: [created.path] });
+  expect(await pathExists(work)).toBe(true);
+  await rm(root, { recursive: true, force: true });
+});
+
+test("the start removes no worktree that holds files Git ignores", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wt-ignored-"));
+  const repo = await makeRepo(root);
+  await writeFile(join(repo, ".gitignore"), ".env\n");
+  await git(repo, "add", ".gitignore");
+  await git(repo, "commit", "-qm", "ignore");
+  const main: WorkspaceRef = { workspaceId: "main", path: repo, displayName: "repo" };
+  const worktreeRoot = join(root, "worktrees");
+  const { manager } = makeManager(worktreeRoot);
+  const created = await manager.createWorktree(main, {
+    path: join(worktreeRoot, "repo", "task-1"),
+    branchName: "pi/task-1",
+  });
+  await writeFile(join(created.path, ".env"), "KEY=only-here\n");
+
+  const pruned = await manager.pruneOrphanedWorktrees({ worktreeRoot, referencedPaths: new Set() });
+  expect(pruned).toEqual({ removed: [], skipped: [created.path] });
+  expect(await pathExists(join(created.path, ".env"))).toBe(true);
+  await rm(root, { recursive: true, force: true });
+});
+
+test("a worktree that could not be made completely leaves nothing behind", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wt-hook-"));
+  const repo = await makeRepo(root);
+  const main: WorkspaceRef = { workspaceId: "main", path: repo, displayName: "repo" };
+  const { manager } = makeManager(join(root, "worktrees"));
+  // Git makes the folder and the branch first, and fails only then.
+  await writeFile(join(repo, ".git", "hooks", "post-checkout"), "#!/bin/sh\nexit 2\n");
+  await chmod(join(repo, ".git", "hooks", "post-checkout"), 0o755);
+  const path = join(root, "worktrees", "repo", "task-1");
+
+  await expect(manager.createWorktree(main, { path, branchName: "pi/task-1" })).rejects.toThrow();
+  expect(await pathExists(path)).toBe(false);
+  expect(await branchExists(repo, "pi/task-1")).toBe(false);
+  expect((await manager.refreshWorktrees(main)).worktrees.map((entry) => entry.path)).toEqual([
+    repo,
+  ]);
+
+  // What was there before is not this call's to take away.
+  await git(repo, "branch", "pi/older");
+  await expect(manager.createWorktree(main, { path, branchName: "pi/older" })).rejects.toThrow();
+  expect(await branchExists(repo, "pi/older")).toBe(true);
+  await mkdir(path, { recursive: true });
+  await writeFile(join(path, "mine.txt"), "mine\n");
+  await expect(manager.createWorktree(main, { path, branchName: "pi/task-2" })).rejects.toThrow();
+  expect(await pathExists(join(path, "mine.txt"))).toBe(true);
+  await rm(root, { recursive: true, force: true });
+});
+
+test("a repository without a commit says what is missing", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wt-empty-"));
+  const repo = join(root, "repo");
+  await mkdir(repo);
+  await git(repo, "init", "-q");
+  const { manager } = makeManager(join(root, "worktrees"));
+  await expect(
+    manager.createWorktree(
+      { workspaceId: "main", path: repo, displayName: "repo" },
+      { path: join(root, "worktrees", "repo", "task-1"), branchName: "pi/task-1" },
+    ),
+  ).rejects.toThrow(/^This folder has no commit yet\./);
+  await rm(root, { recursive: true, force: true });
 });

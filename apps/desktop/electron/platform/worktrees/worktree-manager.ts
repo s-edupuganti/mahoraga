@@ -197,7 +197,29 @@ export class GitWorktreeManager {
     const worktreePath = resolve(normalizedPath);
 
     await mkdir(dirname(worktreePath), { recursive: true });
+    const isNew =
+      !(await exists(worktreePath)) &&
+      !(input.branchName && (await hasRef(repoRoot, `refs/heads/${input.branchName}`)));
 
+    try {
+      return await this.addWorktree(workspace, repoRoot, worktreePath, input);
+    } catch (error) {
+      // Git can fail after it made the folder and the branch, for example in a hook.
+      if (isNew) await this.destroyWorktree(workspace, { ...input, path: worktreePath });
+      if (await hasRef(repoRoot, "HEAD")) throw error;
+      throw new Error(
+        "This folder has no commit yet. Make its first commit, then create the worktree.",
+        { cause: error },
+      );
+    }
+  }
+
+  private async addWorktree(
+    workspace: WorkspaceRef,
+    repoRoot: string,
+    worktreePath: string,
+    input: CreateWorktreeOptions,
+  ): Promise<WorktreeCatalogEntry> {
     const args = ["-C", repoRoot, "worktree", "add"];
     if (input.branchName) {
       args.push("-b", input.branchName);
@@ -245,6 +267,7 @@ export class GitWorktreeManager {
         "-C",
         repoRoot,
         "worktree",
+        ...COUNT_NEW_FILES,
         "remove",
         ...(options.force ? ["--force"] : []),
         targetPath,
@@ -258,6 +281,12 @@ export class GitWorktreeManager {
       throw error;
     }
 
+      if (!options.force && (await holdsUnsavedFiles(targetPath).catch(() => false))) {
+        throw new Error(
+          "This worktree has changes that are not committed, so it was not removed. Commit or delete them first.",
+          { cause: error },
+        );
+      }
     await this.refreshWorktrees(workspace);
     await deleteAppWorktreeBranch(repoRoot, existing?.branchName);
   }
@@ -310,8 +339,9 @@ export class GitWorktreeManager {
    * Startup reconcile pass: remove git worktrees under the app's worktree root
    * that no longer have a catalog/session reference. Only merged `pi/*` branches
    * are eligible. Never force-removes a dirty worktree (a non-`--force`
-   * `git worktree remove` refuses when the tree is modified), so user work is
-   * never destroyed — protected worktrees are skipped and reported instead.
+   * `git worktree remove` refuses when the tree is modified), and leaves one with
+   * ignored files too, which git would delete: nobody is asked here. So user work
+   * is never destroyed — protected worktrees are skipped and reported instead.
    */
   async pruneOrphanedWorktrees(
     input: PruneOrphanedWorktreesInput,
@@ -347,9 +377,12 @@ export class GitWorktreeManager {
 
       try {
         // No `--force`: git refuses to remove a dirty worktree, protecting user work.
-        await runGit(["-C", repoRoot, "worktree", "remove", candidatePath]);
+        await runGit([...COUNT_NEW_FILES, "-C", repoRoot, "worktree", "remove", candidatePath]);
         removed.push(candidatePath);
         await deleteAppWorktreeBranch(repoRoot, branchName);
+        if (await holdsUnsavedFiles(candidatePath, ["--ignored"])) {
+          throw new Error("it holds files that are in no commit");
+        }
       } catch (error) {
         skipped.push(candidatePath);
         console.warn(`pi-gui: kept orphaned worktree ${candidatePath}: ${errorMessage(error)}`);
@@ -385,6 +418,35 @@ async function isBranchMergedIntoHead(repoRoot: string, branchName: string): Pro
   try {
     await runGit([
       "-C",
+/** Git removes a worktree with new files in it when it is set to hide them, unless told otherwise. */
+const COUNT_NEW_FILES = ["-c", "status.showUntrackedFiles=normal"];
+
+async function holdsUnsavedFiles(
+  worktreePath: string,
+  options: readonly string[] = [],
+): Promise<boolean> {
+  const status = ["status", "--porcelain", ...options];
+  return (await runGit([...COUNT_NEW_FILES, "-C", worktreePath, ...status])) !== "";
+}
+
+async function hasRef(repoRoot: string, ref: string): Promise<boolean> {
+  try {
+    await runGit(["-C", repoRoot, "rev-parse", "--verify", "--quiet", ref]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
       repoRoot,
       "merge-base",
       "--is-ancestor",
