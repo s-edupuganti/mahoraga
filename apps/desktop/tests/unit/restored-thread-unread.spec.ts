@@ -25,6 +25,8 @@ const desktop = resolve(__dirname, "../..");
 const agentDirBefore = process.env.PI_CODING_AGENT_DIR;
 let folder: string;
 let store: DesktopAppStore | undefined;
+// One driver module per worker, as in the app. Each import registers an exit listener.
+let Store: typeof DesktopAppStore;
 
 test.beforeEach(async () => {
   folder = await realpath(await mkdtemp(join(tmpdir(), "restored-unread-")));
@@ -90,7 +92,7 @@ async function restore(lastViewed: number) {
       },
     }),
   );
-  const Store = await loadStore();
+  Store ??= await loadStore();
   let view: AppView = "threads";
   const started = new Store({
     userDataDir: folder,
@@ -382,61 +384,86 @@ test("focus tells the window about a new branch before the file check can hold i
 
 /** Keep the open Pi session, but make the next store read the first one for this branch. */
 async function firstLoadElsewhere() {
-  const { started, thread } = await restore(AFTER_ITS_ANSWER);
+  const { started, thread, goTo } = await restore(AFTER_ITS_ANSWER);
   const key = `${thread.workspaceId}:${thread.sessionId}`;
   await started["sessionEventQueues"].get(key);
   await branchElsewhere(started, thread);
   started["sessionState"].loadedTranscriptKeys.delete(key);
   started["sessionState"].transcriptCache.delete(key);
   await started.updateComposerDraft(thread, "Next question");
-  return { started, thread };
+  const duringFileCheck = (work: () => Promise<void>) => {
+    const record = started["recordSelectedTranscriptFileStat"].bind(started);
+    started["recordSelectedTranscriptFileStat"] = async (ref) => {
+      started["recordSelectedTranscriptFileStat"] = record;
+      await work();
+      await record(ref);
+    };
+  };
+  return { started, thread, key, goTo, duringFileCheck };
 }
 
-for (const when of ["during the first file check", "after a background read", "behind Settings"]) {
+for (const when of [
+  "during the first file check",
+  "after a background read",
+  "behind Settings",
+  "after leaving the thread during the read",
+  "after the rows were replaced",
+]) {
   test(`sending ${when} keeps the draft when the first load found another branch`, async () => {
     const server = await useScriptedModel();
     try {
-      const { started, thread } = await firstLoadElsewhere();
+      const { started, thread, key, goTo, duringFileCheck } = await firstLoadElsewhere();
       const send = async () => {
         const result = await started.submitComposer(thread, "Next question");
         expect(server.requests).toHaveLength(0);
         expect(result.lastError).toContain("from an earlier place, so nothing was sent");
         expect(result.composerDraft).toBe("Next question");
       };
-      if (when === "during the first file check") {
-        const record = started["recordSelectedTranscriptFileStat"].bind(started);
-        let tried = false;
-        started["recordSelectedTranscriptFileStat"] = async (ref) => {
-          started["recordSelectedTranscriptFileStat"] = record;
-          tried = true;
-          await send();
-          await record(ref);
-        };
-        await started.getSelectedTranscript();
-        expect(tried).toBe(true);
-      } else {
-        if (when === "behind Settings")
+      switch (when) {
+        case "during the first file check": {
+          let tried = false;
+          duringFileCheck(async () => {
+            tried = true;
+            await send();
+          });
+          await started.getSelectedTranscript();
+          expect(tried).toBe(true);
+          return;
+        }
+        case "behind Settings":
           await started.getSelectedTranscriptForView({ activeView: "settings" });
-        else {
+          break;
+        case "after leaving the thread during the read":
+          duringFileCheck(() => goTo("settings"));
+          await started.getSelectedTranscriptForView({ activeView: "threads" });
+          await goTo("threads");
+          break;
+        case "after the rows were replaced":
+          await started["ensureTranscriptLoaded"](thread);
+          started["sessionState"].transcriptCache.set(key, []);
+          expect((await started.getSelectedTranscript())?.transcript).toEqual([]);
+          break;
+        case "after a background read":
           await started["ensureTranscriptLoaded"](thread);
           started.publishSelectedTranscript();
-        }
-        await send();
+          break;
       }
+      await send();
     } finally {
       await server.close();
     }
   });
 }
 
-for (const via of ["selected thread", "window", "listener"]) {
+for (const via of ["selected thread", "window", "listener", "window after a notice"]) {
   test(`a first load handed to the ${via} allows one send without another warning`, async () => {
     const server = await useScriptedModel();
     try {
       const { started, thread } = await firstLoadElsewhere();
       await started["ensureTranscriptLoaded"](thread);
+      if (via === "window after a notice") await started.tellThread(thread, "Notice");
       let shown: SelectedTranscriptRecord | null;
-      if (via === "window")
+      if (via.startsWith("window"))
         shown = await started.getSelectedTranscriptForView({ activeView: "threads" });
       else if (via === "listener") {
         shown = await new Promise<SelectedTranscriptRecord | null>((ready) => {
