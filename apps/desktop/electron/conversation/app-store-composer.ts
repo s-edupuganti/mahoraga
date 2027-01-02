@@ -418,6 +418,7 @@ async function editQueuedComposerMessage(
     .holdQueuedMessage(sessionRef, messageId, true)
     .catch((error: unknown) => {
       putBack();
+      store.emit();
       throw error;
     });
   const [message] = mergeQueuedComposerMessages(
@@ -490,6 +491,7 @@ async function removeQueuedComposerMessage(
     });
   } catch (error) {
     putBack();
+    store.emit();
     throw error;
   }
   if (!removed) {

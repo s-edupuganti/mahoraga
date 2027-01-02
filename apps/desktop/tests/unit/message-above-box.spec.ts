@@ -25,6 +25,11 @@ function fixture(
   ]);
   const told: string[] = [];
   let lastError = errors.get("w:shown");
+  const edits = new Map<string, unknown>();
+  const publish = () => {
+    lastError = errors.get("w:shown");
+    return {};
+  };
   /** The app says this in the thread. */
   const say = (thread: typeof shown, text: string) => {
     errors.set(`w:${thread.sessionId}`, text);
@@ -85,12 +90,14 @@ function fixture(
     setComposerDraftForSession: () => undefined,
     hasOtherWindows: () => false,
     getQueuedComposerMessages: () => [],
-    getQueuedComposerEditState: () => undefined,
-    setQueuedComposerEditState: () => undefined,
+    getQueuedComposerEditState: ({ sessionId }: typeof shown) => edits.get(sessionId),
+    setQueuedComposerEditState: ({ sessionId }: typeof shown, edit: unknown) =>
+      edits.set(sessionId, edit),
     recordUserMessageRecency: () => true,
     publishSelectedTranscriptFor: () => undefined,
     schedulePersistUiState: () => undefined,
-    emit: () => ({}),
+    // A window is given what the app says in its thread each time.
+    emit: publish,
     // As the app does it: of the thread in view, whichever had the change.
     refreshState: async ({ clearLastError }: RefreshStateOptions) => {
       if (clearLastError) errors.delete("w:shown");
@@ -108,6 +115,9 @@ function fixture(
     say,
     inSight: () => lastError,
     end: () => (status = "idle"),
+    publish,
+    startEdit: ({ sessionId }: typeof shown) =>
+      edits.set(sessionId, { messageId: "waiting", restoreDraft: "", restoreAttachments: [] }),
   };
 }
 
@@ -196,9 +206,14 @@ for (const name of ["remove", "edit"] as const)
     const fail = () => {
       throw new Error("The thread cannot be opened.");
     };
-    const { owner, errors } = fixture("running", fail);
+    const { owner, errors, inSight, publish } = fixture("running", () => {
+      // Something else in the app changes meanwhile, and the window is told.
+      publish();
+      fail();
+    });
     await expect(ACTIONS[name](owner, shown)).rejects.toThrow();
     expect(errors.get("w:shown")).toBe("Not stopped.");
+    expect(inSight()).toBe("Not stopped.");
 
     const newer = fixture("running", () => {
       newer.errors.set("w:shown", "Not stopped, the second.");
@@ -206,6 +221,18 @@ for (const name of ["remove", "edit"] as const)
     });
     await expect(ACTIONS[name](newer.owner, shown)).rejects.toThrow();
     expect(newer.errors.get("w:shown")).toBe("Not stopped, the second.");
+  });
+
+for (const thread of [shown, other])
+  test(`a remove that fails while the message is edited in the thread ${thread === shown ? "in view" : "not in view"} leaves what the window shows`, async () => {
+    const { owner, errors, inSight, startEdit } = fixture("running", () => {
+      throw new Error("The thread cannot be opened.");
+    });
+    const before = [...errors];
+    startEdit(thread);
+    await expect(ACTIONS.remove(owner, thread)).rejects.toThrow();
+    expect(new Map(errors)).toEqual(new Map(before));
+    expect(inSight()).toBe("Not stopped.");
   });
 
 test("that a Stop came too late is not said again after an action that failed, if its run has ended", async () => {
