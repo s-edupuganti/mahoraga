@@ -252,9 +252,16 @@ export class GitWorktreeManager {
     options: RemoveWorktreeOptions = {},
   ): Promise<string> {
     const repoRoot = await resolveRepositoryRoot(workspace.path);
-    const resolvedId = await canonicalPath(worktreeId);
-    const existing = await this.options.catalogStorage.worktrees.getWorktree(resolvedId);
-    const targetPath = await canonicalPath(existing?.path ? existing.path : resolvedId);
+    const { worktrees } = this.options.catalogStorage;
+    const place = await placeOf(worktreeId);
+    const existing =
+      (await worktrees.getWorktree(worktreeId)) ?? (await worktrees.getWorktree(place));
+    const targetPath = existing?.path ?? place;
+    if ((await placeOf(targetPath)) !== targetPath || (await isLink(targetPath))) {
+      throw new Error(
+        "This worktree was moved, and its old place leads to another one, so nothing was removed.",
+      );
+    }
     if (
       existing?.kind === "primary" ||
       (!existing && targetPath === (await canonicalPath(workspace.path)))
@@ -329,12 +336,13 @@ export class GitWorktreeManager {
     failure: unknown,
   ): Promise<unknown> {
     const { branchName, madeAt } = made;
-    const path = await canonicalPath(made.path);
+    const path = await placeOf(made.path);
     try {
       const repoRoot = await resolveRepositoryRoot(workspace.path);
       // Git can have failed before it put anything there.
       if (!(await removeEmptyFolder(path))) {
-        if (!(await isAsMade(path, made))) throw new Error("something was put there");
+        if ((await isLink(path)) || !(await isAsMade(path, made)))
+          throw new Error("something was put there");
         await runGit([...COUNT_NEW_FILES, "-C", repoRoot, "worktree", "remove", path]);
       }
       // Only while it is at that commit. `branch -d` would ask whether the first folder has it.
@@ -760,6 +768,16 @@ async function runGit(args: readonly string[], env?: NodeJS.ProcessEnv): Promise
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+/** Where a worktree is, or was. A link there is not followed, for it can lead to another one. */
+async function placeOf(path: string): Promise<string> {
+  const given = resolve(path);
+  return join(await canonicalPath(dirname(given)), basename(given));
+}
+
+async function isLink(path: string): Promise<boolean> {
+  return (await lstat(path).catch(() => undefined))?.isSymbolicLink() ?? false;
 }
 
 async function canonicalPath(pathValue: string): Promise<string> {

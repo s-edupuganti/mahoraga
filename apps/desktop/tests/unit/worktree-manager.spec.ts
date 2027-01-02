@@ -674,6 +674,57 @@ test("Remove worktree asks about the folder that Git would delete, also without 
   await rm(root, { recursive: true, force: true });
 });
 
+test("a worktree whose place leads to another one now takes nothing from that one", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "wt-swapped-")));
+  const repo = await makeRepo(root);
+  await writeFile(join(repo, ".git", "info", "exclude"), ".env\n");
+  const main: WorkspaceRef = { workspaceId: "main", path: repo, displayName: "repo" };
+  const worktreeRoot = join(root, "worktrees");
+  const { manager, catalog } = makeManager(worktreeRoot);
+  const make = (folder: string, name: string) =>
+    manager.createWorktree(main, {
+      path: join(worktreeRoot, folder, name),
+      branchName: `pi/${folder}-${name}`,
+    });
+  const [asked, other] = [await make("repo", "task"), await make("repo", "other")];
+  const [askedToo, otherToo] = [await make("one", "task"), await make("two", "task")];
+  for (const { path } of [other, otherToo]) await writeFile(join(path, ".env"), "KEY=only-here\n");
+  await rename(asked.path, join(root, "moved"));
+  await symlink(other.path, asked.path);
+  // The folder above it can lead elsewhere as well.
+  await rename(dirname(askedToo.path), join(root, "moved-too"));
+  await symlink(dirname(otherToo.path), dirname(askedToo.path));
+
+  const reached: string[] = [];
+  const remove = (id: string) =>
+    manager.removeWorktree(main, id, { beforeRemoval: (path) => reached.push(path) });
+  const moved = "its old place leads to another one";
+  await expect(remove(asked.worktreeId)).rejects.toThrow(moved);
+  await expect(remove(askedToo.worktreeId)).rejects.toThrow(moved);
+  await catalog.worktrees.deleteWorktree(asked.worktreeId);
+  await expect(remove(asked.worktreeId)).rejects.toThrow(moved);
+  expect(reached).toEqual([]);
+
+  const told = String(await manager.undoWorktree(main, asked, "no thread"));
+  expect(told).toContain(`It is in ${asked.path}, on the branch pi/repo-task.`);
+  const referencedPaths = new Set([other.path, otherToo.path]);
+  const pruned = await manager.pruneOrphanedWorktrees({ worktreeRoot, referencedPaths });
+  expect(pruned.removed).toEqual([]);
+
+  for (const { path } of [other, otherToo]) expect(await pathExists(join(path, ".env"))).toBe(true);
+  for (const path of ["moved", "moved-too/task"])
+    expect(await pathExists(join(root, path, "seed.txt"))).toBe(true);
+  for (const { branchName } of [asked, other, askedToo, otherToo])
+    expect(await branchExists(repo, branchName)).toBe(true);
+  // Git empties a folder through a link to it, and fails only then.
+  const own = await make("repo", "own");
+  await rename(own.path, join(root, "own"));
+  await symlink(join(root, "own"), own.path);
+  expect(String(await manager.undoWorktree(main, own, "no thread"))).toContain("so it was kept");
+  expect(await pathExists(join(root, "own", "seed.txt"))).toBe(true);
+  await rm(root, { recursive: true, force: true });
+});
+
 test("a change that Git was told not to look at is not deleted, and a sparse checkout can go", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "wt-marks-")));
   const repo = await makeRepo(root);
