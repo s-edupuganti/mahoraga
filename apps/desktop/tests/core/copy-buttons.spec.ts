@@ -190,3 +190,47 @@ test("answer and code block Copy controls localize in Chinese", async () => {
     await harness.close();
   }
 });
+
+test("answer and code block Copy controls report failure when the clipboard refuses", async () => {
+  test.setTimeout(60_000);
+  const { harness, window } = await launchWithCodeAnswer("copy-buttons-failure");
+  try {
+    await window.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: () => Promise.reject(new Error("Clipboard denied")),
+        },
+      });
+    });
+
+    const answer = window.locator(".timeline-item--assistant").last();
+    const copyAnswer = answer.getByTestId("copy-answer");
+    const copyCode = answer.getByTestId("copy-code-block").first();
+
+    await copyAnswer.click();
+    await expect(copyAnswer).toContainText("Not copied");
+    await expect(copyAnswer).toHaveAttribute("data-copy-state", "failed");
+    await expect(answer.getByTestId("answer-copy-status")).toHaveText("Could not copy answer");
+
+    await copyCode.click();
+    await expect(copyCode).toHaveAttribute("data-label", "Not copied");
+    await expect(copyCode).toHaveAttribute("data-copy-state", "failed");
+    await expect(answer.getByTestId("code-copy-status")).toHaveText("Could not copy code");
+
+    // Also when navigator.clipboard is unavailable altogether.
+    await window.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: undefined,
+      });
+    });
+    const secondCode = answer.getByTestId("copy-code-block").nth(1);
+    await secondCode.click();
+    await expect(secondCode).toHaveAttribute("data-label", "Not copied");
+    await expect(secondCode).toHaveAttribute("data-copy-state", "failed");
+    await expect(answer.getByTestId("code-copy-status")).toHaveText("Could not copy code");
+  } finally {
+    await harness.close();
+  }
+});

@@ -178,7 +178,7 @@ function TimelineMessage({
   readonly onOpenAnnotation?: OpenAnnotation;
 }) {
   const { t } = useTranslation();
-  const { copied, copy } = useCopyFeedback();
+  const { status: copyStatus, copy } = useCopyFeedback();
   const articleRef = useRef<HTMLElement | null>(null);
   const crossProject = useMemo(
     () => (item.role === "user" ? parseCrossProjectMessage(item.text) : null),
@@ -269,20 +269,33 @@ function TimelineMessage({
         text={item.text}
         workspacePath={workspacePath}
       />
-      <div className={`timeline-item__actions${copied ? " timeline-item__actions--visible" : ""}`}>
+      <div
+        className={`timeline-item__actions${copyStatus !== "idle" ? " timeline-item__actions--visible" : ""}`}
+      >
         <button
           type="button"
           className="timeline-item__action"
-          title={copied ? t("copy.answerCopied") : t("copy.answer")}
+          title={
+            copyStatus === "copied"
+              ? t("copy.answerCopied")
+              : copyStatus === "failed"
+                ? t("copy.answerNotCopied")
+                : t("copy.answer")
+          }
           aria-label={t("copy.answer")}
-          data-copied={copied ? "" : undefined}
+          data-copied={copyStatus === "copied" ? "" : undefined}
+          data-copy-state={copyStatus !== "idle" ? copyStatus : undefined}
           data-testid="copy-answer"
           disabled={!item.text}
           onClick={() => copy(item.text)}
         >
-          {copied ? <CheckIcon /> : <CopyIcon />}
+          {copyStatus === "copied" ? <CheckIcon /> : <CopyIcon />}
           <span className="timeline-item__action-label">
-            {copied ? t("copy.copied") : t("copy.button")}
+            {copyStatus === "copied"
+              ? t("copy.copied")
+              : copyStatus === "failed"
+                ? t("copy.notCopied")
+                : t("copy.button")}
           </span>
         </button>
         <button
@@ -302,7 +315,11 @@ function TimelineMessage({
           <span className="timeline-item__action-label">Fork</span>
         </button>
         <span className="sr-only" data-testid="answer-copy-status" role="status">
-          {copied ? t("copy.answerCopied") : ""}
+          {copyStatus === "copied"
+            ? t("copy.answerCopied")
+            : copyStatus === "failed"
+              ? t("copy.answerNotCopied")
+              : ""}
         </span>
       </div>
       {markers}

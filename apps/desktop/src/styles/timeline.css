@@ -224,6 +224,10 @@
   color: var(--ink);
 }
 
+.timeline-item__action[data-copy-state="failed"] {
+  color: var(--danger);
+}
+
 .timeline-item__bubble {
   width: min(620px, 100%);
   min-width: 0;
@@ -1101,6 +1105,10 @@
 
 .message__content .message__code-copy[data-copied] {
   color: var(--ink);
+}
+
+.message__content .message__code-copy[data-copy-state="failed"] {
+  color: var(--danger);
 }
 
 .message__content pre {

@@ -289,10 +289,13 @@ test("extractCodeBlockInfo strips the trailing fence newline and extracts the la
   for (const key of [
     "copy.button",
     "copy.copied",
+    "copy.notCopied",
     "copy.answer",
     "copy.answerCopied",
+    "copy.answerNotCopied",
     "copy.code",
     "copy.codeCopied",
+    "copy.codeNotCopied",
   ] as const) {
     expect(en[key]).toBeTruthy();
     expect(zhCN[key]).toBeTruthy();

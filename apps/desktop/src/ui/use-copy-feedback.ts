@@ -2,36 +2,51 @@ import { useCallback, useEffect, useState } from "react";
 
 export const COPIED_FEEDBACK_MS = 1_500;
 
-export function useCopyFeedback(onCopied?: () => void): {
-  readonly copied: boolean;
+export type CopyFeedbackStatus = "idle" | "copied" | "failed";
+
+export function useCopyFeedback(onResult?: (result: Exclude<CopyFeedbackStatus, "idle">) => void): {
+  readonly status: CopyFeedbackStatus;
   readonly copy: (text: string) => void;
 } {
-  // Bumped on each successful copy so repeat clicks restart the confirmation timer.
-  const [copyCount, setCopyCount] = useState(0);
-  const [copied, setCopied] = useState(false);
+  // Bumped on each copy attempt so repeat clicks restart the confirmation timer.
+  const [attempt, setAttempt] = useState<{
+    readonly count: number;
+    readonly result: CopyFeedbackStatus;
+  }>({ count: 0, result: "idle" });
+  const [status, setStatus] = useState<CopyFeedbackStatus>("idle");
 
   useEffect(() => {
-    if (copyCount === 0) return undefined;
-    setCopied(true);
-    const timer = window.setTimeout(() => setCopied(false), COPIED_FEEDBACK_MS);
+    if (attempt.count === 0) return undefined;
+    setStatus(attempt.result);
+    const timer = window.setTimeout(() => setStatus("idle"), COPIED_FEEDBACK_MS);
     return () => window.clearTimeout(timer);
-  }, [copyCount]);
+  }, [attempt]);
+
+  const record = useCallback(
+    (result: Exclude<CopyFeedbackStatus, "idle">) => {
+      setAttempt((current) => ({ count: current.count + 1, result }));
+      onResult?.(result);
+    },
+    [onResult],
+  );
 
   const copy = useCallback(
     (text: string) => {
-      if (!navigator.clipboard?.writeText) return;
+      if (!navigator.clipboard?.writeText) {
+        console.error("[renderer] navigator.clipboard.writeText is unavailable");
+        record("failed");
+        return;
+      }
       void navigator.clipboard.writeText(text).then(
-        () => {
-          setCopyCount((count) => count + 1);
-          onCopied?.();
-        },
+        () => record("copied"),
         (error: unknown) => {
           console.error("[renderer] navigator.clipboard.writeText failed", error);
+          record("failed");
         },
       );
     },
-    [onCopied],
+    [record],
   );
 
-  return { copied, copy };
+  return { status, copy };
 }

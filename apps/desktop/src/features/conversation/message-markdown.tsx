@@ -11,7 +11,11 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useTranslation } from "../../i18n";
 import { CheckIcon, CopyIcon } from "../../ui/icons";
-import { COPIED_FEEDBACK_MS, useCopyFeedback } from "../../ui/use-copy-feedback";
+import {
+  COPIED_FEEDBACK_MS,
+  useCopyFeedback,
+  type CopyFeedbackStatus,
+} from "../../ui/use-copy-feedback";
 import {
   blockedImageLabel,
   rehypeBlockedImages,
@@ -51,14 +55,26 @@ export function extractCodeBlockInfo(children: ReactNode): {
 
 function MarkdownCodeBlock({
   children,
-  onCopied,
+  onCopyResult,
 }: {
   readonly children: ReactNode;
-  readonly onCopied: () => void;
+  readonly onCopyResult: (result: Exclude<CopyFeedbackStatus, "idle">) => void;
 }) {
   const { t } = useTranslation();
-  const { copied, copy } = useCopyFeedback(onCopied);
+  const { status, copy } = useCopyFeedback(onCopyResult);
   const { code, language } = extractCodeBlockInfo(children);
+  const label =
+    status === "copied"
+      ? t("copy.copied")
+      : status === "failed"
+        ? t("copy.notCopied")
+        : t("copy.button");
+  const title =
+    status === "copied"
+      ? t("copy.codeCopied")
+      : status === "failed"
+        ? t("copy.codeNotCopied")
+        : t("copy.code");
 
   return (
     <div className="message__code-block" data-testid="markdown-code-block">
@@ -68,14 +84,15 @@ function MarkdownCodeBlock({
         <button
           aria-label={t("copy.code")}
           className="message__code-copy"
-          data-copied={copied ? "" : undefined}
-          data-label={copied ? t("copy.copied") : t("copy.button")}
+          data-copied={status === "copied" ? "" : undefined}
+          data-copy-state={status !== "idle" ? status : undefined}
+          data-label={label}
           data-testid="copy-code-block"
-          title={copied ? t("copy.codeCopied") : t("copy.code")}
+          title={title}
           type="button"
           onClick={() => copy(code)}
         >
-          {copied ? <CheckIcon /> : <CopyIcon />}
+          {status === "copied" ? <CheckIcon /> : <CopyIcon />}
         </button>
       </div>
       <pre>{children}</pre>
@@ -84,12 +101,12 @@ function MarkdownCodeBlock({
 }
 
 function markdownComponents(
-  onCodeCopied: () => void,
+  onCodeCopyResult: (result: Exclude<CopyFeedbackStatus, "idle">) => void,
   onOpenWorkspaceFileLine?: (target: WorkspaceFileLine) => void,
 ): Components {
   return {
     pre: ({ children }) => (
-      <MarkdownCodeBlock onCopied={onCodeCopied}>{children}</MarkdownCodeBlock>
+      <MarkdownCodeBlock onCopyResult={onCodeCopyResult}>{children}</MarkdownCodeBlock>
     ),
     code: ({ className, children }) => {
       const code = String(children).replace(/\n$/, "");
@@ -144,23 +161,26 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   readonly onOpenWorkspaceFileLine?: (target: WorkspaceFileLine) => void;
 }) {
   const { t } = useTranslation();
-  const [codeCopyCount, setCodeCopyCount] = useState(0);
-  const [codeCopied, setCodeCopied] = useState(false);
+  const [codeCopyAttempt, setCodeCopyAttempt] = useState<{
+    readonly count: number;
+    readonly result: CopyFeedbackStatus;
+  }>({ count: 0, result: "idle" });
+  const [codeCopyStatus, setCodeCopyStatus] = useState<CopyFeedbackStatus>("idle");
 
   useEffect(() => {
-    if (codeCopyCount === 0) return undefined;
-    setCodeCopied(true);
-    const timer = window.setTimeout(() => setCodeCopied(false), COPIED_FEEDBACK_MS);
+    if (codeCopyAttempt.count === 0) return undefined;
+    setCodeCopyStatus(codeCopyAttempt.result);
+    const timer = window.setTimeout(() => setCodeCopyStatus("idle"), COPIED_FEEDBACK_MS);
     return () => window.clearTimeout(timer);
-  }, [codeCopyCount]);
+  }, [codeCopyAttempt]);
 
-  const handleCodeCopied = useCallback(() => {
-    setCodeCopyCount((count) => count + 1);
+  const handleCodeCopyResult = useCallback((result: Exclude<CopyFeedbackStatus, "idle">) => {
+    setCodeCopyAttempt((current) => ({ count: current.count + 1, result }));
   }, []);
 
   const components = useMemo(
-    () => markdownComponents(handleCodeCopied, onOpenWorkspaceFileLine),
-    [handleCodeCopied, onOpenWorkspaceFileLine],
+    () => markdownComponents(handleCodeCopyResult, onOpenWorkspaceFileLine),
+    [handleCodeCopyResult, onOpenWorkspaceFileLine],
   );
   const remarkPlugins = useMemo(
     () =>
@@ -188,7 +208,11 @@ export const MessageMarkdown = memo(function MessageMarkdown({
         </ReactMarkdown>
       </div>
       <span className="sr-only message__copy-status" data-testid="code-copy-status" role="status">
-        {codeCopied ? t("copy.codeCopied") : ""}
+        {codeCopyStatus === "copied"
+          ? t("copy.codeCopied")
+          : codeCopyStatus === "failed"
+            ? t("copy.codeNotCopied")
+            : ""}
       </span>
     </div>
   );
