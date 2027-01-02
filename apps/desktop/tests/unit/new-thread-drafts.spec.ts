@@ -592,6 +592,26 @@ test.describe("what the disk does not take stays with the app, which says so", (
       expect(lines).not.toContain(home);
     });
 
+  test("a save failure follows an empty folder and its own saved message until retry", async () => {
+    const drafts = opened();
+    const first = old();
+    const second = written({ rootWorkspaceId: "other", prompt: "Other words" });
+    const from = { rootWorkspaceId: "other", onlyThere: true };
+    const full = fullFor((to) => to.includes(first.draftId));
+    expect(await drafts.save(first, FIRST)).toEqual(NOT_SAVED);
+    expect(await take(drafts, from)).toEqual({
+      rootWorkspaceId: "other",
+      environment: "local",
+      problem: NOT_SAVED,
+    });
+    expect(await drafts.save(second, FIRST)).toEqual(NOT_SAVED);
+    expect(await take(drafts, from)).toEqual({ ...second, problem: NOT_SAVED });
+    full.mock.restore();
+    await drafts.settled();
+    expect(await take(drafts, from)).toEqual(second);
+    expect(await drafts.save(second, FIRST)).toBeUndefined();
+  });
+
   test("it is tried again while the app is open, also when nothing is typed", async () => {
     mock.timers.enable({ apis: ["setTimeout"] });
     const until = async (isSo: () => boolean | Promise<boolean>) => {

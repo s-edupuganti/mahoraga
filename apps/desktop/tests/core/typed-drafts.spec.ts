@@ -883,6 +883,47 @@ test("quitting saves everything else while a thread is still being started", asy
   }
 });
 
+test("a save failure before switching folders stays visible until the next answer after retry", async () => {
+  const { open, drafts, prompts, inDraft } = await mac("first", "second");
+  const harness = await open();
+  try {
+    const window = await harness.firstWindow();
+    const plus = (folder: string) =>
+      window.getByRole("button", { name: `New thread in ${folder}` });
+    const page = window.locator(".new-thread");
+    const warning = "could not be saved on this Mac";
+    await openNewThread(window);
+    await plus("first").click();
+    await fresh(window).fill("Older words");
+    await expect.poll(drafts).toHaveLength(1);
+    const [{ draftId }] = (await drafts()) as [Kept];
+    await chmod(inDraft(draftId), 0o500);
+    try {
+      await fresh(window).fill("Newer words");
+      await expect(page).toContainText(warning);
+      await plus("second").click();
+      await expect(fresh(window)).toHaveValue("");
+      await expect(page).toContainText(warning);
+      await fresh(window).fill("Other words");
+      await expect.poll(prompts).toEqual(["Older words", "Other words"]);
+      await expect(page).toContainText(warning);
+      await plus("first").click();
+      await expect(fresh(window)).toHaveValue("Newer words");
+      await plus("second").click();
+      await expect(fresh(window)).toHaveValue("Other words");
+      await expect(page).toContainText(warning);
+    } finally {
+      await chmod(inDraft(draftId), 0o700);
+    }
+    await expect.poll(prompts, { timeout: 15_000 }).toEqual(["Newer words", "Other words"]);
+    await plus("first").click();
+    await expect(fresh(window)).toHaveValue("Newer words");
+    await expect(page).not.toContainText(warning);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("a message that could not be saved stays when the page goes on, and is saved later", async () => {
   test.setTimeout(90_000);
   const { open, drafts, prompts, inDraft } = await mac("first", "second");
@@ -899,11 +940,14 @@ test("a message that could not be saved stays when the page goes on, and is save
     const [{ draftId }] = (await drafts()) as [Kept];
     // As on a full disk: nothing can be written there.
     await chmod(inDraft(draftId), 0o500);
+    // Only the click can send the edit, so its failure reaches the page after the switch.
+    await holdTimers(window);
     await fresh(window).fill("Newer words");
     await pasteTinyPng(window, "shot.png", "new-thread-composer");
     await plus("second").click();
     await expect(fresh(window)).toHaveValue("");
     await expect(page()).toContainText("could not be saved on this Mac");
+    await window.clock.resume();
     await fresh(window).fill("Words for the second");
     await plus("first").click();
     await expect(fresh(window)).toHaveValue("Newer words");
