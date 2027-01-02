@@ -345,12 +345,20 @@ test("returns plain diffs without color codes when Git sets color.ui and color.d
   const workspacePath = await mkdtemp(join(tmpdir(), "pi-gui-diff-color-"));
   const plainHome = await mkdtemp(join(tmpdir(), "pi-gui-diff-home-plain-"));
   const colorHome = await mkdtemp(join(tmpdir(), "pi-gui-diff-home-color-"));
-  const keys = ["HOME", "XDG_CONFIG_HOME", "USERPROFILE"] as const;
-  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const saved = new Map<string, string | undefined>();
+  const setEnv = (key: string, value: string | undefined) => {
+    if (!saved.has(key)) saved.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
   const setHome = (dir: string) => {
-    process.env.HOME = dir;
-    process.env.XDG_CONFIG_HOME = join(dir, ".config");
-    if (process.platform === "win32") process.env.USERPROFILE = dir;
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("GIT_")) setEnv(key, undefined);
+    }
+    setEnv("GIT_CONFIG_NOSYSTEM", "1");
+    setEnv("HOME", dir);
+    setEnv("XDG_CONFIG_HOME", join(dir, ".config"));
+    if (process.platform === "win32") setEnv("USERPROFILE", dir);
   };
   try {
     await writeFile(join(plainHome, ".gitconfig"), "", "utf8");
@@ -359,6 +367,7 @@ test("returns plain diffs without color codes when Git sets color.ui and color.d
       "[color]\n\tui = always\n\tdiff = always\n",
       "utf8",
     );
+    setHome(plainHome);
     await runGit(workspacePath, ["init", "-b", "main"]);
     await runGit(workspacePath, ["config", "user.name", "Pi App Tests"]);
     await runGit(workspacePath, ["config", "user.email", "pi-gui-tests@example.com"]);
@@ -372,14 +381,13 @@ test("returns plain diffs without color codes when Git sets color.ui and color.d
     await runGit(workspacePath, ["add", "--", "staged.txt"]);
     await writeFile(join(workspacePath, "untracked.txt"), "fresh\n", "utf8");
 
-    setHome(plainHome);
     const plainUnstaged = await getFileDiff(workspacePath, "unstaged.txt");
     const plainStaged = await getFileDiff(workspacePath, "staged.txt");
     const plainUntracked = await getFileDiff(workspacePath, "untracked.txt");
 
+    setHome(colorHome);
     await runGit(workspacePath, ["config", "color.ui", "always"]);
     await runGit(workspacePath, ["config", "color.diff", "always"]);
-    setHome(colorHome);
     const colorUnstaged = await getFileDiff(workspacePath, "unstaged.txt");
     const colorStaged = await getFileDiff(workspacePath, "staged.txt");
     const colorUntracked = await getFileDiff(workspacePath, "untracked.txt");
@@ -391,9 +399,9 @@ test("returns plain diffs without color codes when Git sets color.ui and color.d
     expect(colorStaged).toBe(plainStaged);
     expect(colorUntracked).toBe(plainUntracked);
   } finally {
-    for (const key of keys) {
-      if (previous[key] === undefined) delete process.env[key];
-      else process.env[key] = previous[key];
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
     }
   }
 });

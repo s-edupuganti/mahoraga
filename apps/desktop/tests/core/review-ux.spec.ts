@@ -351,15 +351,36 @@ test("highlighting follows the theme when light or dark changes", async () => {
 test("Review shows clean diff lines without ANSI codes when Git always uses color", async () => {
   test.setTimeout(45_000);
   const userDataDir = await makeUserDataDir();
-  const workspacePath = await seedThreeFileWorkspace();
   const fakeHome = await mkdtemp(join(tmpdir(), "pi-gui-review-git-home-"));
   await writeFile(
     join(fakeHome, ".gitconfig"),
     "[color]\n\tui = always\n\tdiff = always\n\tstatus = always\n\tbranch = always\n",
     "utf8",
   );
-  await execFileAsync("git", ["config", "color.ui", "always"], { cwd: workspacePath });
-  await execFileAsync("git", ["config", "color.diff", "always"], { cwd: workspacePath });
+  const saved = new Map<string, string | undefined>();
+  const setEnv = (key: string, value: string | undefined) => {
+    if (!saved.has(key)) saved.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  let workspacePath: string;
+  try {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("GIT_")) setEnv(key, undefined);
+    }
+    setEnv("GIT_CONFIG_NOSYSTEM", "1");
+    setEnv("HOME", fakeHome);
+    setEnv("XDG_CONFIG_HOME", join(fakeHome, ".config"));
+    if (process.platform === "win32") setEnv("USERPROFILE", fakeHome);
+    workspacePath = await seedThreeFileWorkspace();
+    await execFileAsync("git", ["config", "color.ui", "always"], { cwd: workspacePath });
+    await execFileAsync("git", ["config", "color.diff", "always"], { cwd: workspacePath });
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 
   const harness = await launchDesktop(userDataDir, {
     initialWorkspaces: [workspacePath],

@@ -576,26 +576,32 @@ test("what git says about a problem goes to the log, and a person reads plain wo
 });
 
 async function withGitHome<T>(homeDir: string, run: () => Promise<T>): Promise<T> {
-  const keys = ["HOME", "XDG_CONFIG_HOME", "USERPROFILE"] as const;
-  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-  process.env.HOME = homeDir;
-  process.env.XDG_CONFIG_HOME = join(homeDir, ".config");
-  if (process.platform === "win32") process.env.USERPROFILE = homeDir;
+  const saved = new Map<string, string | undefined>();
+  const set = (key: string, value: string | undefined) => {
+    if (!saved.has(key)) saved.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("GIT_")) set(key, undefined);
+  }
+  set("GIT_CONFIG_NOSYSTEM", "1");
+  set("HOME", homeDir);
+  set("XDG_CONFIG_HOME", join(homeDir, ".config"));
+  if (process.platform === "win32") set("USERPROFILE", homeDir);
   try {
     return await run();
   } finally {
-    for (const key of keys) {
-      if (previous[key] === undefined) delete process.env[key];
-      else process.env[key] = previous[key];
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
     }
   }
 }
 
 test("produces the same patch when global and repository Git config always use color", async () => {
-  const cwd = await repository();
   const plainHome = await mkdtemp(join(tmpdir(), "pi-gui-git-home-plain-"));
   const colorHome = await mkdtemp(join(tmpdir(), "pi-gui-git-home-color-"));
-  await writeFile(join(cwd, "file.txt"), "changed\n");
   await writeFile(join(plainHome, ".gitconfig"), "", "utf8");
   await writeFile(
     join(colorHome, ".gitconfig"),
@@ -603,14 +609,16 @@ test("produces the same patch when global and repository Git config always use c
     "utf8",
   );
 
-  const plain = await withGitHome(plainHome, async () => {
-    const review = await uncommitted(cwd);
-    return (await fileContent(review, "file.txt")).result.patch;
+  const { cwd, plain } = await withGitHome(plainHome, async () => {
+    const repo = await repository();
+    await writeFile(join(repo, "file.txt"), "changed\n");
+    const review = await uncommitted(repo);
+    return { cwd: repo, plain: (await fileContent(review, "file.txt")).result.patch };
   });
 
-  await git(cwd, "config", "color.ui", "always");
-  await git(cwd, "config", "color.diff", "always");
   const colored = await withGitHome(colorHome, async () => {
+    await git(cwd, "config", "color.ui", "always");
+    await git(cwd, "config", "color.diff", "always");
     const review = await uncommitted(cwd);
     return (await fileContent(review, "file.txt")).result.patch;
   });
