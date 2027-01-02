@@ -13,11 +13,33 @@ import {
 } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
 
-test("removing and adding a provider key updates both open folders and their models", async () => {
+test("key changes and sign-in update both open folders and their models", async () => {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
   const folders = [await makeWorkspace("account-a"), await makeWorkspace("account-b")] as const;
   await seedAgentDir(agentDir);
+  // This extension completes sign-in locally so no browser or real account is needed.
+  await mkdir(join(agentDir, "extensions"), { recursive: true });
+  await writeFile(
+    join(agentDir, "extensions", "fixture.ts"),
+    `export default (pi) => {
+    pi.registerProvider("fixture", {
+      baseUrl: "http://127.0.0.1:9/v1",
+      api: "openai-completions",
+      models: [{
+        id: "test", name: "Test", reasoning: false, input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 1000, maxTokens: 100,
+      }],
+      oauth: {
+        name: "Fixture",
+        login: async () => ({ access: "fixture", refresh: "fixture", expires: Date.now() + 3600000 }),
+        refreshToken: async (credentials) => credentials,
+        getApiKey: (credentials) => credentials.access,
+      },
+    });
+  };`,
+  );
   const server = await startScriptedOpenAiServer(() => ({ text: "OK" }), { apiKey: "fixture-key" });
   try {
     await writeFile(
@@ -34,13 +56,13 @@ test("removing and adding a provider key updates both open folders and their mod
       const window = await harness.firstWindow();
       const a = await waitForWorkspaceByPath(window, folders[0]);
       const b = await waitForWorkspaceByPath(window, folders[1]);
-      const expectConnection = async (connected: boolean) => {
+      const expectConnection = async (connected: boolean, provider = "openai") => {
         // Inspect both catalogs before selecting the other folder could refresh it.
         const state = await getDesktopState(window);
         for (const { id } of [a, b]) {
           const runtime = state.runtimeByWorkspace[id];
-          expect(runtime?.providers.find((p) => p.id === "openai")?.hasAuth).toBe(connected);
-          expect(runtime?.models.some((m) => m.providerId === "openai" && m.available)).toBe(
+          expect(runtime?.providers.find((p) => p.id === provider)?.hasAuth).toBe(connected);
+          expect(runtime?.models.some((m) => m.providerId === provider && m.available)).toBe(
             connected,
           );
         }
@@ -70,6 +92,15 @@ test("removing and adding a provider key updates both open folders and their mod
       await expectConnection(true);
       await folder.selectOption(a.id);
       await expect(manage).toBeVisible();
+
+      await window.getByLabel("Search providers").fill("Fixture");
+      const fixture = window.locator(".settings-row", {
+        has: window.locator(".settings-row__title", { hasText: /^Fixture$/ }),
+      });
+      await expectConnection(false, "fixture");
+      await fixture.getByRole("button", { name: "Login" }).click();
+      await expect(fixture.getByRole("button", { name: "Logout" })).toBeVisible();
+      await expectConnection(true, "fixture");
     } finally {
       await harness.close();
     }
@@ -122,7 +153,10 @@ for (const kind of ["skills", "extensions"] as const) {
       const two = list.getByRole("switch", { name: /^Enable two$/i });
       const local = list.getByRole("switch", { name: /^Enable local$/i });
 
+      // Each tab has its own folder picker. Wait for the requested tab before choosing A.
+      await expect(list).toBeVisible();
       await folder.selectOption(a.id);
+      await expect(folder).toHaveValue(a.id);
       await expect(local).toBeChecked();
       await local.click();
       await expect(local).not.toBeChecked();
