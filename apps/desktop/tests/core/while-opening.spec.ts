@@ -265,10 +265,13 @@ for (const during of ["", ", also after a look at all threads"])
       const changed = { title: NAMED, model: "other", status: "running" };
       await expect.poll(now).toEqual(changed);
       await expect(thread.window().getByTestId("stop")).toBeVisible();
-      await expect(thread.pictures()).toHaveCount(0);
+      // The last step of the opening takes an error away.
+      await thread.box().fill("/name");
+      await thread.box().press("Enter");
+      const banner = thread.window().getByTestId("composer-error-banner");
+      await expect(banner).toBeVisible();
       await thread.finish();
-      // Its box is shown as the last step of the opening.
-      await expect(thread.pictures()).toHaveCount(1);
+      await expect(banner).toHaveCount(0);
       await looked;
       expect(await now()).toEqual(changed);
       await expect(thread.window().getByTestId("stop")).toBeVisible();

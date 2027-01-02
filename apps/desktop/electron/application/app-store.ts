@@ -4747,7 +4747,7 @@ export class DesktopAppStore {
     options: { readonly markViewed?: boolean } = {},
   ): Promise<void> {
     const runtimeMissing = !this.runtimeByWorkspace.has(sessionRef.workspaceId);
-    const [snapshot] = await Promise.all([
+    await Promise.all([
       this.ensureSessionReady(sessionRef),
       this.ensureComposerAttachmentsLoaded(sessionRef),
       runtimeMissing ? this.ensureRuntimeLoaded(sessionRef.workspaceId) : Promise.resolve(),
@@ -4765,12 +4765,7 @@ export class DesktopAppStore {
     }
 
     this.clearSessionError(sessionRef);
-    this.state = this.syncSelectedSessionHydrationState(
-      this.state,
-      sessionRef,
-      snapshot,
-      runtimeByWorkspace,
-    );
+    this.state = this.syncSelectedSessionHydrationState(this.state, sessionRef, runtimeByWorkspace);
     if (options.markViewed ?? true) {
       this.markSessionViewed(sessionRef);
     }
@@ -5171,7 +5166,6 @@ export class DesktopAppStore {
   private syncSelectedSessionHydrationState(
     state: DesktopAppState,
     sessionRef: SessionRef,
-    snapshot?: SessionSnapshot,
     runtimeByWorkspace?: Record<string, RuntimeSnapshot>,
   ): DesktopAppState {
     const key = sessionKey(sessionRef);
@@ -5193,15 +5187,10 @@ export class DesktopAppStore {
                   return session;
                 }
 
+                // What the thread does and its name are told as news, which can be newer than this.
+                const config = this.sessionState.sessionConfigBySession.get(key);
                 return updateSessionRecord(session, {
-                  snapshot:
-                    snapshot || this.sessionState.sessionConfigBySession.has(key)
-                      ? {
-                          ...snapshot,
-                          config:
-                            this.sessionState.sessionConfigBySession.get(key) ?? snapshot?.config,
-                        }
-                      : undefined,
+                  snapshot: config && { config },
                   transcript,
                   preview,
                   runningSince: this.sessionState.runningSinceBySession.get(key),
