@@ -30,6 +30,7 @@ export interface WindowStateOwner {
   getState(): Promise<DesktopAppState>;
   getStateForView(view: DesktopAppViewState): Promise<DesktopAppState>;
   getSelectedTranscriptForView(view: DesktopAppViewState): Promise<SelectedTranscriptRecord | null>;
+  markTranscriptSeen(record: SelectedTranscriptRecord): void;
   subscribe(listener: (state: DesktopAppState) => void): () => void;
   subscribeToSelectedTranscript(listener: () => void): () => void;
   subscribeToExtensionUi(listener: (update: SessionExtensionUiUpdate) => void): () => void;
@@ -38,6 +39,7 @@ export interface WindowStateOwner {
 }
 
 export interface WindowOwnerOptions {
+  readonly isOnScreen?: (window: BrowserWindow) => boolean;
   readonly onActiveWindowChanged?: (window: BrowserWindow | null) => void;
   readonly onWindowClosed?: (window: BrowserWindow) => void;
   /** A window went to another thread or view, out of sight or back, or was closed. */
@@ -426,6 +428,28 @@ export class WindowOwner {
     page.send(desktopIpc.stateChanged, pushed);
   }
 
+  async transcriptForSender(sender: WebContents): Promise<SelectedTranscriptRecord | null> {
+    const window = this.windowForSender(sender);
+    const page = this.pageOf(sender);
+    const record = await this.stateOwner.getSelectedTranscriptForView(this.viewForWindow(window));
+    // Hydration ignores the initial reply once a transcript push has won.
+    if (page && record && this.sentTo(page).transcript === undefined) {
+      this.acknowledgeTranscript(window, page, record);
+    }
+    return record;
+  }
+
+  private acknowledgeTranscript(
+    window: BrowserWindow,
+    page: AppPage,
+    record: SelectedTranscriptRecord,
+  ): void {
+    if (this.readyPageOf(window) !== page || !this.showsSession(window, record)) return;
+    if (this.options.isOnScreen?.(window) ?? (window.isVisible() && !window.isMinimized())) {
+      this.stateOwner.markTranscriptSeen(record);
+    }
+  }
+
   private async publishTranscript(window: BrowserWindow): Promise<void> {
     const page = this.publishedPage(window);
     if (!page) {
@@ -451,6 +475,8 @@ export class WindowOwner {
         previous.transcript === payload.transcript &&
         previous.schemaInfo === payload.schemaInfo
       ) {
+        // The page may have received these rows behind Settings or while minimized.
+        this.acknowledgeTranscript(window, page, payload);
         return;
       }
     } else if (previous === null) {
@@ -469,10 +495,10 @@ export class WindowOwner {
     }
     sent.transcript = payload;
     const patch = previous && payload ? selectedTranscriptPatch(previous, payload) : undefined;
-    if (patch && patch.deleteCount === 0 && patch.rows.length === 0) {
-      return;
+    if (!patch || patch.deleteCount !== 0 || patch.rows.length !== 0) {
+      page.send(desktopIpc.selectedTranscriptChanged, patch ?? payload);
     }
-    page.send(desktopIpc.selectedTranscriptChanged, patch ?? payload);
+    if (payload) this.acknowledgeTranscript(window, page, payload);
   }
 
   // The window could not apply a patch (it reloaded or missed one), so send it the whole transcript.

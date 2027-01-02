@@ -185,6 +185,16 @@ import {
 } from "../scheduled-tasks/scheduled-task-store";
 import { isSessionShownNow, isSessionVisibleInWindow } from "../conversation/session-visibility";
 
+// A notice can be appended before display without changing which branch the window gets.
+// A new message, including an optimistic send, must not acknowledge the earlier read.
+function branchEnd(rows: readonly TranscriptMessage[]) {
+  for (let at = rows.length - 1; at >= 0; at--) {
+    const row = rows[at];
+    if (row && row.kind !== "activity") return row;
+  }
+  return rows;
+}
+
 type StateListener = (state: DesktopAppState) => void;
 type SelectedTranscriptListener = (payload: SelectedTranscriptRecord | null) => void;
 type SessionEventListener = (
@@ -233,6 +243,8 @@ export class DesktopAppStore {
   /** The ids of the folders that were in no Git repository when last looked at. */
   private readonly foldersWithoutGit = new Set<string>();
   private readonly selectedTranscriptListeners = new Set<SelectedTranscriptListener>();
+  // The cache can be filled in the background. Only the window receiving this branch counts.
+  private readonly markSeenOnDisplay = new WeakMap<ReturnType<typeof branchEnd>, () => void>();
   private readonly extensionUiListeners = new Set<(update: SessionExtensionUiUpdate) => void>();
   private readonly sessionEventListeners = new Set<SessionEventListener>();
   private readonly sessionEventQueues = new Map<string, Promise<void>>();
@@ -3103,7 +3115,7 @@ export class DesktopAppStore {
     if (this.sessionState.loadedTranscriptKeys.has(key)) return;
     this.sessionState.loadedTranscriptKeys.add(key);
     this.sessionState.transcriptCache.set(key, transcript);
-    markSeen();
+    this.markSeenOnDisplay.set(branchEnd(transcript), markSeen);
     await this.recordSelectedTranscriptFileStat(sessionRef);
   }
 
@@ -3130,8 +3142,7 @@ export class DesktopAppStore {
     }
     this.sessionState.loadedTranscriptKeys.add(key);
     transcriptCache.set(key, transcript);
-    // Do not let a send run while the window still has the other branch.
-    markSeen();
+    this.markSeenOnDisplay.set(branchEnd(transcript), markSeen);
     this.publishSelectedTranscriptFor(sessionRef);
     await this.recordSelectedTranscriptFileStat(sessionRef);
   }
@@ -4599,9 +4610,23 @@ export class DesktopAppStore {
     );
   }
 
+  // Notifications and reads can outlive their page. Only the owner that handed these
+  // rows to a visible thread can acknowledge them, and only while they are current.
+  markTranscriptSeen(record: SelectedTranscriptRecord): void {
+    const rows = this.sessionState.transcriptCache.get(sessionKey(record));
+    if (!rows || transcriptForWindow(record, rows) !== record.transcript) return;
+    const end = branchEnd(rows);
+    const markSeen = this.markSeenOnDisplay.get(end);
+    if (!markSeen) return;
+    this.markSeenOnDisplay.delete(end);
+    markSeen();
+  }
+
   private buildSelectedTranscriptRecord(sessionRef: SessionRef): SelectedTranscriptRecord {
     this.ensureSessionSchemaInfo(sessionRef);
     const schemaInfo = this.sessionSchemaInfoCache.get(sessionKey(sessionRef));
+    const rows = this.sessionState.transcriptCache.get(sessionKey(sessionRef)) ?? [];
+    const transcript = transcriptForWindow(sessionRef, rows);
     // No defensive clone here: every consumer ships this record over IPC, which
     // structured-clones the payload anyway. Cloning 400+ messages per publish
     // just doubled main-process allocations during streaming.
@@ -4609,10 +4634,7 @@ export class DesktopAppStore {
       workspaceId: sessionRef.workspaceId,
       sessionId: sessionRef.sessionId,
       // Image data stays here; the window loads each image when its row is shown.
-      transcript: transcriptForWindow(
-        sessionRef,
-        this.sessionState.transcriptCache.get(sessionKey(sessionRef)) ?? [],
-      ),
+      transcript,
       ...(schemaInfo ? { schemaInfo } : {}),
     };
   }
@@ -4667,6 +4689,7 @@ export class DesktopAppStore {
   }
 
   publishSelectedTranscript(): void {
+    if (!this.selectedTranscriptListeners.size) return;
     const sessionRef = this.selectedSessionRef();
     const payload = sessionRef ? this.buildSelectedTranscriptRecord(sessionRef) : null;
     for (const listener of this.selectedTranscriptListeners) {

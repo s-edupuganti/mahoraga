@@ -4,8 +4,17 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
 import { buildSync } from "esbuild";
+import {
+  applySelectedTranscriptPatch,
+  type AppView,
+  type SelectedTranscriptPatch,
+  type SelectedTranscriptRecord,
+} from "../../contracts/desktop-state";
+import { desktopIpc } from "../../contracts/ipc";
+import { WindowOwner } from "../../electron/windows/window-owner";
+import { reopenCrashedPage } from "../../electron/windows/crashed-page";
+import { openStandInWindow } from "../helpers/stand-in-window";
 import type { BrowserWindow } from "electron";
-import type { AppView } from "../../contracts/desktop-state";
 import type { SessionDriverEvent, SessionRef } from "@pi-gui/session-driver";
 import type { DesktopAppStore } from "../../electron/application/app-store";
 import { seedNamedTextSessionFixture } from "../helpers/electron-app";
@@ -25,6 +34,8 @@ const desktop = resolve(__dirname, "../..");
 const agentDirBefore = process.env.PI_CODING_AGENT_DIR;
 let folder: string;
 let store: DesktopAppStore | undefined;
+// One driver module per worker, as in the app. Each import registers an exit listener.
+let Store: typeof DesktopAppStore;
 
 test.beforeEach(async () => {
   folder = await realpath(await mkdtemp(join(tmpdir(), "restored-unread-")));
@@ -90,7 +101,7 @@ async function restore(lastViewed: number) {
       },
     }),
   );
-  const Store = await loadStore();
+  Store ??= await loadStore();
   let view: AppView = "threads";
   const started = new Store({
     userDataDir: folder,
@@ -354,6 +365,7 @@ test("focus tells the window about a new branch before the file check can hold i
       started.subscribeToSelectedTranscript((payload) => {
         shown =
           payload?.transcript.flatMap((row) => (row.kind === "message" ? [row.text] : [])) ?? [];
+        if (payload) started.markTranscriptSeen(payload);
         ready();
       });
     });
@@ -379,3 +391,190 @@ test("focus tells the window about a new branch before the file check can hold i
     await server.close();
   }
 });
+
+/** Keep the open Pi session, but make the next store read the first one for this branch. */
+async function firstLoadElsewhere() {
+  const { started, thread } = await restore(AFTER_ITS_ANSWER);
+  const windows = new WindowOwner(started);
+  // Hold automatic pushes. Each window gets its turn explicitly below.
+  windows["publishTranscriptSoon"] = () => {};
+  const open = (id: number) => {
+    const url = "file:///app/index.html";
+    const page = openStandInWindow(url, id);
+    const { window, contents } = page;
+    windows.add(window, reopenCrashedPage(window, { url, isLeaving: () => false }));
+    page.commit();
+    page.ready();
+    page.finish();
+    let shown: SelectedTranscriptRecord | null = null;
+    let pushed = false;
+    page.onSend((channel, value) => {
+      if (channel !== desktopIpc.selectedTranscriptChanged) return;
+      pushed = true;
+      const update = value as SelectedTranscriptRecord | SelectedTranscriptPatch;
+      shown = "rows" in update ? (applySelectedTranscriptPatch(shown, update) ?? null) : update;
+    });
+    return {
+      window,
+      close: () => {
+        page.close();
+        windows.remove(window);
+      },
+      reload: () => {
+        page.start(url);
+        page.commit();
+        page.ready();
+        page.finish();
+      },
+      goTo: async (view: AppView) => {
+        await windows.runStateAction(window, () => started.setActiveView(view));
+      },
+      push: () => windows["publishTranscript"](window),
+      pull: async () => {
+        const reply = await windows.transcriptForSender(contents);
+        // Like desktop hydration, ignore the initial reply once a push has won.
+        if (!pushed) shown = reply;
+      },
+      messages: () =>
+        shown?.transcript.flatMap((row) => (row.kind === "message" ? [row.text] : [])),
+    };
+  };
+  const a = open(1);
+  const b = open(2);
+  await b.push();
+  expect(b.messages()).toEqual(["Question", "Answer"]);
+  const key = `${thread.workspaceId}:${thread.sessionId}`;
+  await started["sessionEventQueues"].get(key);
+  await branchElsewhere(started, thread);
+  started["sessionState"].loadedTranscriptKeys.delete(key);
+  started["sessionState"].transcriptCache.delete(key);
+  await started.updateComposerDraft(thread, "Next question");
+  const duringFileCheck = (work: () => void | Promise<void>) => {
+    const record = started["recordSelectedTranscriptFileStat"].bind(started);
+    started["recordSelectedTranscriptFileStat"] = async (ref) => {
+      started["recordSelectedTranscriptFileStat"] = record;
+      await work();
+      await record(ref);
+    };
+  };
+  return { started, thread, key, a, b, windows, duringFileCheck };
+}
+
+for (const when of [
+  "during the first file check",
+  "after a background read",
+  "behind Settings",
+  "while minimized",
+  "after the page reloaded",
+  "after a push won over the initial reply",
+  "after leaving the thread during the read",
+  "after the rows were replaced",
+]) {
+  test(`sending ${when} keeps the draft when the first load found another branch`, async () => {
+    const server = await useScriptedModel();
+    try {
+      const { started, thread, key, a, b, duringFileCheck } = await firstLoadElsewhere();
+      const send = async () => {
+        const result = await started.submitComposer(thread, "Next question");
+        expect(server.requests).toHaveLength(0);
+        expect(result.lastError).toContain("from an earlier place, so nothing was sent");
+        expect(result.composerDraft).toBe("Next question");
+      };
+      switch (when) {
+        case "during the first file check": {
+          let tried = false;
+          duringFileCheck(async () => {
+            tried = true;
+            await send();
+          });
+          await a.pull();
+          expect(tried).toBe(true);
+          return;
+        }
+        case "behind Settings":
+          await a.goTo("settings");
+          await a.push();
+          break;
+        case "after a push won over the initial reply":
+          await b.pull();
+          expect(b.messages()).toEqual(["Question", "Answer"]);
+          break;
+        case "after the page reloaded":
+          duringFileCheck(a.reload);
+          await a.pull();
+          break;
+        case "while minimized":
+          a.window.isMinimized = () => true;
+          await a.pull();
+          break;
+        case "after leaving the thread during the read":
+          duringFileCheck(() => a.goTo("settings"));
+          await a.pull();
+          await a.goTo("threads");
+          break;
+        case "after the rows were replaced":
+          await started["ensureTranscriptLoaded"](thread);
+          started["sessionState"].transcriptCache.set(key, []);
+          await a.pull();
+          expect(a.messages()).toEqual([]);
+          break;
+        case "after a background read":
+          await started["ensureTranscriptLoaded"](thread);
+          started.publishSelectedTranscript();
+          break;
+      }
+      await send();
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+for (const via of ["initial reply", "push", "push after a notice", "return from Settings"]) {
+  test(`a first load handed to the window by ${via} allows one send without another warning`, async () => {
+    const server = await useScriptedModel();
+    try {
+      const { started, thread, a } = await firstLoadElsewhere();
+      await started["ensureTranscriptLoaded"](thread);
+      if (via === "push after a notice") await started.tellThread(thread, "Notice");
+      if (via === "return from Settings") {
+        await a.goTo("settings");
+        await a.push();
+        await a.goTo("threads");
+      }
+      if (via === "initial reply") await a.pull();
+      else await a.push();
+      expect(a.messages()).toEqual(["Question there", "Answer there"]);
+      const result = await started.submitComposer(thread, "Next question");
+      expect(result.lastError).toBeUndefined();
+      expect(server.requests).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+for (const via of ["push", "initial reply"]) {
+  test(`a discarded ${via} leaves the other window on the old branch`, async () => {
+    const server = await useScriptedModel();
+    try {
+      const { started, thread, a, b, windows, key, duringFileCheck } = await firstLoadElsewhere();
+      duringFileCheck(a.close);
+      if (via === "push") await a.push();
+      else await a.pull();
+      expect(windows.windowsShowing(thread)).toEqual([b.window]);
+      expect(b.messages()).toEqual(["Question", "Answer"]);
+      const result = await started.submitComposer(thread, "Next question");
+      expect(server.requests).toHaveLength(0);
+      expect(result.lastError).toContain("from an earlier place, so nothing was sent");
+      expect(result.composerDraft).toBe("Next question");
+      await started["sessionEventQueues"].get(key);
+      await b.push();
+      expect(b.messages()).toEqual(["Question there", "Answer there"]);
+      await started.submitComposer(thread, "Next question");
+      expect(server.requests).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+  });
+}
