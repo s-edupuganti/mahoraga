@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { ClipboardAddon } from "@xterm/addon-clipboard";
 import { FitAddon } from "@xterm/addon-fit";
@@ -17,7 +17,7 @@ import { getActiveTheme, useActiveTheme } from "../../ui/active-theme";
 import { ipcErrorText } from "../setup/setup-view";
 import { terminalThemeFor } from "./terminal-theme";
 
-/** Terminals whose output was drawn in this window. What is saved of them is old when drawn again. */
+/** Terminals that began to draw in this window. What is saved of them is only drawn from then on. */
 const drawnTerminalIds = new Set<string>();
 
 interface TerminalPanelProps {
@@ -38,6 +38,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
   const lastSizedTerminalIdRef = useRef("");
   const [panel, setPanel] = useState<TerminalPanelSnapshot | null>(null);
   const [error, setError] = useState<string>("");
+  const [restarts, setRestarts] = useState(0);
   const activeTheme = useActiveTheme();
 
   useEffect(() => {
@@ -122,12 +123,22 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
   );
 
   const restartTerminal = useCallback(async () => {
-    if (!api || !activeSession) {
+    const terminal = terminalRef.current;
+    if (!api || !activeSession || !terminal || terminal.options.disableStdin) {
       return;
     }
-    const nextPanel = await api.restartTerminalSession(activeSession.id, lastSizeRef.current);
-    terminalRef.current?.reset();
-    showPanel(nextPanel);
+    // It may still be drawing. What it answers from here on would reach the new shell.
+    terminal.options.disableStdin = true;
+    try {
+      const nextPanel = await api.restartTerminalSession(activeSession.id, lastSizeRef.current);
+      drawnTerminalIds.delete(activeSession.id);
+      showPanel(nextPanel);
+      // The new shell gets a terminal of its own, without what the old one has yet to draw.
+      if (activeTerminalIdRef.current === activeSession.id) setRestarts((count) => count + 1);
+    } catch (error) {
+      terminal.options.disableStdin = false;
+      throw error;
+    }
   }, [activeSession, api, showPanel]);
 
   const fitAndResize = useCallback(() => {
@@ -224,7 +235,8 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     };
   }, [api]);
 
-  useEffect(() => {
+  // In one step with what React shows, so no output arrives between the saved output and the live one.
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!api || !container || !activeSession) {
       return undefined;
@@ -324,10 +336,10 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     // these two: what it sends meanwhile are its own answers.
     terminal.write("", () => {
       drawingAgain = drawnTerminalIds.has(activeSession.id);
+      if (terminalRef.current === terminal) drawnTerminalIds.add(activeSession.id);
     });
     terminal.write(activeSession.replay, () => {
       drawingAgain = false;
-      if (terminalRef.current === terminal) drawnTerminalIds.add(activeSession.id);
     });
     terminal.focus();
     terminalRef.current = terminal;
@@ -344,7 +356,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       activeTerminalIdRef.current = "";
       terminal.dispose();
     };
-  }, [activeSession?.id, api, createTerminal, fitAndResize]);
+  }, [activeSession?.id, api, createTerminal, fitAndResize, restarts]);
 
   return (
     <section
