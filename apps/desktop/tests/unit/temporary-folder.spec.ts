@@ -395,7 +395,7 @@ function playwright(files: Record<string, string>, env: NodeJS.ProcessEnv = {}) 
       `import { existsSync, readdirSync, writeFileSync } from "node:fs";
        import { connect } from "node:net";
        import { expect, test } from ${library};
-       import { temporaryFolder } from ${helper};
+       import { sharedFolder, temporaryFolder } from ${helper};
        ${body}`,
     );
   }
@@ -443,6 +443,28 @@ test("in Playwright, the folders of tests that took no time go too", async () =>
   const body = `for (let i = 0; i < 15; i += 1) test("fast " + i, () => { temporaryFolder("fast-"); });`;
   expect(await playwright({ a: body }).ended).toBe(0);
   expect(left()).toEqual([]);
+});
+
+test("in Playwright, a folder that several tests share stays", async () => {
+  const body = `test.beforeAll(() => { sharedFolder("shared-"); });
+    test("passes", () => { temporaryFolder("passed-"); });
+    test("fails", () => { expect(1).toBe(2); });`;
+  expect(await playwright({ a: body }).ended).toBe(1);
+  expect(left()).toEqual(expect.arrayContaining(["shared"]));
+});
+
+test("every folder that a spec makes before all its tests is a shared one", () => {
+  const tests = join(root, "apps/desktop/tests");
+  const specs = readdirSync(tests, { recursive: true, encoding: "utf8" })
+    .filter((name) => name.endsWith(".spec.ts") && !name.endsWith("temporary-folder.spec.ts"))
+    .map((name) => ({ name, text: read(tests, name) }));
+  const wrong = specs.flatMap(({ name, text }) =>
+    [...text.matchAll(/^( *)test\.beforeAll\([\s\S]*?^\1\}\);/gm)]
+      .flatMap(([block]) => block.match(/\b(?:make\w*(?:Dir|Workspace)|temporaryFolder)\(.*/g) ?? [])
+      .filter((call) => !call.includes("sharedFolder"))
+      .map((call) => `${name}: ${call}`),
+  );
+  expect(wrong).toEqual([]);
 });
 
 /** Runs a test that passes and then one that hangs, and ends it there. */

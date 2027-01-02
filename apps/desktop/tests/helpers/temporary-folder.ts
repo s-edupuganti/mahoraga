@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test, type TestInfo } from "@playwright/test";
 import { keepsFolders, makeFolder, removeFolder } from "../../../../scripts/temporary-folder.mjs";
 
@@ -19,7 +22,7 @@ function isTestRunning(): boolean {
  * test keeps all of them. `PI_APP_TEST_KEEP_FOLDERS=1` keeps all.
  *
  * Not for a folder made in `beforeAll`: it would count as the first test's alone, and a later one
- * that fails could lose it. Make such a folder in the spec, where nothing removes it.
+ * that fails could lose it. That is what `sharedFolder` is for.
  */
 export function temporaryFolder(prefix: string): string {
   const info = test.info();
@@ -42,6 +45,9 @@ export function temporaryFolder(prefix: string): string {
   made.push({ path, info });
   return path;
 }
+
+/** Makes a temporary folder that several tests use. Nothing removes it. */
+export const sharedFolder = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
 
 const NAMES = ["TMPDIR", "TEMP", "TMP"] as const;
 /** Makes `path` the temporary folder of this process and the ones it starts, on each system.

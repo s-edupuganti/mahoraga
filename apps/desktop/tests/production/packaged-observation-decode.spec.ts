@@ -6,7 +6,12 @@ import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 import { build } from "esbuild";
 import sharp from "sharp";
-import { launchPackagedDesktop, type DesktopHarness } from "../helpers/electron-app";
+import {
+  launchPackagedDesktop,
+  makeUserDataDir,
+  type DesktopHarness,
+} from "../helpers/electron-app";
+import { sharedFolder } from "../helpers/temporary-folder";
 
 // Can the packaged app decode a picture of the screen? The adapter that needs it (observe.ts) is
 // not in use yet, and neither are the two checks in ./observation-decoder. So the spec brings
@@ -192,8 +197,7 @@ test.describe("decoding a picture of the screen in the package", () => {
       "tests/production/observation-decoder/worker.ts",
     ]);
 
-    // Not with makeUserDataDir: all the tests share it, so it has to stay when any of them fails.
-    userDataDir = await mkdtemp(join(tmpdir(), "pi-gui-user-data-"));
+    userDataDir = await makeUserDataDir(undefined, sharedFolder);
     harness = await launchPackagedDesktop(userDataDir, {
       testMode: "background",
       scrubProviderEnv: true,

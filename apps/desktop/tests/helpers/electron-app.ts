@@ -639,8 +639,12 @@ function isMissingPathError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }
 
-export async function makeUserDataDir(prefix = "pi-gui-user-data-"): Promise<string> {
-  return temporaryFolder(prefix);
+/** For one that is made in `beforeAll`, `make` has to be `sharedFolder`. */
+export async function makeUserDataDir(
+  prefix = "pi-gui-user-data-",
+  make = temporaryFolder,
+): Promise<string> {
+  return make(prefix);
 }
 
 export async function seedAgentDir(
@@ -1120,8 +1124,9 @@ async function withAgentDirEnv<T>(agentDir: string, action: () => Promise<T>): P
   }
 }
 
-export async function makeWorkspace(name: string): Promise<string> {
-  const root = temporaryFolder("pi-gui-workspace-");
+/** For one that is made in `beforeAll`, `make` has to be `sharedFolder`. */
+export async function makeWorkspace(name: string, make = temporaryFolder): Promise<string> {
+  const root = make("pi-gui-workspace-");
   const workspacePath = join(root, name);
   await mkdir(workspacePath, { recursive: true });
   await writeFile(join(workspacePath, "README.md"), `# ${name}\n`, "utf8");

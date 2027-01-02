@@ -15,6 +15,7 @@ import {
   type DesktopHarness,
 } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
+import { sharedFolder } from "../helpers/temporary-folder";
 import { desktopIpc } from "../../contracts/ipc";
 import { askedParts, inPieces } from "../../src/features/extensions/extension-session-ui";
 
@@ -74,10 +75,10 @@ let logs: string;
 let closeServer: () => Promise<void>;
 
 test.beforeAll(async () => {
-  const userDataDir = await makeUserDataDir();
+  const userDataDir = await makeUserDataDir(undefined, sharedFolder);
   const agentDir = join(userDataDir, "agent");
   logs = join(userDataDir, "logs");
-  workspace = await makeWorkspace("question-window");
+  workspace = await makeWorkspace("question-window", sharedFolder);
   await writeProjectExtension(workspace, "asking.ts", askingExtension);
   const server = await startScriptedOpenAiServer(({ messages, toolNames }) => {
     if (!toolNames.includes("bash")) return { text: "Thread title" };
