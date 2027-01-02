@@ -11,7 +11,10 @@ const saved = [
 
 for (const [what, folder] of [
   ["a deep folder", `/Users/person/${"projects/".repeat(25)}app`],
-  ["a folder with a Chinese name", "/Users/person/文稿/客户项目/二零二七年/产品设计与开发/移动应用"],
+  [
+    "a folder with a Chinese name",
+    "/Users/person/文稿/客户项目/二零二七年/产品设计与开发/移动应用",
+  ],
   ["a very deep folder", `/Users/person/${"文件夹/".repeat(20)}app`],
 ] as const)
   test(`attachments of a thread in ${what} are kept, listed and pruned`, async () => {
