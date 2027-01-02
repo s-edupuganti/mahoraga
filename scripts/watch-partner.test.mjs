@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
-import { temporaryFolder } from "./temporary-folder.mjs";
 
 const script = resolve(import.meta.dirname, "watch-partner.sh");
 const user = (login, type = "User") => ({ login, type });
@@ -58,8 +58,8 @@ echo "$1" >> "$FIXTURES/sleeps"
 exit 0
 `;
 
-function watch({ rounds, state = temporaryFolder("watch-state-"), ...replies }) {
-  const dir = temporaryFolder("watch-");
+function watch({ rounds, state = mkdtempSync(join(tmpdir(), "watch-state-")), ...replies }) {
+  const dir = mkdtempSync(join(tmpdir(), "watch-"));
   for (const [name, source] of Object.entries({ gh: fakeGh, sleep: fakeSleep })) {
     writeFileSync(join(dir, name), source);
     chmodSync(join(dir, name), 0o755);

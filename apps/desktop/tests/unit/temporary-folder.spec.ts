@@ -7,7 +7,6 @@ import { syncBuiltinESMExports } from "node:module";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 import { emptyFolder, makeFolder, notOurs } from "../../../../scripts/temporary-folder.mjs";
@@ -563,54 +562,4 @@ test.describe("a process that ends in the middle leaves the folder as it is", ()
       expect(folders()).toEqual({ left: ["cut"], emptied: [] });
     });
   }
-  test("in a test of node --test", async () => {
-    const body = `test("ends", () => { make("cut-"); process.exit(0); });`;
-    expect(await nodeTest(body)).toMatchObject({ left: ["cut"], emptied: [] });
-  });
-  test("in a file of node --test that is interrupted", async () => {
-    skipOnWindows();
-    const body = `test("passes", () => { make("passed-"); });
-      test("is interrupted", async () => {
-        process.kill(process.pid, "SIGINT");
-        await new Promise((done) => setTimeout(done, 20_000));
-      });`;
-    expect(await nodeTest(body)).toMatchObject({ left: ["passed"], emptied: [] });
-  });
-});
-
-/** Runs one file with `node --test`, and says what it left and how many of its tests ran. */
-async function nodeTest(body: string, env: NodeJS.ProcessEnv = {}) {
-  const file = join(own, "x.test.mjs");
-  const helper = JSON.stringify(pathToFileURL(join(root, "scripts/temporary-folder.mjs")).href);
-  writeFileSync(
-    file,
-    `import { writeFileSync } from "node:fs";
-     import test from "node:test";
-     import { temporaryFolder } from ${helper};
-     ${MAKE}
-     ${body}`,
-  );
-  // A test that itself runs under `node --test` would report to that one.
-  const { NODE_TEST_CONTEXT: _, ...outer } = process.env;
-  const clean = { ...outer, PI_APP_TEST_KEEP_FOLDERS: "", ...env };
-  const { stdout } = await exec(process.execPath, ["--test", "--test-reporter=tap", file], {
-    env: clean,
-  }).catch((error: { stdout: string }) => error);
-  const total = (name: string) => Number(new RegExp(`^# ${name} (\\d+)$`, "m").exec(stdout)?.[1]);
-  return { ...folders(), passed: total("pass"), failed: total("fail") };
-}
-
-test("in node --test, the folders are emptied when the whole file passed", async () => {
-  skipOnWindows();
-  const good = `test("a", () => { make("first-"); }); test("b", () => { make("second-"); });`;
-  const both = ["first", "second"];
-  const clear = () => {
-    for (const name of readdirSync(own)) rmSync(join(own, name), { recursive: true });
-  };
-  const bad = `${good} test("c", () => { throw new Error("no"); });`;
-  expect(await nodeTest(good)).toEqual({ left: [], emptied: both, passed: 2, failed: 0 });
-  clear();
-  expect(await nodeTest(good, KEEP)).toEqual({ left: both, emptied: [], passed: 2, failed: 0 });
-  clear();
-  expect(await nodeTest(bad)).toEqual({ left: both, emptied: [], passed: 2, failed: 1 });
 });

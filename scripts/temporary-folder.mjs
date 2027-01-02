@@ -1,6 +1,5 @@
-// Temporary folders for tests. They are emptied at the end of the process that made them, once their
-// tests have passed. A failed test keeps what is in its folders, because people look into them. So
-// does a process that is cut off. PI_APP_TEST_KEEP_FOLDERS=1 keeps everything.
+// Temporary folders for Playwright tests. Not for `node --test`: that does not tell a process whether
+// its tests passed or were skipped.
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -102,23 +101,3 @@ export function emptyFolder(path) {
 }
 
 export const keepsFolders = () => process.env.PI_APP_TEST_KEEP_FOLDERS === "1";
-
-let folders;
-/** For tests that `node --test` runs, each file in a process of its own. When one of its tests
- * fails, all folders of the file stay as they are. In Playwright, use
- * `tests/helpers/temporary-folder.ts`. */
-export function temporaryFolder(prefix) {
-  if (!folders) {
-    folders = [];
-    // A process that ends by itself says so first. One that a test cut off with process.exit(0) does
-    // not, though its code is 0 as well.
-    let done = false;
-    process.once("beforeExit", () => (done = true));
-    process.once("exit", (code) => {
-      if (done && code === 0 && !keepsFolders()) for (const path of folders) emptyFolder(path);
-    });
-  }
-  const path = makeFolder(prefix);
-  folders.push(path);
-  return path;
-}

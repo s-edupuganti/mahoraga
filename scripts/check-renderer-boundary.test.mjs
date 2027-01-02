@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import ts from "typescript";
 import { checkRendererBoundary } from "./check-renderer-boundary.mjs";
-import { temporaryFolder } from "./temporary-folder.mjs";
 
 function fixture(source, extra = {}) {
-  const root = temporaryFolder("pi-gui-boundary-");
+  const root = mkdtempSync(path.join(os.tmpdir(), "pi-gui-boundary-"));
   const files = {
     "apps/desktop/tsconfig.json": JSON.stringify({
       compilerOptions: {
