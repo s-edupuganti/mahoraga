@@ -4,8 +4,8 @@ import { join } from "node:path";
 import {
   getDesktopState,
   launchDesktop,
+  makeGitWorkspace,
   makeUserDataDir,
-  makeWorkspace,
   seedAgentDir,
   seedForkSessionFixture,
   selectSession,
@@ -20,7 +20,7 @@ test("records a fork-from-message walkthrough", async () => {
 
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
-  const workspacePath = await makeWorkspace("fork-demo-workspace");
+  const workspacePath = await makeGitWorkspace("fork-demo-workspace");
   await seedAgentDir(agentDir);
   await seedForkSessionFixture(agentDir, workspacePath);
 
