@@ -154,8 +154,9 @@ export function decodePersistedUiState(parsed: unknown): LegacyPersistedUiState 
 
 export async function writePersistedUiState(
   uiStateFilePath: string,
-  payload: PersistedUiState,
+  state: PersistedUiState,
 ): Promise<void> {
+  const payload = withKnownThinkingLevel(state);
   const serialized = `${JSON.stringify(
     {
       ...payload,
@@ -175,6 +176,23 @@ export async function writePersistedUiState(
       );
     },
   });
+}
+
+/**
+ * The level comes from Pi's own settings, which a person or a newer Pi can change. One that is not
+ * known here stays there, and must not keep everything else from being saved.
+ */
+function withKnownThinkingLevel(state: PersistedUiState): PersistedUiState {
+  const settings = state.appGlobalModelSettings;
+  if (!settings || isThinkingLevel(settings.defaultThinkingLevel)) return state;
+  const { defaultThinkingLevel: _unknown, ...known } = settings;
+  return { ...state, appGlobalModelSettings: known };
+}
+
+function isThinkingLevel(value: unknown): boolean {
+  return ["off", "minimal", "low", "medium", "high", "xhigh", "max"].some(
+    (level) => level === value,
+  );
 }
 
 /** Layouts are per-task conveniences: one bad layout must not block the rest of saved UI state. */
@@ -326,8 +344,7 @@ function validateUiState(value: unknown): Record<string, unknown> {
     optional(
       settings,
       "defaultThinkingLevel",
-      (v) =>
-        ["off", "minimal", "low", "medium", "high", "xhigh", "max"].some((level) => level === v),
+      isThinkingLevel,
       "appGlobalModelSettings.defaultThinkingLevel",
     );
     optional(
