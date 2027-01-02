@@ -39,7 +39,7 @@ const REASONS: readonly (readonly [ModelFailureReason, RegExp, ...number[]])[] =
   ],
   [
     "tooLarge",
-    /(?<!took )too (?:long|large)|context[_ ](?:length|window|size)|maximum (?:allowed )?(?:input|prompt|context) length|token count.*exceeds|exceeds max length|exceed(?:s|ed) (?:the limit of \d|model token limit)|reduce the length|too many tokens(?!.*(?:wait|per))|token limit exceeded|range of input length/i,
+    /(?<!took )too (?:long|large)|context[_ ](?:length|window|size)|maximum (?:allowed )?(?:input|prompt|context) length|token count.*exceeds|exceeds max length|exceed(?:s|ed) (?:the limit of \d|model token limit)|reduce the length|too many tokens(?!.*(?:wait|per))|decoded body exceeds \d+ bytes|token limit exceeded|range of input length/i,
     413,
   ],
   [
@@ -48,6 +48,8 @@ const REASONS: readonly (readonly [ModelFailureReason, RegExp, ...number[]])[] =
     429,
   ],
   ["serverFailed", /overloaded|server_busy|high demand|at capacity|busy|temporarily unavailable/i],
+  // Anthropic, to an account that keeps no data.
+  ["needsRetention", /must have data retention enabled/],
   [
     "modelMissing",
     /model_not_found|no endpoints found|not_found_error.*"model: |\bmodels?\b.{0,120}\b(?:does not exist|not (?:be )?(?:found|exist|available|supported)|decommissioned|no longer available)|(?:unknown|invalid) model\b/i,
@@ -75,13 +77,15 @@ const REASONS: readonly (readonly [ModelFailureReason, RegExp, ...number[]])[] =
 
 /** How a connection fails. Inside an answer that did arrive the same words mean something else. */
 const ON_THE_WAY: typeof REASONS = [
+  // Nothing had come yet, whatever Pi adds to it, as in `Connection error.: other side closed`.
+  ["notReached", /^Connection error|fetch failed/i],
   [
     "brokeOff",
     /terminated|ended (?:before|without)|stream (?:closed|ended|was interrupted|disconnected)|hang up|side closed|ECONNRESET|EPIPE|connection.?(?:was )?(?:lost|reset|closed)|websocket (?:closed|error|stream closed)|reset before headers|http\/?2|incomplete json|stream_read_error|canceled/i,
   ],
   [
     "notReached",
-    /^Connection error|fetch failed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENETDOWN|getaddrinfo|connection refused|network.?error|request to \S+ failed|certificate/i,
+    /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENETDOWN|getaddrinfo|connection refused|network.?error|request to \S+ failed|certificate/i,
   ],
   ["timedOut", /time(?:d )?-?out/i],
 ];

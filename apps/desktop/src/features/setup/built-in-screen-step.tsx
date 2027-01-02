@@ -61,7 +61,9 @@ export function BuiltInScreenStep({ api }: { readonly api: PiDesktopApi }) {
     permissions[which] === "on" || permissions[which] === "all_apps";
   const done = ROWS.every(isAllowed);
   // A press fails for the same reason, so it is said once.
-  const problem = permissions.refused ? t("setup.builtIn.refused") : (readError ?? error);
+  const problem = permissions.problem
+    ? t(`setup.builtIn.problem.${permissions.problem}`, { needs: permissions.needs ?? "" })
+    : (readError ?? error);
   return (
     <Step
       number={3}

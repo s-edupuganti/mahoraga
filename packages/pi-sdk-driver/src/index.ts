@@ -19,7 +19,11 @@ export {
   ProviderKeyRejectedError,
   RuntimeSupervisor,
 } from "./runtime-supervisor.js";
-export type { PiSdkDriverOptions, SyncWorkspaceResult } from "./session-supervisor.js";
+export type {
+  ListedSession,
+  PiSdkDriverOptions,
+  SyncWorkspaceResult,
+} from "./session-supervisor.js";
 export { SessionSupervisor } from "./session-supervisor.js";
 export { recommendedModel } from "./recommended-models.js";
 export { SessionLeasedError } from "./session-lease.js";

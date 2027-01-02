@@ -108,7 +108,7 @@ const notificationHelperPath =
     : undefined;
 const pnpmBinary = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const piCodingAgentPackageName = "@earendil-works/pi-coding-agent";
-const requiredPiCodingAgentVersion = "1.4.0";
+const requiredPiCodingAgentVersion = "1.12.0";
 const modelChecks = [
   ...["openai", "openai-codex", "github-copilot"].flatMap((provider) =>
     ["sol", "luna"].map((variant) => ({
@@ -143,6 +143,14 @@ const modelChecks = [
     requireReasoning: true,
     requireImageInput: true,
   },
+  ...["claude-opus-5-6", "claude-sonnet-5-6"].map((id) => ({
+    provider: "anthropic",
+    id,
+    reason: "issue #184 Opus 5.6 and Sonnet 5.6",
+    requireReasoning: true,
+    requireImageInput: true,
+    requireMaxThinking: true,
+  })),
   {
     provider: "meta",
     id: "muse-wonder-1.0",

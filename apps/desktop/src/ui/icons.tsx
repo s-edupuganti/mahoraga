@@ -616,6 +616,21 @@ export function ChatIcon() {
   );
 }
 
+/** A letter that is still here. */
+export function UnsentIcon() {
+  return (
+    <Icon>
+      <path
+        d="M3.5 6.4a1.6 1.6 0 0 1 1.6-1.6h9.8a1.6 1.6 0 0 1 1.6 1.6v7.2a1.6 1.6 0 0 1-1.6 1.6H5.1a1.6 1.6 0 0 1-1.6-1.6V6.4Zm.5.1 6 4.6 6-4.6"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.4"
+      />
+    </Icon>
+  );
+}
+
 export function SearchIcon() {
   return (
     <Icon>

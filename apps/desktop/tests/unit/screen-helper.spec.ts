@@ -362,7 +362,7 @@ test("setup reads the permissions through the same check, and learns why it is r
     problems: [],
   });
   expect(read(process.execPath)).toEqual({
-    read: { ...NOTHING_KNOWN, refused: OTHER_PROGRAM },
+    read: { ...NOTHING_KNOWN, problem: "refused" },
     problems: [`Mahoraga’s screen helper refused, because ${OTHER_PROGRAM}.`],
   });
 });

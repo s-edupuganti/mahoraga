@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { SessionErrorInfo } from "@pi-gui/session-driver";
+import { modelFailureSentence, type SessionErrorInfo } from "@pi-gui/session-driver";
 import type { RuntimeAuthType } from "@pi-gui/session-driver/runtime-types";
 import { BUILT_IN_PROVIDER_IDS } from "./custom-provider-store.js";
 
@@ -118,7 +118,8 @@ export function describeModelRefusal(
   runtime: Pick<ModelRuntime, "getProvider" | "isUsingOAuth" | "isUsingSubscription">,
 ): SessionErrorInfo {
   if (!model || !BUILT_IN_PROVIDER_IDS.has(model.provider)) return error;
-  if (!isModelRefusal(error.message, model.id)) return error;
+  const needsRetention = error.modelFailure?.reason === "needsRetention";
+  if (!needsRetention && !isModelRefusal(error.message, model.id)) return error;
   const provider = runtime.getProvider(model.provider)?.name ?? model.provider;
   const connection = !runtime.isUsingOAuth(model.provider)
     ? "API key"
@@ -128,8 +129,13 @@ export function describeModelRefusal(
   return {
     ...error,
     details: error.message,
-    message: `${provider} says your ${connection} cannot use ${model.name}.`,
-    modelFailure: { reason: "modelMissing", provider: model.provider },
+    message: needsRetention
+      ? modelFailureSentence("needsRetention", provider)
+      : `${provider} says your ${connection} cannot use ${model.name}.`,
+    modelFailure: {
+      reason: needsRetention ? "needsRetention" : "modelMissing",
+      provider: model.provider,
+    },
     refusedModel: { providerId: model.provider, modelId: model.id },
   };
 }

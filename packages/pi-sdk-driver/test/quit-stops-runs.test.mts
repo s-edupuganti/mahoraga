@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fullDisk } from "./fixtures/full-disk.mts";
@@ -72,6 +73,24 @@ await test("a thread that does nothing stays as it is when the app quits", async
   await thread.stopRuns();
   assert.equal(thread.snapshot(), before);
   assert.equal(before?.lastRunOutcome, "completed");
+});
+
+await test("a thread whose folder is removed while it works is written to only while it is held", async (t) => {
+  const thread = await working(t);
+  const session = thread.session();
+  const { sessionManager: manager } = session;
+  const lease = `${await thread.file()}.lease`;
+  const persist = manager._persist.bind(manager);
+  const held: boolean[] = [];
+  manager._persist = (entry) => {
+    held.push(existsSync(lease));
+    persist(entry);
+  };
+  session.agent.signal?.addEventListener("abort", thread.answer.release);
+  await thread.driver().removeWorkspace("sent-workspace");
+  await thread.second;
+  assert.deepEqual(held, [true]);
+  assert.equal(existsSync(lease), false);
 });
 
 await test("quitting is told when a thread could not be saved, and not once it is", async (t) => {

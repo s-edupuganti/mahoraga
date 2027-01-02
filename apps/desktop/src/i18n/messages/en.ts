@@ -7,6 +7,15 @@
 import type { PluralCategory, PluralVariantKey } from "../plural";
 
 export const en = {
+  "copy.button": "Copy",
+  "copy.copied": "Copied",
+  "copy.notCopied": "Not copied",
+  "copy.answer": "Copy answer",
+  "copy.answerCopied": "Answer copied",
+  "copy.answerNotCopied": "Could not copy answer",
+  "copy.code": "Copy code",
+  "copy.codeCopied": "Code copied",
+  "copy.codeNotCopied": "Could not copy code",
   "models.enabledCount": "{enabled} of {total}",
   "models.count": "{count} models",
   "models.count_one": "{count} model",
@@ -15,7 +24,7 @@ export const en = {
   "providers.replaceKey": "Replace or remove the saved API key for {name}.",
   "providers.saveKey": "Save an API key locally for {name}.",
   "providers.anthropicKeyBilling":
-    "An Anthropic API key is billed separately from a Claude plan. Using your Claude plan here is not available yet.",
+    "An Anthropic API key is billed separately from a Claude plan. Using your Claude plan here is not available yet. Anthropic keeps a conversation in memory for up to an hour after its last use, so that the next answer starts sooner.",
   "providers.bridgeUnavailable": "Desktop bridge is not available.",
   "providers.invalidUrl": "Base URL must start with http:// or https://",
   "providers.selectModel": "Select at least one model.",
@@ -170,6 +179,7 @@ export const en = {
   "queued.unsure":
     "Mahoraga closed while this was being sent, so it is not known whether it was. Check before you send it again.",
   "queued.send": "Send",
+  "sidebar.unsent": "Messages wait in this chat until you send or delete them.",
   "forkWindow.notDone": "Nothing was forked.",
   "forkWindow.unsure":
     "Nothing was forked, because it is not certain which saved message this is. Restart Mahoraga and try again.",
@@ -177,6 +187,62 @@ export const en = {
   "historyWindow.notDone": "The branch was not switched.",
   "historyWindow.begun":
     "The branch is already being switched. This window closes when that is done.",
+  "queued.sendNow": "Send now",
+  "queued.sendNowHint": "The agent reads it after its current step.",
+  "emptyCanvas.eyebrow": "Folder",
+  "emptyCanvas.folderBody":
+    "Create a thread for this folder, then switch between threads from the sidebar.",
+  "emptyCanvas.newThread": "New thread",
+  "emptyCanvas.noFolderTitle": "Open a folder to start",
+  "emptyCanvas.noFolderBody":
+    "Add a folder to organize your threads and switch between them from the sidebar.",
+  "emptyCanvas.openFolder": "Open folder",
+  "sidebar.noFoldersTitle": "No folders yet",
+  "sidebar.noFoldersBody": "Open a folder to start organizing your threads.",
+  "sidebar.openFirstFolder": "Open first folder",
+  "historyWindow.eyebrow": "Thread history",
+  "historyWindow.titleBrowse": "Browse branches",
+  "historyWindow.titleSwitch": "Switch branch",
+  "historyWindow.close": "Close thread history",
+  "historyWindow.loading": "Loading thread history…",
+  "historyWindow.searchLabel": "Search thread history",
+  "historyWindow.searchPlaceholder": "Search visible history",
+  "historyWindow.metaSearching": "Search expands matching branches.",
+  "historyWindow.metaRecent": "Opens at the most recent messages.",
+  "historyWindow.metaSelect": "Select a point to branch from.",
+  "historyWindow.empty": "No matching messages.",
+  "historyWindow.hint":
+    "Selecting one of your messages reopens it in the message box. Selecting any other point jumps directly there.",
+  "historyWindow.alreadyHere": "Already here",
+  "historyWindow.continue": "Continue",
+  "historyWindow.summaryPrompt":
+    "You're leaving the current branch. Choose whether Mahoraga should summarize the earlier path before switching.",
+  "historyWindow.noSummary": "No summary",
+  "historyWindow.noSummaryDesc": "Jump immediately with no branch summary.",
+  "historyWindow.summarize": "Summarize",
+  "historyWindow.summarizeDesc": "Generate a branch summary before switching.",
+  "historyWindow.summarizeCustom": "Summarize with custom prompt",
+  "historyWindow.summarizeCustomDesc": "Provide extra instructions for the summary.",
+  "historyWindow.customLabel": "Custom summary instructions",
+  "historyWindow.customPlaceholder":
+    "Focus the summary on decisions, changed files, and unresolved risks.",
+  "historyWindow.switching": "Switching branches…",
+  "historyWindow.leaveAsIs": "The current branch will be left as-is.",
+  "historyWindow.attachSummary": "The summary will be attached to the branch you switch to.",
+  "historyWindow.back": "Back",
+  "historyWindow.switchingButton": "Switching…",
+  "forkWindow.eyebrow": "Fork conversation",
+  "forkWindow.title": "Start a new thread",
+  "forkWindow.close": "Close fork window",
+  "forkWindow.copy":
+    "Forks the conversation up to and including this response into a new sidebar thread with an empty message box, so you can continue it in a different direction. The original thread stays untouched.",
+  "forkWindow.environmentLabel": "Fork destination",
+  "forkWindow.sameFolder": "Same folder",
+  "forkWindow.newWorktree": "New worktree",
+  "forkWindow.hintWorktree": "A fresh worktree is created and the forked thread opens there.",
+  "forkWindow.hintLocal": "The forked thread opens in the same folder as the original.",
+  "forkWindow.forking": "Forking…",
+  "forkWindow.confirm": "Fork thread",
   "taskEditor.notDone": "The task was not saved.",
   "taskEditor.begun": "The task is already being saved. This window closes when that is done.",
   "taskEditor.create": "Set up scheduled task",
@@ -531,7 +597,13 @@ export const en = {
     "Choose “Bypass System Protections”, not “Choose Apps”: with a list, the windows for opening and saving files stay out of reach.",
   "setup.builtIn.perApp":
     "With “Choose Apps”, macOS lets it use only the apps on your list. Other apps refuse, and saving or opening files through a window will not work. To change that, choose “Bypass System Protections” for “{listedAs}” in System Settings.",
-  "setup.builtIn.refused":
+  "setup.builtIn.problem.missing":
+    "The screen driver is missing from this copy of Mahoraga. Install Mahoraga again.",
+  "setup.builtIn.problem.not-built":
+    "The screen driver is not built yet, and this Mahoraga runs from source. Run “node apps/desktop/scripts/build-screen-helper.mjs --from-source” in its folder once, then start Mahoraga again.",
+  "setup.builtIn.problem.macos-too-old":
+    "The screen driver needs macOS {needs} or later. Update macOS in System Settings.",
+  "setup.builtIn.problem.refused":
     "The screen driver did not start: it cannot confirm that Mahoraga is unchanged. Quit and reopen Mahoraga. If that does not help, install it again.",
   "setup.builtIn.ask": "Allow {name}",
   "setup.builtIn.settings": "Open {name} settings",
@@ -605,6 +677,8 @@ export const en = {
   "modelFailure.brokeOff": "{provider} was cut off before the answer was complete.",
   "modelFailure.modelMissing":
     "{provider} says your account cannot use this model. Choose another one.",
+  "modelFailure.needsRetention":
+    "{provider} offers this model only where it may keep data for 30 days, and your organization or workspace has that turned off. Choose another one.",
   "modelFailure.tooLarge":
     "{provider} says this thread is too large for the model. Start a new one, or choose another model.",
   "modelFailure.declined": "{provider} declined to answer this message. Say it in other words.",
@@ -612,7 +686,7 @@ export const en = {
   "modelFailure.retrying": "Mahoraga is trying again by itself…",
   "modelFailure.stepsDone":
     "The agent had already begun steps for your message, so it is not sent again. Write what should happen next.",
-  "modelFailure.writeAgain": "To try again, write your message once more.",
+  "modelFailure.sendAgain": "Send again",
   "modelFailure.openProviders": "Open Providers",
   "modelFailure.details": "Details",
   "waitingAttachments.noRoom":

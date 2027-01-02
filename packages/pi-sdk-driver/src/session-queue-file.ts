@@ -9,11 +9,12 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { uptime } from "node:os";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionAttachment, SessionQueuedMessage } from "@pi-gui/session-driver";
-import { isDamaged } from "./session-history.js";
+import { isDamaged, viewSession } from "./session-history.js";
 
 /**
  * Keeps the messages of a thread that its model does not have yet in `<session file>.queue`, so that
@@ -54,7 +55,8 @@ export function namesInThread(thread: SessionManager): ReadonlySet<unknown> {
   );
 }
 
-const queuePath = (sessionFile: string) => `${sessionFile}.queue`;
+const QUEUE = ".queue";
+const queuePath = (sessionFile: string) => `${sessionFile}${QUEUE}`;
 
 /** Replaces what is kept, all of it or nothing. Throws when that fails, as on a full disk. */
 export function saveQueue(sessionFile: string, { leaving, waiting }: KeptMessages): void {
@@ -132,6 +134,45 @@ export function restoreQueue(
     }
   }
   return { waiting };
+}
+
+/** Those of these threads that have something kept beside them. One look for each folder. */
+export async function withQueue(sessionFiles: readonly string[]): Promise<ReadonlySet<string>> {
+  const folders = [...new Set(sessionFiles.map((file) => dirname(file)))];
+  const found = await Promise.all(
+    folders.map(async (folder) => {
+      // Of a folder that is gone or cannot be read nothing is known.
+      const names = await readdir(folder).catch(() => []);
+      return names
+        .filter((name) => name.endsWith(QUEUE))
+        .map((name) => join(folder, name.slice(0, -QUEUE.length)));
+    }),
+  );
+  return new Set(found.flat());
+}
+
+/** What was found the last time. To find it again, a long thread is read from its start. */
+const looks = new Map<string, { readonly of: string; readonly keeps: boolean }>();
+
+/**
+ * Whether a thread that is not open keeps messages that were not sent, as restoreQueue would bring
+ * them back. Changes nothing. One that cannot be read counts, because only opening the thread tells
+ * the person of it.
+ */
+export async function keepsUnsent(sessionFile: string): Promise<boolean> {
+  try {
+    const files = await Promise.all([stat(queuePath(sessionFile)), stat(sessionFile)]);
+    const of = files.map(({ mtimeMs, size }) => `${mtimeMs} ${size}`).join();
+    const last = looks.get(sessionFile);
+    if (last?.of === of) return last.keeps;
+    const { leaving, waiting } = keptIn(await readFile(queuePath(sessionFile), "utf8"));
+    const sent = namesInThread(viewSession(sessionFile));
+    const keeps = [...leaving, ...waiting].some(({ id }) => !sent.has(id));
+    looks.set(sessionFile, { of, keeps });
+    return keeps;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
 }
 
 function keptIn(text: string): KeptMessages {

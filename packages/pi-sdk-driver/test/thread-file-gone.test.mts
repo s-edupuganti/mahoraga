@@ -288,8 +288,9 @@ await test("the lock comes back with the thread, and is this app's", async (t) =
     const running = thread.say("command");
     await until(() => existsSync(join(thread.root, "workspace", "command.txt")));
     rmSync(thread.file);
+    thread.driver.stopSending();
+    await thread.driver.stopRuns();
     await thread.driver.releaseSessionLeases();
-    writeFileSync(join(thread.root, "workspace", "go.txt"), "");
     await running;
     assert.ok(!existsSync(sessionLeasePath(thread.file)));
     assert.deepEqual(inFile(thread.file).slice(0, 5), [...BEFORE, "command"]);
