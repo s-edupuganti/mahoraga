@@ -2550,18 +2550,18 @@ export class SessionSupervisor {
     const use = { leasePath: sessionLeasePath(sessionFile) };
     this.leaseUses.add(use);
     try {
-      await this.claimSessionLease(sessionFile, use.leasePath);
-      return await run(use.leasePath);
+      return await run(await this.claimSessionLease(sessionFile));
     } finally {
       this.leaseUses.delete(use);
       await this.releaseLeasePath(use.leasePath);
     }
   }
 
-  private async claimSessionLease(sessionFile: string, leasePath: string): Promise<void> {
+  private async claimSessionLease(sessionFile: string): Promise<string> {
     if (this.leasesClosed) {
       throw new Error(`Cannot open session file ${sessionFile}: the app is quitting.`);
     }
+    const leasePath = sessionLeasePath(sessionFile);
     await this.trackLeaseWork(leasePath, async () => {
       const staleness = await this.leaseStaleness();
       const result = await acquireLeaseFile(leasePath, staleness);
@@ -2570,6 +2570,7 @@ export class SessionSupervisor {
       }
       this.heldLeasePaths.add(leasePath);
     });
+    return leasePath;
   }
 
   /** One after the other for each lease, so that giving it back never removes one just claimed. */
