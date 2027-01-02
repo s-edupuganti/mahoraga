@@ -313,6 +313,6 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
     closeForkModal,
     openForkModal,
     handleForkSubmit,
-    canUseWorktree: Boolean(rootWorkspace) && !isWithoutGit(snapshot, rootWorkspace.id),
+    canUseWorktree: rootWorkspace !== undefined && !isWithoutGit(snapshot, rootWorkspace.id),
   };
 }

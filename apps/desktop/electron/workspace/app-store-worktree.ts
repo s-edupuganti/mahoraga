@@ -345,7 +345,7 @@ export async function forkThread(
     if (hasHistory) {
       const forkTitle = nextForkTitle(
         sourceTitle ?? session.title,
-        siblingSessionTitles(store, input.sourceWorkspaceId, targetWorkspace.id),
+        siblingSessionTitles(store, input.sourceWorkspaceId, session.ref.workspaceId),
       );
       if (forkTitle) {
         try {
