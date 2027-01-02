@@ -8,7 +8,7 @@ Users can queue another prompt while an agent works or steer the current run. Th
 - `follow-up-at-once`: a prompt sent right after the first one of a new thread queues as well, before the thread shows as running, and stays in the queue list until it is sent (core `second-message-waits.spec.ts`).
 - `follow-up-steer`: the platform-modified Enter shortcut redirects the current run.
 - `follow-up-order`: queued work runs after the current response, with no stuck queue entries. A message queued just as a reply ends starts as the next turn once the thread is idle; a queued steer goes before follow-ups.
-- `follow-up-left-over`: what waited, or was on its way, when the app was closed or killed is in the queue list again, and what waits when Stop is pressed stays there, with "Not sent, because the agent was stopped or Mahoraga closed. Send it or delete it." A steer that the agent had not read is there too. Nothing of it is sent by itself, also not with the next message.
+- `follow-up-left-over`: what waited, or was on its way, when the app was closed or killed is in the queue list again, and what waits when Stop is pressed stays there, with "Not sent, because the agent was stopped or Mahoraga closed. Send it or delete it." A steer that the agent had not read is there too. Nothing of it is sent by itself, also not with the next message. Until all of them are sent or deleted, the sidebar shows a letter beside the title of the thread, also before it is opened (core `unsent-sign.spec.ts`).
 - `follow-up-layout`: long queued text, even one unbroken token, wraps and scrolls inside a height-capped queue list so the composer and send button stay on screen.
 
 ## How to get to it (user POV)

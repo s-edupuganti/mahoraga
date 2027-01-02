@@ -135,6 +135,8 @@ export interface SessionRecord {
   /** The run that goes on, while it is known. A Stop names it, so that a late one stops no other. */
   readonly runId?: string;
   readonly hasUnseenUpdate: boolean;
+  /** Messages wait in it that were left over when the app closed, and only a person sends them. */
+  readonly hasUnsentMessages?: true;
   readonly config?: SessionConfig;
 }
 

@@ -279,7 +279,12 @@ export const zhCN: Partial<Messages> = {
     "选择“Bypass System Protections”（绕过系统保护），不要选“Choose Apps”（选择应用）：只选部分应用时，它无法使用打开和存储文件的窗口。",
   "setup.builtIn.perApp":
     "选择“Choose Apps”（选择应用）时，macOS 只允许它使用你列表中的应用。其他应用会拒绝，也无法通过窗口存储或打开文件。要改变这一点，请在“系统设置”中为“{listedAs}”选择“Bypass System Protections”（绕过系统保护）。",
-  "setup.builtIn.refused":
+  "setup.builtIn.problem.missing": "此 Mahoraga 中缺少屏幕驱动程序。请重新安装 Mahoraga。",
+  "setup.builtIn.problem.not-built":
+    "屏幕驱动程序尚未构建，而此 Mahoraga 是从源代码运行的。请在其文件夹中运行一次“node apps/desktop/scripts/build-screen-helper.mjs --from-source”，然后重新启动 Mahoraga。",
+  "setup.builtIn.problem.macos-too-old":
+    "屏幕驱动程序需要 macOS {needs} 或更高版本。请在“系统设置”中更新 macOS。",
+  "setup.builtIn.problem.refused":
     "屏幕驱动程序没有启动，因为它无法确认 Mahoraga 未被改动。请退出 Mahoraga 后重新打开；如果仍然不行，请重新安装。",
   "setup.builtIn.ask": "允许“{name}”",
   "setup.builtIn.settings": "打开“{name}”设置",
@@ -453,6 +458,7 @@ export const zhCN: Partial<Messages> = {
   "queued.notSent": "未发送，因为智能体已停止或 Mahoraga 已关闭。请发送或删除。",
   "queued.unsure": "Mahoraga 在发送此消息时关闭，因此不知道它是否已发送。再次发送前请先检查。",
   "queued.send": "发送",
+  "sidebar.unsent": "此会话中有消息在等待，直到你发送或删除它们。",
   "forkWindow.notDone": "未创建新会话。",
   "forkWindow.unsure": "未创建新会话，因为无法确定这是哪条已保存的消息。请重启 Mahoraga 后再试。",
   "forkWindow.begun": "新会话已在创建中，准备好后会自动打开。",
