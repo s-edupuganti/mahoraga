@@ -18,6 +18,7 @@ import {
 } from "../../contracts/ipc";
 import type { DesktopAppStore } from "../application/app-store";
 import type { ActivityLog } from "../application/activity-log";
+import { NOT_STOPPED } from "../conversation/app-store-composer";
 import type { ScreenSetupCapability } from "../freefall/setup";
 import { SCREEN_PERMISSIONS, SCREEN_SETUP_MODES } from "../../contracts/setup";
 import {
@@ -951,9 +952,7 @@ export function registerDesktopIpc({
     const { runId, ...target } = expectRunTarget(rawTarget);
     // A long slash command can still own the serialized action queue.
     // Stop must bypass that queue and cancel the captured target immediately.
-    return immediate(event, () =>
-      owners.conversation.cancelCurrentRun(target, runId, "Not stopped. Press Stop again."),
-    );
+    return immediate(event, () => owners.conversation.cancelCurrentRun(target, runId, NOT_STOPPED));
   });
   ipcMain.handle(desktopIpc.pickComposerAttachments, (event, rawTarget: unknown) =>
     runCatchingLimits(event, async () => {

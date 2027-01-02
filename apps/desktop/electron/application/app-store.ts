@@ -164,6 +164,7 @@ import { createWorkspaceOwner, type WorkspaceOwner } from "../workspace/app-stor
 import { resolveExtensionFlags, type ResolvedExtensionFlags } from "../workspace/extension-flags";
 import {
   createConversationOwner,
+  NOT_STOPPED,
   type ConversationOwner,
 } from "../conversation/app-store-composer";
 import * as orchestration from "../orchestration/app-store-orchestration";
@@ -3787,7 +3788,6 @@ export class DesktopAppStore {
             selectedSessionId: shouldFollowSessionMutation
               ? event.sessionRef.sessionId
               : this.state.selectedSessionId,
-            clearLastError: true,
           });
           refreshedFollowedSession = shouldFollowSessionMutation;
         } else {
@@ -3892,6 +3892,14 @@ export class DesktopAppStore {
       } else if (
         event.type === "sessionClosed" ||
         (event.type === "runCompleted" && !isOlderThanError)
+      ) {
+        this.sessionState.sessionErrorsBySession.delete(key);
+      }
+      // However the run ended, also by a Stop from elsewhere: there is nothing left to stop.
+      if (
+        status &&
+        status !== "running" &&
+        this.sessionState.sessionErrorsBySession.get(key) === NOT_STOPPED
       ) {
         this.sessionState.sessionErrorsBySession.delete(key);
       }

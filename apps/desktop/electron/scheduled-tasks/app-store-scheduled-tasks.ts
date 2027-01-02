@@ -481,7 +481,6 @@ async function createBackgroundSession(
   store.seedSession(session);
   await store.ensureSessionSubscription(session.ref);
   await store.refreshState({
-    clearLastError: true,
     persistState: false,
     emitState: false,
     markSelectedSessionViewed: false,
@@ -560,7 +559,6 @@ async function fireDueScheduledTasks(
   if (claimed.error !== undefined) throw claimed.error;
   if (failure) throw failure.reason;
   return store.refreshState({
-    clearLastError: true,
     persistState: false,
     markSelectedSessionViewed: false,
   });
@@ -740,13 +738,31 @@ function failedRunTask(
   return pauseWithError(failedRun ? appendRun(task, failedRun) : task, now, message);
 }
 
+/**
+ * For what an agent asks: only the agent is told how that went, as `lastError`. What the app says
+ * to the person above the box stays.
+ */
+function toldToAgent(store: ScheduledTaskOwnerHost): ScheduledTaskOwnerHost {
+  return {
+    ...store,
+    withError: async (error) => ({
+      ...store.emit(),
+      lastError: error instanceof Error ? error.message : String(error),
+    }),
+    refreshState: async (options) => ({
+      ...(await store.refreshState({ ...options, clearLastError: false })),
+      lastError: undefined,
+    }),
+  };
+}
+
 async function createScheduledTaskToolResult(
   store: ScheduledTaskOwnerHost,
   parentRef: SessionRef,
   input: CreateScheduledTaskInput,
 ): Promise<AgentToolResult<CreateScheduledTaskToolDetails>> {
   const before = new Set(store.scheduledTasks().map((task) => task.id));
-  const state = await createScheduledTask(store, {
+  const state = await createScheduledTask(toldToAgent(store), {
     ...input,
     originSessionId: input.originSessionId ?? parentRef.sessionId,
   });
@@ -841,7 +857,7 @@ async function updateScheduledTaskToolResult(
       }
     }
   }
-  const state = await updateScheduledTask(store, input.taskId, patch);
+  const state = await updateScheduledTask(toldToAgent(store), input.taskId, patch);
   const task = state.scheduledTasks.find((entry) => entry.id === input.taskId);
   if (!task || state.lastError) {
     return {
