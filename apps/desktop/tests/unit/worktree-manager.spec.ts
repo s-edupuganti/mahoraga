@@ -96,7 +96,7 @@ async function pathExists(target: string): Promise<boolean> {
 
 async function branchExists(repo: string, branch: string): Promise<boolean> {
   const output = await git(repo, "branch", "--list", branch);
-  return output.includes(branch);
+  return output !== "";
 }
 
 function makeManager(appWorktreeRoot?: string): {
@@ -530,6 +530,13 @@ test("of two worktrees made at once, the one that fails takes nothing from the o
     const [first] = done;
     expect(await git(first!.path, "status", "--porcelain")).toBe("");
     expect(await git(first!.path, "branch", "--show-current")).toBe(first!.branchName);
+    // The other one never had the folder, so it leaves nothing and has nothing to tell of it.
+    const [failed] = made.flatMap((each) =>
+      each.status === "rejected" ? [String(each.reason)] : [],
+    );
+    expect(failed).not.toContain("so it was kept");
+    for (const { branchName } of both)
+      expect(await branchExists(repo, branchName)).toBe(branchName === first!.branchName);
   };
   await makeBoth({ path: at("a"), branchName: "pi/a" }, { path: at("a"), branchName: "pi/a" });
   await makeBoth({ path: at("b"), branchName: "pi/b" }, { path: at("b"), branchName: "pi/b-2" });
