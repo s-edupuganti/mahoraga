@@ -167,6 +167,23 @@ export function fuzzyMatch(query: string, text: string): FuzzyMatch | null {
   return { score: bestScore, positions };
 }
 
+/**
+ * An accented letter can be saved as one character or as a letter and its accent, which look the
+ * same. Gives the query in both forms, or once when it has no such letter.
+ */
+function queryForms(query: string): readonly string[] {
+  const normalized = normalizeQuery(query);
+  return [...new Set([normalized.normalize("NFC"), normalized.normalize("NFD")])];
+}
+
+function matchAnyForm(forms: readonly string[], text: string): FuzzyMatch | null {
+  for (const form of forms) {
+    const match = fuzzyMatch(form, text);
+    if (match) return match;
+  }
+  return null;
+}
+
 export interface RankedMatch<T> {
   readonly item: T;
   readonly match: FuzzyMatch;
@@ -179,10 +196,10 @@ export function rankByFuzzy<T>(
   textOf: (item: T) => string,
   limit = Number.POSITIVE_INFINITY,
 ): readonly RankedMatch<T>[] {
-  const normalized = normalizeQuery(query);
+  const forms = queryForms(query);
   const ranked: RankedMatch<T>[] = [];
   for (const item of items) {
-    const match = fuzzyMatch(normalized, textOf(item));
+    const match = matchAnyForm(forms, textOf(item));
     if (match) {
       ranked.push({ item, match });
     }
@@ -200,21 +217,21 @@ export function rankPaths(
   query: string,
   limit: number,
 ): readonly RankedMatch<string>[] {
-  const normalized = normalizeQuery(query);
-  if (!normalized) {
+  const forms = queryForms(query);
+  if (!forms[0]) {
     return paths.slice(0, limit).map((item) => ({ item, match: { score: 0, positions: [] } }));
   }
   const ranked: RankedMatch<string>[] = [];
   for (const path of paths) {
     // A match inside the file name wins; score the whole path only without one.
     const nameStart = path.lastIndexOf("/") + 1;
-    const name = fuzzyMatch(normalized, nameStart > 0 ? path.slice(nameStart) : path);
+    const name = matchAnyForm(forms, nameStart > 0 ? path.slice(nameStart) : path);
     const match = name
       ? {
           score: name.score + BONUS_WORD_START,
           positions: name.positions.map((position) => position + nameStart),
         }
-      : fuzzyMatch(normalized, path);
+      : matchAnyForm(forms, path);
     if (!match) {
       continue;
     }

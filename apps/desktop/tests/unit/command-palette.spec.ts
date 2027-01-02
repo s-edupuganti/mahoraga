@@ -137,3 +137,15 @@ test("file palette lists open tabs until a query, then splits name and directory
   expect(item?.detailMatches).toEqual([0, 1, 2, 4, 5, 6]);
   expect(item?.titleMatches).toEqual([]);
 });
+
+test("finds an accented name whichever way its letters were saved", () => {
+  // A Mac keyboard types one character for \u00e9. Names from archives and other programs often hold two.
+  const saved = "notes/Re\u0301sume\u0301.pdf";
+  const [found] = rankPaths([saved, "notes/plan.md"], "r\u00e9sum\u00e9", 10);
+  expect(found?.item).toBe(saved);
+  // "Re" + accent + "sume" + accent, so that the whole name is highlighted.
+  expect(found?.match.positions).toEqual([6, 7, 8, 9, 10, 11, 12, 13]);
+  const typed = "re\u0301sume\u0301";
+  expect(rankByFuzzy(["R\u00e9sum\u00e9"], typed, (title) => title)).toHaveLength(1);
+  expect(rankByFuzzy(["Resume"], "r\u00e9sum\u00e9", (title) => title)).toEqual([]);
+});
