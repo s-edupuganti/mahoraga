@@ -25,8 +25,10 @@ import {
   CALCULATOR_ADDED,
   CALCULATOR_CLEARED,
   CALCULATOR_READ,
+  CHROME_WINDOWS,
   INTERRUPTED,
   NOT_KEY,
+  SINCE_READ,
 } from "./screen-driver-results";
 
 test.skip(process.platform === "win32", "the screen driver is a macOS program");
@@ -682,6 +684,10 @@ test("the steps of a script read the same after the thread is opened again", asy
     join(folder, "replies"),
     JSON.stringify([
       [CALCULATOR_READ],
+      [CALCULATOR_READ],
+      [CHROME_WINDOWS],
+      ["Found 1 app(s)."],
+      [SINCE_READ],
       [
         'Sent, effect not verified: performed AXPress on element [15] AXButton "" in window 102987 of pid 64873, in the background.',
       ],
@@ -708,18 +714,27 @@ test("the steps of a script read the same after the thread is opened again", asy
     "start_session",
     ["get_window_state", CALCULATOR],
     script(
+      ["get_window_state", {}],
+      ["list_windows", { pid: 1663 }],
+      ["list_apps", {}],
+      ["get_window_state", { pid: 1663, window_id: 240, since: "s00000002" }],
       ["click", { element_token: "s00000001:15" }],
       batch(CALCULATOR_CLEARED),
       batch(CALCULATOR_ADDED),
     ),
   );
   writeFileSync(join(folder, "error"), "AXUIElementPerformAction(AXPress) returned -25202.");
-  await thread.use(script(["click", { element_token: "s00000003:15" }]));
+  await thread.use(script(["click", { element_token: "s00000003:15" }], ["get_window_state", {}]));
   expect(live.map(([words]) => words)).toEqual([
+    "Looked at “Calculator”",
+    "Listed the windows of “Google Chrome”",
+    "Listed the apps",
+    "Looked at a window",
     "Clicked the button “1”",
     "Clicked the button “All Clear”",
     "Clicked the button “1”; clicked the button “0”; clicked the button “Add”; clicked the button “2”; c…",
     "Failed: click the button “1”",
+    "Failed: look at a window",
   ]);
 
   await thread.close();
