@@ -431,6 +431,8 @@ export class SessionSupervisor {
   private readonly leaseUses = new Set<{ readonly leasePath: string }>();
   private leasesClosed = false;
   private sendsNoMore = false;
+  /** What waited, or was just leaving, when a Stop came. Only a person sends it from then on. */
+  private readonly stoppedMessages = new WeakSet<SessionQueuedMessage>();
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
   private readonly isPidAlive = defaultIsPidAlive;
   private self: LeaseIdentity | undefined;
@@ -1765,6 +1767,7 @@ export class SessionSupervisor {
         if (message.id !== messageId) return message;
         const { held: _held, ...free } = message;
         found = held ? { ...free, held } : free;
+        if (this.stoppedMessages.has(message)) this.stoppedMessages.add(found);
         return found;
       }),
     );
@@ -1850,6 +1853,7 @@ export class SessionSupervisor {
 
   /** Pi gets what may be sent as it is now. The list stays the one that counts. */
   private async fillPiQueue(record: ManagedSessionRecord, session: AgentSession): Promise<void> {
+    this.setStoppedAside(record);
     const messages = record.queuedMessages.filter(
       (message) => maySend(message) && !isLeaving(record, session, message),
     );
@@ -1871,7 +1875,9 @@ export class SessionSupervisor {
     record: ManagedSessionRecord,
     message: SessionQueuedMessage,
   ): Promise<void> {
-    const returned = { ...message, mode: "followUp" as const };
+    const returned = this.stoppedMessages.has(message)
+      ? leftOverFrom(message)
+      : { ...message, mode: "followUp" as const };
     let waits = false;
     await this.queueStep(record, async (session) => {
       waits = true;
@@ -1977,6 +1983,46 @@ export class SessionSupervisor {
       });
   }
 
+  /**
+   * After a Stop, what waited is left over as after a quit. One that is just leaving is sent, or it
+   * is set aside once it turns out that it was not. One that a person is changing is theirs, and is
+   * set aside when they leave it as it was.
+   */
+  private setStoppedAside(record: ManagedSessionRecord): void {
+    const { session } = record;
+    if (!session) return;
+    const aside: SessionQueuedMessage[] = [];
+    const waiting = record.queuedMessages.map((message) => {
+      if (
+        message.leftOver ||
+        message.held ||
+        !this.stoppedMessages.has(message) ||
+        isLeaving(record, session, message)
+      )
+        return message;
+      const left = leftOverFrom(message);
+      aside.push(left);
+      return left;
+    });
+    if (aside.length === 0) return;
+    this.setWaiting(record, waiting);
+    // A steering message has a row in the thread already, as if it were sent.
+    const timestamp = nowIso();
+    this.queueDriverEvents(
+      record,
+      [
+        ...aside.map((message) => ({
+          type: "queuedMessageReturned" as const,
+          sessionRef: record.ref,
+          timestamp,
+          message,
+        })),
+        sessionUpdatedEvent(record),
+      ],
+      { persistSnapshot: false },
+    );
+  }
+
   async cancelCurrentRun(sessionRef: SessionRef, runId?: string): Promise<boolean> {
     const record = this.records.get(sessionKey(sessionRef));
     // Asked here, as nothing can come between this and the abort below.
@@ -1994,21 +2040,19 @@ export class SessionSupervisor {
     if (record.promptStarting && !record.session.isStreaming) {
       record.abortOnRunStart = true;
     }
-    // A Stop drops what waits, as pi does when a person stops it, but not the one that they are
-    // changing, nor what only they can send. What they write while the turn still ends comes after
-    // this, and waits as usual.
-    const drop = () => {
-      this.setWaiting(
-        record,
-        record.queuedMessages.filter((message) => !maySend(message)),
-      );
+    // What waits goes on waiting, but from now on only a person sends it. What they write while the
+    // turn still ends comes after this, and waits as usual.
+    const keep = () => {
+      for (const message of [...record.leavingMessages, ...record.queuedMessages])
+        this.stoppedMessages.add(message);
+      this.setStoppedAside(record);
       record.queuedStartFailed = true;
     };
-    if (!this.sendsNoMore) drop();
+    if (!this.sendsNoMore) keep();
     record.session.clearQueue();
     // Again after queue changes already on their way, so none of them refills it.
     this.queueStep(record, (session) => {
-      if (!this.sendsNoMore) drop();
+      if (!this.sendsNoMore) keep();
       return this.fillPiQueue(record, session);
     }).catch(() => undefined);
     try {
@@ -2133,6 +2177,7 @@ export class SessionSupervisor {
   /** The session may have just gone idle: run what waits for that. */
   private whenIdle(record: ManagedSessionRecord): void {
     this.runPendingReload(record);
+    this.setStoppedAside(record);
     this.startQueuedMessageWhenIdle(record);
   }
 
@@ -3498,9 +3543,10 @@ export class SessionSupervisor {
           if (queuedMessage) {
             record.startingQueuedMessage = undefined;
             record.leavingMessages = [...record.leavingMessages, queuedMessage];
+            // By name: a Stop can have set it aside while it was still being given to pi.
             this.setWaiting(
               record,
-              record.queuedMessages.filter((message) => message !== queuedMessage),
+              record.queuedMessages.filter(({ id }) => id !== queuedMessage.id),
             );
             record.updatedAt = timestamp;
             this.updatePreviewFromMessage(record, event.message);
@@ -4549,6 +4595,11 @@ function queuedMessageFromInput(
     createdAt: timestamp,
     updatedAt: timestamp,
   };
+}
+
+/** No turn goes on that it could steer, and only a person sends it. */
+function leftOverFrom(message: SessionQueuedMessage): SessionQueuedMessage {
+  return { ...message, mode: "followUp", leftOver: message.leftOver ?? "notSent" };
 }
 
 /** Whether it is sent when its turn comes, without a person saying so once more. */

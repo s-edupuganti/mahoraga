@@ -128,7 +128,7 @@ await test("each is sent, changed and removed when a person says so, and then do
   assert.deepEqual(thread.left(), []);
 });
 
-await test("a Stop keeps those that were not sent before the app closed", async (t) => {
+await test("a Stop keeps those that were not sent before the app closed, and those that wait now", async (t) => {
   const thread = await working(t);
   await thread.queue("A", { id: "a" });
   await thread.restart();
@@ -140,9 +140,13 @@ await test("a Stop keeps those that were not sent before the app closed", async 
   const stopped = thread.stop();
   answer.release();
   await Promise.all([stopped, third]);
-  assert.deepEqual(thread.left(), [["A", "notSent"]]);
+  const both = [
+    ["A", "notSent"],
+    ["B", "notSent"],
+  ];
+  assert.deepEqual(thread.left(), both);
   await thread.restart();
-  assert.deepEqual(thread.left(), [["A", "notSent"]]);
+  assert.deepEqual(thread.left(), both);
 });
 
 /** What would be there after a restart, for each moment at which the thread's files were written. */
