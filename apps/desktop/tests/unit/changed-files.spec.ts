@@ -154,9 +154,9 @@ test("passes exact paths as isolated argv values for diff and stage", async () =
     stageFile("/workspace", renameDestination, { sourcePath: renameSource, executeGit }),
   ).resolves.toBeUndefined();
   expect(calls).toEqual([
-    ["--literal-pathspecs", "diff", "--", exactPath],
-    ["--literal-pathspecs", "diff", "--cached", "--", exactPath],
-    ["--literal-pathspecs", "diff", "--no-index", "--", "/dev/null", exactPath],
+    ["--literal-pathspecs", "diff", "--no-color", "--", exactPath],
+    ["--literal-pathspecs", "diff", "--no-color", "--cached", "--", exactPath],
+    ["--literal-pathspecs", "diff", "--no-color", "--no-index", "--", "/dev/null", exactPath],
     ["--literal-pathspecs", "add", "--", exactPath],
     ["--literal-pathspecs", "add", "--", renameDestination, renameSource],
   ]);
@@ -340,3 +340,63 @@ async function runGit(workspacePath: string, args: readonly string[]): Promise<s
   });
   return stdout;
 }
+
+test("returns plain diffs without color codes when Git sets color.ui and color.diff to always", async () => {
+  const workspacePath = await mkdtemp(join(tmpdir(), "pi-gui-diff-color-"));
+  const plainHome = await mkdtemp(join(tmpdir(), "pi-gui-diff-home-plain-"));
+  const colorHome = await mkdtemp(join(tmpdir(), "pi-gui-diff-home-color-"));
+  const keys = ["HOME", "XDG_CONFIG_HOME", "USERPROFILE"] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const setHome = (dir: string) => {
+    process.env.HOME = dir;
+    process.env.XDG_CONFIG_HOME = join(dir, ".config");
+    if (process.platform === "win32") process.env.USERPROFILE = dir;
+  };
+  try {
+    await writeFile(join(plainHome, ".gitconfig"), "", "utf8");
+    await writeFile(
+      join(colorHome, ".gitconfig"),
+      "[color]\n\tui = always\n\tdiff = always\n",
+      "utf8",
+    );
+    await runGit(workspacePath, ["init", "-b", "main"]);
+    await runGit(workspacePath, ["config", "user.name", "Pi App Tests"]);
+    await runGit(workspacePath, ["config", "user.email", "pi-gui-tests@example.com"]);
+    await writeFile(join(workspacePath, "unstaged.txt"), "before\n", "utf8");
+    await writeFile(join(workspacePath, "staged.txt"), "before\n", "utf8");
+    await runGit(workspacePath, ["add", "-A"]);
+    await runGit(workspacePath, ["commit", "-m", "base"]);
+
+    await writeFile(join(workspacePath, "unstaged.txt"), "after\n", "utf8");
+    await writeFile(join(workspacePath, "staged.txt"), "staged\n", "utf8");
+    await runGit(workspacePath, ["add", "--", "staged.txt"]);
+    await writeFile(join(workspacePath, "untracked.txt"), "fresh\n", "utf8");
+
+    setHome(plainHome);
+    const plainUnstaged = await getFileDiff(workspacePath, "unstaged.txt");
+    const plainStaged = await getFileDiff(workspacePath, "staged.txt");
+    const plainUntracked = await getFileDiff(workspacePath, "untracked.txt");
+
+    await runGit(workspacePath, ["config", "color.ui", "always"]);
+    await runGit(workspacePath, ["config", "color.diff", "always"]);
+    setHome(colorHome);
+    const colorUnstaged = await getFileDiff(workspacePath, "unstaged.txt");
+    const colorStaged = await getFileDiff(workspacePath, "staged.txt");
+    const colorUntracked = await getFileDiff(workspacePath, "untracked.txt");
+
+    expect(colorUnstaged).not.toContain("\u001b");
+    expect(colorStaged).not.toContain("\u001b");
+    expect(colorUntracked).not.toContain("\u001b");
+    expect(colorUnstaged).toBe(plainUnstaged);
+    expect(colorStaged).toBe(plainStaged);
+    expect(colorUntracked).toBe(plainUntracked);
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+    await rm(plainHome, { recursive: true, force: true });
+    await rm(colorHome, { recursive: true, force: true });
+    await rm(workspacePath, { recursive: true, force: true });
+  }
+});

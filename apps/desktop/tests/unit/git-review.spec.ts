@@ -6,6 +6,7 @@ import {
   readFile,
   readdir,
   rename,
+  rm,
   stat,
   symlink,
   unlink,
@@ -573,4 +574,56 @@ test("what git says about a problem goes to the log, and a person reads plain wo
   });
   expect(said).toHaveLength(3);
   expect(said.join()).toMatch(/index/);
+});
+
+async function withGitHome<T>(homeDir: string, run: () => Promise<T>): Promise<T> {
+  const keys = ["HOME", "XDG_CONFIG_HOME", "USERPROFILE"] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  process.env.HOME = homeDir;
+  process.env.XDG_CONFIG_HOME = join(homeDir, ".config");
+  if (process.platform === "win32") process.env.USERPROFILE = homeDir;
+  try {
+    return await run();
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+}
+
+test("produces the same patch when global and repository Git config always use color", async () => {
+  const cwd = await repository();
+  const plainHome = await mkdtemp(join(tmpdir(), "pi-gui-git-home-plain-"));
+  const colorHome = await mkdtemp(join(tmpdir(), "pi-gui-git-home-color-"));
+  try {
+    await writeFile(join(cwd, "file.txt"), "changed\n");
+    await writeFile(join(plainHome, ".gitconfig"), "", "utf8");
+    await writeFile(
+      join(colorHome, ".gitconfig"),
+      "[color]\n\tui = always\n\tdiff = always\n\tstatus = always\n\tbranch = always\n",
+      "utf8",
+    );
+
+    const plain = await withGitHome(plainHome, async () => {
+      const review = await uncommitted(cwd);
+      return (await fileContent(review, "file.txt")).result.patch;
+    });
+
+    await git(cwd, "config", "color.ui", "always");
+    await git(cwd, "config", "color.diff", "always");
+    const colored = await withGitHome(colorHome, async () => {
+      const review = await uncommitted(cwd);
+      return (await fileContent(review, "file.txt")).result.patch;
+    });
+
+    expect(plain).toContain("-base");
+    expect(plain).toContain("+changed");
+    expect(colored).not.toContain("\u001b");
+    expect(colored).toBe(plain);
+  } finally {
+    await rm(plainHome, { recursive: true, force: true });
+    await rm(colorHome, { recursive: true, force: true });
+    await rm(cwd, { recursive: true, force: true });
+  }
 });

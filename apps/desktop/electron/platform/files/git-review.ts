@@ -125,7 +125,18 @@ function git(cwd: string, args: readonly string[], maxBuffer = MAX_GIT_BYTES): P
   return new Promise((done, reject) => {
     execFile(
       "git",
-      ["--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", ...args],
+      [
+        "--literal-pathspecs",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.quotepath=false",
+        "-c",
+        "color.ui=false",
+        "-c",
+        "color.diff=false",
+        ...args,
+      ],
       {
         cwd,
         encoding: "buffer",
@@ -1008,7 +1019,17 @@ async function readPatch(
     const right = await materialize("b", path, after);
     const result = await git(
       scratch,
-      ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-prefix", "--", left, right],
+      [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-prefix",
+        "--",
+        left,
+        right,
+      ],
       MAX_PATCH_BYTES,
     );
     const patch = result.stdout.toString("utf8");
