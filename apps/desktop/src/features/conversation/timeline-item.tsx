@@ -46,6 +46,7 @@ import type { WorkspaceFileLine } from "./workspace-file-line";
 import { editRowLabel, extractFilename, isWriteTool } from "./write-tool";
 import { InlineDiff, extractDiffFromOutput } from "../../ui/diff-inline";
 import {
+  CheckIcon,
   ChevronRightIcon,
   CopyIcon,
   DiffIcon,
@@ -54,6 +55,7 @@ import {
   SparkIcon,
   TerminalIcon,
 } from "../../ui/icons";
+import { useCopyFeedback } from "../../ui/use-copy-feedback";
 import { extensionToLanguage } from "../../ui/syntax-highlight";
 
 export function TimelineItem({
@@ -175,6 +177,8 @@ function TimelineMessage({
   readonly annotationMarkers?: readonly AnnotationMarker[];
   readonly onOpenAnnotation?: OpenAnnotation;
 }) {
+  const { t } = useTranslation();
+  const { copied, copy } = useCopyFeedback();
   const articleRef = useRef<HTMLElement | null>(null);
   const crossProject = useMemo(
     () => (item.role === "user" ? parseCrossProjectMessage(item.text) : null),
@@ -265,7 +269,22 @@ function TimelineMessage({
         text={item.text}
         workspacePath={workspacePath}
       />
-      <div className="timeline-item__actions">
+      <div className={`timeline-item__actions${copied ? " timeline-item__actions--visible" : ""}`}>
+        <button
+          type="button"
+          className="timeline-item__action"
+          title={copied ? t("copy.answerCopied") : t("copy.answer")}
+          aria-label={t("copy.answer")}
+          data-copied={copied ? "" : undefined}
+          data-testid="copy-answer"
+          disabled={!item.text}
+          onClick={() => copy(item.text)}
+        >
+          {copied ? <CheckIcon /> : <CopyIcon />}
+          <span className="timeline-item__action-label">
+            {copied ? t("copy.copied") : t("copy.button")}
+          </span>
+        </button>
         <button
           type="button"
           className="timeline-item__action"
@@ -282,6 +301,9 @@ function TimelineMessage({
           <ForkIcon />
           <span className="timeline-item__action-label">Fork</span>
         </button>
+        <span className="sr-only" data-testid="answer-copy-status" role="status">
+          {copied ? t("copy.answerCopied") : ""}
+        </span>
       </div>
       {markers}
     </article>

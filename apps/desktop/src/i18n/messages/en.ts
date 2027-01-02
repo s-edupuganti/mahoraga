@@ -7,6 +7,12 @@
 import type { PluralCategory, PluralVariantKey } from "../plural";
 
 export const en = {
+  "copy.button": "Copy",
+  "copy.copied": "Copied",
+  "copy.answer": "Copy answer",
+  "copy.answerCopied": "Answer copied",
+  "copy.code": "Copy code",
+  "copy.codeCopied": "Code copied",
   "models.enabledCount": "{enabled} of {total}",
   "models.count": "{count} models",
   "models.count_one": "{count} model",

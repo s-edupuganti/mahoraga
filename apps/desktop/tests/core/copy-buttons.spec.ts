@@ -1,0 +1,192 @@
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { LOCALE_STORAGE_KEY } from "../../src/i18n";
+import {
+  createNamedThread,
+  getDesktopState,
+  launchDesktop,
+  makeUserDataDir,
+  makeWorkspace,
+  seedAgentDir,
+  selectSession,
+  waitForTimelineLayout,
+  waitForWorkspaceByPath,
+} from "../helpers/electron-app";
+import { appendMessagesToSessionFile, sessionFilePathFromCatalog } from "../helpers/session-file";
+
+const ANSWER_WITH_CODE = [
+  "Use this:",
+  "",
+  "```sh",
+  "ls -la",
+  "```",
+  "",
+  "Or run both lines:",
+  "",
+  "```ts",
+  "const first = 1;",
+  "const second = 2;",
+  "```",
+  "",
+  "```",
+  "plain block",
+  "```",
+  "",
+  "It lists files.",
+].join("\n");
+
+async function launchWithCodeAnswer(name: string) {
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  const workspacePath = await makeWorkspace(name);
+  await seedAgentDir(agentDir);
+
+  let sessionRef: { readonly workspaceId: string; readonly sessionId: string };
+  let harness = await launchDesktop(userDataDir, {
+    agentDir,
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+  });
+  try {
+    const window = await harness.firstWindow();
+    await waitForWorkspaceByPath(window, workspacePath);
+    await createNamedThread(window, "Copy buttons thread");
+    const state = await getDesktopState(window);
+    if (!state.selectedWorkspaceId || !state.selectedSessionId) {
+      throw new Error("Expected selected workspace and session after creating thread");
+    }
+    sessionRef = {
+      workspaceId: state.selectedWorkspaceId,
+      sessionId: state.selectedSessionId,
+    };
+  } finally {
+    await harness.close();
+  }
+
+  const sessionFile = await sessionFilePathFromCatalog(userDataDir, sessionRef);
+  await appendMessagesToSessionFile(sessionFile, [
+    { role: "user", text: "How?" },
+    { role: "assistant", text: ANSWER_WITH_CODE },
+  ]);
+
+  harness = await launchDesktop(userDataDir, {
+    agentDir,
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+  });
+  const window = await harness.firstWindow();
+  await waitForWorkspaceByPath(window, workspacePath);
+  await selectSession(window, "Copy buttons thread");
+  await waitForTimelineLayout(window);
+  return { harness, window };
+}
+
+test("answers have Copy beside Fork, each code block has Copy, and both work with mouse, keyboard, and screen reader", async () => {
+  test.setTimeout(60_000);
+  const { harness, window } = await launchWithCodeAnswer("copy-buttons-en");
+  try {
+    const answer = window.locator(".timeline-item--assistant").last();
+    await expect(answer).toContainText("It lists files.");
+
+    // Copy is available beside Fork without selecting any text first, and code headers
+    // do not pollute `.message__content` textContent.
+    const copyAnswer = answer.getByTestId("copy-answer");
+    const forkButton = answer.getByTestId("fork-from-message");
+    await expect(copyAnswer).toBeVisible();
+    await expect(forkButton).toBeVisible();
+    await expect(copyAnswer).toHaveAccessibleName("Copy answer");
+    await expect(copyAnswer).toContainText("Copy");
+    const contentText = await answer.locator(".message__content").textContent();
+    expect(contentText).not.toContain("Copy");
+    expect(contentText).not.toContain("Copied");
+
+    const codeCopyButtons = answer.getByTestId("copy-code-block");
+    await expect(codeCopyButtons).toHaveCount(3);
+    for (let index = 0; index < 3; index += 1) {
+      await expect(codeCopyButtons.nth(index)).toBeVisible();
+      await expect(codeCopyButtons.nth(index)).toHaveAccessibleName("Copy code");
+      await expect(codeCopyButtons.nth(index)).toHaveAttribute("data-label", "Copy");
+    }
+
+    // Clicking Answer Copy copies the full answer markdown and announces success.
+    await harness.electronApp.evaluate(({ clipboard }) => clipboard.writeText(""));
+    await copyAnswer.click();
+    await expect
+      .poll(() => harness.electronApp.evaluate(({ clipboard }) => clipboard.readText()))
+      .toBe(ANSWER_WITH_CODE);
+    await expect(copyAnswer).toContainText("Copied");
+    await expect(copyAnswer).toHaveAttribute("data-copied", "");
+    await expect(answer.getByTestId("answer-copy-status")).toHaveText("Answer copied");
+
+    // Clicking the first code block copies only that block without a trailing newline,
+    // shows confirmation on that block only, and announces it in the status live region.
+    await harness.electronApp.evaluate(({ clipboard }) => clipboard.writeText(""));
+    await codeCopyButtons.nth(0).click();
+    await expect
+      .poll(() => harness.electronApp.evaluate(({ clipboard }) => clipboard.readText()))
+      .toBe("ls -la");
+    await expect(codeCopyButtons.nth(0)).toHaveAttribute("data-label", "Copied");
+    await expect(codeCopyButtons.nth(0)).toHaveAttribute("data-copied", "");
+    await expect(codeCopyButtons.nth(1)).toHaveAttribute("data-label", "Copy");
+    await expect(answer.getByTestId("code-copy-status")).toHaveText("Code copied");
+
+    // Multi-line code block preserves internal newlines while omitting the trailing fence newline.
+    await harness.electronApp.evaluate(({ clipboard }) => clipboard.writeText(""));
+    await codeCopyButtons.nth(1).click();
+    await expect
+      .poll(() => harness.electronApp.evaluate(({ clipboard }) => clipboard.readText()))
+      .toBe("const first = 1;\nconst second = 2;");
+
+    // Keyboard activation works for both code block and answer Copy buttons.
+    await harness.electronApp.evaluate(({ clipboard }) => clipboard.writeText(""));
+    await codeCopyButtons.nth(2).focus();
+    await expect(codeCopyButtons.nth(2)).toBeFocused();
+    await window.keyboard.press("Enter");
+    await expect
+      .poll(() => harness.electronApp.evaluate(({ clipboard }) => clipboard.readText()))
+      .toBe("plain block");
+    await expect(codeCopyButtons.nth(2)).toHaveAttribute("data-label", "Copied");
+
+    await harness.electronApp.evaluate(({ clipboard }) => clipboard.writeText(""));
+    await copyAnswer.focus();
+    await expect(copyAnswer).toBeFocused();
+    await window.keyboard.press("Space");
+    await expect
+      .poll(() => harness.electronApp.evaluate(({ clipboard }) => clipboard.readText()))
+      .toBe(ANSWER_WITH_CODE);
+    await expect(answer.getByTestId("answer-copy-status")).toHaveText("Answer copied");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("answer and code block Copy controls localize in Chinese", async () => {
+  test.setTimeout(60_000);
+  const { harness, window } = await launchWithCodeAnswer("copy-buttons-zh");
+  try {
+    await window.evaluate((storageKey) => {
+      globalThis.localStorage.setItem(storageKey, "zh-CN");
+    }, LOCALE_STORAGE_KEY);
+    await window.reload();
+    await waitForTimelineLayout(window);
+
+    const answer = window.locator(".timeline-item--assistant").last();
+    const copyAnswer = answer.getByTestId("copy-answer");
+    const copyCode = answer.getByTestId("copy-code-block").first();
+
+    await expect(copyAnswer).toHaveAccessibleName("复制回答");
+    await expect(copyAnswer).toContainText("复制");
+    await expect(copyCode).toHaveAccessibleName("复制代码");
+    await expect(copyCode).toHaveAttribute("data-label", "复制");
+
+    await copyAnswer.click();
+    await expect(copyAnswer).toContainText("已复制");
+    await expect(answer.getByTestId("answer-copy-status")).toHaveText("已复制回答");
+
+    await copyCode.click();
+    await expect(copyCode).toHaveAttribute("data-label", "已复制");
+    await expect(answer.getByTestId("code-copy-status")).toHaveText("已复制代码");
+  } finally {
+    await harness.close();
+  }
+});

@@ -3,7 +3,12 @@ import { createElement, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { MessageMarkdown } from "../../src/features/conversation/message-markdown";
+import {
+  extractCodeBlockInfo,
+  MessageMarkdown,
+} from "../../src/features/conversation/message-markdown";
+import { en } from "../../src/i18n/messages/en";
+import { zhCN } from "../../src/i18n/messages/zh-CN";
 
 interface PwJsxElement {
   readonly __pw_type: "jsx";
@@ -245,4 +250,51 @@ test("rendererCspPlugin returns the strict production and localhost dev CSP meta
       injectTo: "head-prepend",
     },
   ]);
+});
+
+test("fenced code blocks render copy controls without adding button text inside message content", () => {
+  const html = renderMarkdown(
+    ["Run this:", "", "```sh", "ls -la", "```", "", "```", "plain", "```"].join("\n"),
+  );
+
+  expect(html).toContain('data-testid="markdown-code-block"');
+  expect(html).toContain('data-language="sh"');
+  expect(html).toContain('aria-label="Copy code"');
+  expect(html).toContain('data-label="Copy"');
+  expect(html).toContain('data-testid="copy-code-block"');
+  // Visible button label lives in `data-label` (CSS ::after), never as a DOM text node inside `.message__content`.
+  expect(html).not.toMatch(/>Copy</);
+});
+
+test("extractCodeBlockInfo strips the trailing fence newline and extracts the language", () => {
+  expect(
+    extractCodeBlockInfo(createElement("code", { className: "language-sh" }, "ls -la\n")),
+  ).toEqual({
+    code: "ls -la",
+    language: "sh",
+  });
+  expect(
+    extractCodeBlockInfo(
+      createElement("code", { className: "language-ts" }, ["const a = 1;\n", "const b = 2;\n"]),
+    ),
+  ).toEqual({
+    code: "const a = 1;\nconst b = 2;",
+    language: "ts",
+  });
+  expect(extractCodeBlockInfo(createElement("code", null, "plain text\n"))).toEqual({
+    code: "plain text",
+    language: undefined,
+  });
+
+  for (const key of [
+    "copy.button",
+    "copy.copied",
+    "copy.answer",
+    "copy.answerCopied",
+    "copy.code",
+    "copy.codeCopied",
+  ] as const) {
+    expect(en[key]).toBeTruthy();
+    expect(zhCN[key]).toBeTruthy();
+  }
 });
