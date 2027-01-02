@@ -855,6 +855,7 @@ export class DesktopAppStore {
   /** For quitting, after that: ends every run as its Stop does, and keeps what was written. */
   stopRuns(): Promise<void> {
     this.runsAreStopped = true;
+    this.scheduleScheduledTasks();
     return this.driver.stopRuns();
   }
 
