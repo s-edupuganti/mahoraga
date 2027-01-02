@@ -1062,6 +1062,9 @@ async function deliverBackgroundInstruction(
     throw new Error("The instruction is empty.");
   }
   await store.ensureSessionReady(sessionRef);
+  const key = sessionKey(sessionRef);
+  // Until then it is not known whether this one has to wait for that turn.
+  while (store.starting.has(key)) await store.starting.get(key)?.running;
   const session = store.sessionFromState(sessionRef);
   if (!session) {
     throw new Error(`Unknown session: ${sessionRef.workspaceId}:${sessionRef.sessionId}`);
@@ -1082,7 +1085,6 @@ async function deliverBackgroundInstruction(
     return undefined;
   }
 
-  const key = sessionKey(sessionRef);
   const optimisticMessageId = appendUserMessage(
     store.conversationState.transcriptCache,
     sessionRef,
@@ -1092,10 +1094,9 @@ async function deliverBackgroundInstruction(
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
   store.conversationState.sessionErrorsBySession.delete(key);
   try {
-    await store.driver.sendUserMessage(sessionRef, {
-      text: instruction,
-      attachments: [],
-    });
+    await whileStarting(store, key, () =>
+      store.driver.sendUserMessage(sessionRef, { text: instruction, attachments: [] }),
+    );
   } catch (error) {
     // A caller that reports the failure and may retry must not leave an undelivered row.
     // A scheduled run keeps it, labelled with the run's error.
@@ -1116,10 +1117,17 @@ async function deliverBackgroundInstruction(
   return optimisticMessageId;
 }
 
-async function sendMessageToSession(
-  ...[store, sessionRef, ...message]: Parameters<typeof startTurn>
+function sendMessageToSession(...message: Parameters<typeof startTurn>): Promise<void> {
+  const [store, sessionRef] = message;
+  return whileStarting(store, sessionKey(sessionRef), () => startTurn(...message));
+}
+
+/** What else is sent to the thread waits until the app shows that it works on this one. */
+async function whileStarting(
+  store: ComposerStore,
+  key: string,
+  start: () => Promise<void>,
 ): Promise<void> {
-  const key = sessionKey(sessionRef);
   let tell = () => {};
   const running = new Promise<void>((resolve) => (tell = resolve));
   const turn: StartingTurn = {
@@ -1131,7 +1139,7 @@ async function sendMessageToSession(
   };
   store.starting.set(key, turn);
   try {
-    await startTurn(store, sessionRef, ...message);
+    await start();
   } finally {
     turn.began();
   }
