@@ -14,7 +14,10 @@ interface PiStart {
 
 /**
  * Whether Pi prepares a turn, no other prompt is on its way to it, and it holds nothing of anybody
- * else that would be lost without that turn. A Pi that does not tell counts as no.
+ * else that it would save once that turn is over. A Pi that does not tell counts as no.
+ *
+ * What an extension puts aside for the next turn (`deliverAs: "nextTurn"`) does not count. Pi keeps
+ * that in memory alone, also in a thread that does nothing, and waiting here would not save it.
  */
 export function onlyPreparesTurn(session: AgentSession): boolean {
   const { _promptPreflightCount, _pendingCustomMessages } = session as unknown as PiStart;
