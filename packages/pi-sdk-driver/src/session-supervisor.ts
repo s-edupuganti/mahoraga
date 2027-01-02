@@ -69,12 +69,12 @@ import {
   type KeptMessages,
 } from "./session-queue-file.js";
 import {
-  closeSaving,
   hasUnsavedEntries,
   isFileDeleted,
   markClosed,
   saveUnsavedEntries,
   stopSaving,
+  stopSavingAtQuit,
   type SessionHolder,
 } from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
@@ -394,6 +394,8 @@ export class SessionSupervisor {
   private leaseIdentity: Promise<LeaseIdentity> | undefined;
   private readonly heldLeasePaths = new Set<string>();
   private readonly leaseWork = new Set<Promise<unknown>>();
+  /** Of threads that another one is going to right now. */
+  private readonly leasePathsToGoTo = new Set<string>();
   private leasesClosed = false;
   private sendsNoMore = false;
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
@@ -2333,14 +2335,26 @@ export class SessionSupervisor {
     }
   }
 
+  /**
+   * For quitting. What is open saves nothing any more, and is given back. What still ends gives its
+   * own lease back once that is over. If the app is gone before, that lease just stays behind, and
+   * nobody takes it for that of a process that runs.
+   */
   async releaseSessionLeases(): Promise<void> {
     this.leasesClosed = true;
     await Promise.allSettled(this.leaseWork);
+    const ending: Promise<void>[] = [];
     for (const record of this.records.values()) {
+      if (record.ending) {
+        ending.push(record.ending);
+        continue;
+      }
+      if (record.session) stopSavingAtQuit(record.session.sessionManager);
       record.leasePath = undefined;
     }
     this.syncLeaseHeartbeat();
     await Promise.all([...this.heldLeasePaths].map((path) => this.releaseLeasePath(path)));
+    await Promise.all(ending);
   }
 
   /**
@@ -2382,7 +2396,10 @@ export class SessionSupervisor {
     await this.releaseLeasePath(leasePath);
   }
 
+  /** Gives a lease back, unless something else of ours still needs it. */
   private async releaseLeasePath(leasePath: string): Promise<void> {
+    if (this.leasePathsToGoTo.has(leasePath)) return;
+    if ([...this.records.values()].some((record) => record.leasePath === leasePath)) return;
     this.heldLeasePaths.delete(leasePath);
     try {
       await this.trackLeaseWork(async () =>
@@ -2482,7 +2499,12 @@ export class SessionSupervisor {
       this.records.set(nextKey, record);
     }
 
-    if (record.session && record.session !== session) closeSaving(record.session.sessionManager);
+    const { sessionManager } = session;
+    const left = record.session?.sessionManager;
+    // Its lease is given back after this.
+    if (left && left !== sessionManager) stopSaving(left);
+    // One that comes up only now has no lease any more, or will have none.
+    if (this.leasesClosed) stopSaving(sessionManager);
     record.session = session;
     // The old session's agent_settled will not reach this record any more.
     record.runAwaitingSettle = session.isStreaming;
@@ -2579,22 +2601,17 @@ export class SessionSupervisor {
         // switchSession adopts an arbitrary existing JSONL. Claim it before the
         // runtime opens it, mirroring the reopen path, so this seam can't fork
         // a session another process holds. The rebind then moves our lease.
-        const claimedPath = await this.claimSessionLease(sessionPath);
-        const releaseUnusedClaim = async () => {
-          if (record.leasePath !== claimedPath) {
-            await this.releaseLeasePath(claimedPath);
-          }
-        };
+        // It can be open here as well, and then that one and this share the lease until one is left.
+        const file = resolve(sessionPath);
+        const claimedPath = await this.claimSessionLease(file);
+        this.leasePathsToGoTo.add(claimedPath);
         let cancelled: boolean;
         try {
-          await prepareHeldFile(sessionPath, await this.getLeaseIdentity());
-          ({ cancelled } = await this.requireRuntime(record).switchSession(sessionPath, options));
-        } catch (error) {
-          await releaseUnusedClaim();
-          throw error;
-        }
-        if (cancelled) {
-          await releaseUnusedClaim();
+          await prepareHeldFile(file, await this.getLeaseIdentity());
+          ({ cancelled } = await this.requireRuntime(record).switchSession(file, options));
+        } finally {
+          this.leasePathsToGoTo.delete(claimedPath);
+          await this.releaseLeasePath(claimedPath);
         }
         await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
         return { cancelled };

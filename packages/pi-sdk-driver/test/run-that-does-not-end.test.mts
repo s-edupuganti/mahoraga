@@ -275,3 +275,18 @@ await test("a session that fails to end gives its thread back", async (t) => {
   await thread.close();
   assert.equal(existsSync(thread.lease), false);
 });
+
+await test("quitting gives a thread back only once it has ended", async (t) => {
+  const thread = await slowToEnd(t);
+  const closed = thread.close();
+  await thread.ending.arrived;
+  thread.stopSending();
+  await thread.stopRuns();
+  const released = thread.driver().releaseSessionLeases();
+  // However long the app waits for this: until then it is not given back.
+  await setTimeout(200);
+  assert.equal(existsSync(thread.lease), true);
+  assert.equal(await isOver(released), true);
+  await thread.isGivenBack();
+  await closed;
+});
