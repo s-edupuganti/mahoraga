@@ -1,5 +1,5 @@
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
   createNamedThread,
@@ -313,8 +313,6 @@ test("showing a terminal again does not carry out its old output again", async (
     expect(await copied()).toEqual(["old words"]);
   } finally {
     await harness.close();
-    await rm(userDataDir, { recursive: true, force: true });
-    await rm(dirname(workspacePath), { recursive: true, force: true });
   }
 });
 
@@ -347,8 +345,6 @@ test("a shell that asks before its terminal is first drawn gets its answer", asy
       .toBe("\x1b[?1;2c");
   } finally {
     await harness.close();
-    await rm(userDataDir, { recursive: true, force: true });
-    await rm(dirname(workspacePath), { recursive: true, force: true });
   }
 });
 
@@ -391,8 +387,6 @@ test("leaving a terminal while it is first drawn does not carry out its output t
     expect(await clipboard.copied()).toEqual(["first"]);
   } finally {
     await harness.close();
-    await rm(userDataDir, { recursive: true, force: true });
-    await rm(dirname(workspacePath), { recursive: true, force: true });
   }
 });
 
@@ -451,8 +445,6 @@ test("a restarted terminal gets nothing of what the old one was still drawing", 
     await expect(rows.locator("> div")).toHaveCount(Number(size.split(" ")[0]));
   } finally {
     await harness.close();
-    await rm(userDataDir, { recursive: true, force: true });
-    await rm(dirname(workspacePath), { recursive: true, force: true });
   }
 });
 
@@ -505,8 +497,6 @@ test("a terminal tab learns the size that the panel got while another tab was sh
     await expectSize((size) => size === second);
   } finally {
     await harness.close();
-    await rm(userDataDir, { recursive: true, force: true });
-    await rm(dirname(workspacePath), { recursive: true, force: true });
   }
 });
 
@@ -568,8 +558,6 @@ test("an error in the terminal stands above it, and goes with the next step that
     await everythingIsBack();
   } finally {
     await harness.close();
-    await rm(userDataDir, { recursive: true, force: true });
-    await rm(dirname(workspacePath), { recursive: true, force: true });
   }
 });
 
