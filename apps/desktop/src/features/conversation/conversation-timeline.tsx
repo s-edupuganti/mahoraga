@@ -13,6 +13,7 @@ import type {
 } from "../../../contracts/timeline-types";
 import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import type { ExtensionToolLabels } from "../../../contracts/tool-labels";
+import { useTranslation } from "../../i18n";
 import { ExtensionToolLabelsContext } from "../extensions/extension-tool-labels";
 import type { TimelineViewport } from "./hooks/use-timeline-viewport";
 import type { AnnotationMarker, OpenAnnotation } from "./annotations/annotation-markers";
@@ -47,7 +48,7 @@ interface ConversationTimelineProps {
   readonly threadSearch: ThreadSearchModel;
   readonly onViewFileInDiff?: (path: string) => void;
   readonly onOpenTurnChange?: OpenTurnChange;
-  readonly onForkFromMessage?: (messageIndex: number, preview?: string) => void;
+  readonly onForkFromMessage?: (messageId: string | undefined, preview: string) => void;
   readonly onOpenWorkspaceFileLine?: (target: WorkspaceFileLine) => void;
   readonly onExtensionAction?: RunExtensionAction;
   readonly extensionToolLabels: ExtensionToolLabels;
@@ -76,6 +77,17 @@ export function ConversationTimeline({
   annotations,
   platform,
 }: ConversationTimelineProps) {
+  const { t } = useTranslation();
+  // Told by the thread itself: it ends with the person's message, and nothing is under way. Only one
+  // that was read from the file has a saved ID, so this is never one that is just being sent.
+  const last = transcript.at(-1);
+  const unanswered =
+    !running &&
+    !isTranscriptLoading &&
+    !transcriptFailed &&
+    last?.kind === "message" &&
+    last.role === "user" &&
+    last.sourceMessageId !== undefined;
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const annotationSelection = useAnnotationSelection({
     paneRef: surfaceRef,
@@ -114,12 +126,6 @@ export function ConversationTimeline({
       if ([...current].every((id) => available.has(id))) return current;
       return new Set([...current].filter((id) => available.has(id)));
     });
-  }, [transcript]);
-  const renderedMessageIndexById = useMemo(() => {
-    const indices = new Map<string, number>();
-    let index = 0;
-    for (const item of transcript) if (item.kind === "message") indices.set(item.id, index++);
-    return indices;
   }, [transcript]);
   return (
     <ExtensionToolLabelsContext.Provider value={extensionToolLabels}>
@@ -177,7 +183,6 @@ export function ConversationTimeline({
                     onToggleToolCall={toggleToolCall}
                     onViewFileInDiff={onViewFileInDiff}
                     onOpenTurnChange={onOpenTurnChange}
-                    sourceMessageIndex={renderedMessageIndexById.get(item.id)}
                     onForkFromMessage={onForkFromMessage}
                     onOpenWorkspaceFileLine={onOpenWorkspaceFileLine}
                     onExtensionAction={onExtensionAction}
@@ -197,6 +202,11 @@ export function ConversationTimeline({
                 ))}
               </div>
             )}
+            {unanswered ? (
+              <p className="timeline-unanswered" data-testid="timeline-unanswered">
+                {t("timeline.unanswered")}
+              </p>
+            ) : null}
             {!transcriptFailed && viewport.showJumpToLatest ? (
               <button
                 className="timeline-jump"
@@ -288,8 +298,7 @@ interface MeasuredTimelineItemProps {
   readonly onToggleToolCall: (callId: string) => void;
   readonly onViewFileInDiff?: (path: string) => void;
   readonly onOpenTurnChange?: OpenTurnChange;
-  readonly sourceMessageIndex?: number;
-  readonly onForkFromMessage?: (messageIndex: number, preview?: string) => void;
+  readonly onForkFromMessage?: (messageId: string | undefined, preview: string) => void;
   readonly onOpenWorkspaceFileLine?: (target: WorkspaceFileLine) => void;
   readonly onExtensionAction?: RunExtensionAction;
   readonly scheduledOrigin?: ScheduledTaskOrigin;
@@ -309,7 +318,6 @@ function MeasuredTimelineItemBase({
   onToggleToolCall,
   onViewFileInDiff,
   onOpenTurnChange,
-  sourceMessageIndex,
   onForkFromMessage,
   onOpenWorkspaceFileLine,
   onExtensionAction,
@@ -357,7 +365,6 @@ function MeasuredTimelineItemBase({
           onToggleToolCall={onToggleToolCall}
           onViewFileInDiff={onViewFileInDiff}
           onOpenTurnChange={onOpenTurnChange}
-          sourceMessageIndex={sourceMessageIndex}
           onForkFromMessage={onForkFromMessage}
           onOpenWorkspaceFileLine={onOpenWorkspaceFileLine}
           onExtensionAction={onExtensionAction}
@@ -448,7 +455,6 @@ function areMeasuredTimelineItemPropsEqual(
     prev.onToggleToolCall === next.onToggleToolCall &&
     prev.onViewFileInDiff === next.onViewFileInDiff &&
     prev.onOpenTurnChange === next.onOpenTurnChange &&
-    prev.sourceMessageIndex === next.sourceMessageIndex &&
     prev.onForkFromMessage === next.onForkFromMessage &&
     prev.onOpenWorkspaceFileLine === next.onOpenWorkspaceFileLine &&
     prev.onExtensionAction === next.onExtensionAction &&

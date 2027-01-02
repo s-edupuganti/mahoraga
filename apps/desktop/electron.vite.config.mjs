@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "electron-vite";
 import react from "@vitejs/plugin-react";
 import tsconfigPaths from "vite-tsconfig-paths";
+import { rendererCspPlugin } from "./scripts/renderer-csp.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = __dirname;
@@ -22,13 +23,28 @@ function builtFrom() {
   }
 }
 
+// Set for the packaged app that tests work from outside; see "Test builds" in README.md.
+const isTestBuild = process.env.MAHORAGA_TEST_BUILD === "1";
+
+/** Leaves the kind beside the code it belongs to. electron-builder puts it in the package. */
+const writeBuildKind = {
+  name: "build-kind",
+  generateBundle() {
+    const source = `${isTestBuild ? "test" : "normal"}\n`;
+    this.emitFile({ type: "asset", fileName: "build-kind.txt", source });
+  },
+};
+
 export default defineConfig(({ command }) => {
   const cleanOutputs = command === "build";
 
   return {
     main: {
-      define: { __MAHORAGA_BUILD__: JSON.stringify(builtFrom()) },
-      plugins: [tsconfigPaths({ projects: [pathsProject] })],
+      define: {
+        __MAHORAGA_BUILD__: JSON.stringify(builtFrom()),
+        __MAHORAGA_TEST_BUILD__: JSON.stringify(isTestBuild),
+      },
+      plugins: [tsconfigPaths({ projects: [pathsProject] }), writeBuildKind],
       build: {
         outDir: "out/main",
         externalizeDeps: { exclude: ["@earendil-works/chord", "@pi-gui/extension-ui"] },
@@ -55,7 +71,11 @@ export default defineConfig(({ command }) => {
     renderer: {
       root: projectRoot,
       base: "./",
-      plugins: [react(), tsconfigPaths({ projects: [pathsProject] })],
+      plugins: [
+        react(),
+        tsconfigPaths({ projects: [pathsProject] }),
+        rendererCspPlugin({ command, port: devPort }),
+      ],
       server: {
         port: devPort,
         strictPort: true,
@@ -64,7 +84,10 @@ export default defineConfig(({ command }) => {
         outDir: "out/renderer",
         emptyOutDir: true,
         rollupOptions: {
-          input: path.resolve(projectRoot, "index.html"),
+          input: {
+            index: path.resolve(projectRoot, "index.html"),
+            "screen-bar": path.resolve(projectRoot, "screen-bar.html"),
+          },
         },
       },
     },

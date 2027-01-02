@@ -57,9 +57,6 @@ test("custom frontend exchanges Chord state while its opaque frame cannot access
     await expect(frame.locator("#counter")).toHaveText("Count 1 · activations 1");
     await frame.getByRole("button", { name: "Try network", exact: true }).click();
     await expect(frame.locator("#network-result")).toHaveText("Network blocked");
-    await frame.getByRole("button", { name: "Try navigation", exact: true }).click();
-    await expect(frame.locator("#navigation-result")).toHaveText("Navigation blocked");
-    expect(requests).toEqual([]);
     await frame.getByRole("button", { name: "Try outside file", exact: true }).click();
     await expect(frame.locator("#outside-result")).toHaveText("Outside blocked");
     const screenshot = test.info().outputPath("opaque-frame-and-live-state.png");
@@ -67,6 +64,14 @@ test("custom frontend exchanges Chord state while its opaque frame cannot access
     await test
       .info()
       .attach("Opaque frame with live Chord state", { path: screenshot, contentType: "image/png" });
+
+    // Parent CSP `frame-src pi-extension:` blocks off-scheme subframe navigation at the Chromium
+    // boundary (before any request leaves) and fails the frame cleanly until reloaded.
+    await frame.getByRole("button", { name: "Try navigation", exact: true }).click();
+    await expect(window.getByTestId("extension-view-panel")).toContainText(
+      "The extension frame reloaded. Reload the view to reconnect.",
+    );
+    expect(requests).toEqual([]);
 
     await window.getByRole("button", { name: "Reload view", exact: true }).click();
     await expect(frame.locator("#counter")).toHaveText("Count 1 · activations 1");

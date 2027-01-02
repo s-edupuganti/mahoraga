@@ -46,7 +46,7 @@ async function chooseWorker(window: Page) {
 
 for (const [scenario, handoff, parent, parentStatus, child, childStatus] of [
   ["refusal", "partly done", "Screen work not finished", "stopped", "Not done", "stopped"],
-  ["lost", "partly done", "Screen work not finished", "stopped", "Screen step", "failed"],
+  ["lost", "unclear", "Screen work", "unclear", "Screen step", "failed"],
   ["contradiction", "unclear", "Screen work", "unclear", "Screen step", "unclear"],
   ["acknowledged", "done", "Worked on the screen", "done", "Acted", "done"],
 ] as const) {
@@ -108,7 +108,7 @@ for (const [scenario, handoff, parent, parentStatus, child, childStatus] of [
       ]);
       await expect(actions.locator(".timeline-tool__meta-inline")).toHaveText([
         new RegExp(childStatus + "$"),
-        ...(held ? [/failed$/, /failed$/] : []),
+        ...(held ? [/Not run$/, /Not run$/] : []),
       ]);
       await expect(window.getByTestId("extension-dialog")).toHaveCount(0);
       await checkReceiver();

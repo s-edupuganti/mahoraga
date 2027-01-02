@@ -1,3 +1,4 @@
+import { isModelFailureReason, STOPPED_ANSWER } from "@pi-gui/session-driver";
 import type { TurnChangeSummary } from "../../../contracts/review";
 import type {
   DisplayTimelineItem,
@@ -15,8 +16,9 @@ function isUserMessage(item: TimelineTranscriptItem | undefined): boolean {
  * Insert "Worked for Ns" turn markers, derived purely from real message/tool
  * timestamps. A turn begins at a user message and runs until the next user
  * message; the marker sits directly above the turn's final assistant reply
- * (Codex-style), or at the end of the turn when it has no assistant reply, and
- * reports the elapsed time from the prompt to the last item of that turn.
+ * (Codex-style), or at the end of the turn when it has no assistant reply, above the
+ * line of an answer that was stopped, and reports the elapsed time from the prompt to
+ * the last item of that turn.
  *
  * Durations are never fabricated: a marker is emitted only when the turn has
  * downstream work and both endpoints carry parseable timestamps spanning at
@@ -66,6 +68,9 @@ export function buildDisplayTimelineItems(
 
     let endMs: number | null = null;
     let finalReplyIndex: number | null = null;
+    let stoppedIndex = end;
+    let hasWork = false;
+    let hasFailed = false;
     for (let index = start + 1; index < end; index += 1) {
       const item = transcript[index];
       if (!item) {
@@ -74,6 +79,9 @@ export function buildDisplayTimelineItems(
       if (item.kind === "message" && item.role === "assistant") {
         finalReplyIndex = index;
       }
+      if (item.kind === "custom" && item.customType === STOPPED_ANSWER) stoppedIndex = index;
+      hasWork ||= item.kind === "message" || item.kind === "tool";
+      hasFailed ||= item.kind === "activity" && isModelFailureReason(item.detail);
       // An extension can post into the thread long after the run settled, and a keyed card
       // carries its latest write's time; a message steered into the run is already covered
       // by the reply that follows it.
@@ -86,11 +94,15 @@ export function buildDisplayTimelineItems(
       }
     }
 
+    // Waiting for an answer that never came is no work.
+    if (hasFailed && !hasWork) {
+      continue;
+    }
     if (endMs == null || endMs - startMs < MIN_WORKED_DURATION_MS) {
       continue;
     }
 
-    markersBefore.set(finalReplyIndex ?? end, {
+    markersBefore.set(finalReplyIndex ?? stoppedIndex, {
       kind: "turn-marker",
       id: `turn-marker:${prompt.id}`,
       durationMs: endMs - startMs,

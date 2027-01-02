@@ -17,15 +17,17 @@ import type {
 import { temporaryFolder } from "./temporary-folder";
 import { resolvePackagedAppExecutable } from "./packaged-app";
 import { TINY_PNG_BASE64 } from "./native-input";
+import { redact } from "../../electron/platform/run-log";
+import { lastLogs, saidAllIsSaved, whereItStands } from "./app-that-stays";
+import { launchWithPreload } from "./run-before-app";
 
 export {
   copyAppBundle,
-  extractAppBundleFromReleaseZip,
+  copyTestBuild,
   extractPackagedReleaseZipAppBundle,
   resolveAppBundleExecutable,
   resolvePackagedAppBundle,
   resolvePackagedAppExecutable,
-  resolvePackagedReleaseZip,
 } from "./packaged-app";
 export * from "./native-input";
 
@@ -83,6 +85,8 @@ export interface LaunchDesktopOptions {
   readonly scrubProviderEnv?: boolean;
   readonly envOverrides?: Readonly<Record<string, string | undefined>>;
   readonly inheritParentEnv?: boolean;
+  /** A CommonJS file that runs in the main process before the app's own code. */
+  readonly preload?: string;
   readonly recordVideoDir?: string;
   readonly recordVideoSize?: { readonly width: number; readonly height: number };
 }
@@ -133,7 +137,7 @@ function normalizeLaunchOptions(
   return isWorkspacePaths(options) ? { initialWorkspaces: options } : options;
 }
 
-function electronCliArgs(entry?: string): string[] {
+export function electronCliArgs(entry?: string): string[] {
   const args = entry ? [entry] : [];
   if (process.platform === "linux") {
     // A never-shown X11 window draws ~1.5 frames/s, which starves rAF-driven layout
@@ -163,13 +167,16 @@ export async function launchDesktop(
         }
       : {};
   const electronApp = await electron.launch({
-    args: electronCliArgs(desktopDir),
+    args: [
+      ...(normalized.preload ? ["-r", normalized.preload] : []),
+      ...electronCliArgs(desktopDir),
+    ],
     cwd: desktopDir,
     env,
     ...recordVideo,
   });
 
-  return createDesktopHarness(electronApp);
+  return createDesktopHarness(electronApp, userDataDir);
 }
 
 export async function spawnDesktopProcess(
@@ -179,7 +186,8 @@ export async function spawnDesktopProcess(
   const normalized = normalizeLaunchOptions(options);
   const agentDir = await prepareAgentDir(userDataDir, normalized);
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
-  return spawn(electronExecutablePath, electronCliArgs(desktopDir), {
+  const preload = normalized.preload ? ["-r", normalized.preload] : [];
+  return spawn(electronExecutablePath, [...preload, ...electronCliArgs(desktopDir)], {
     cwd: desktopDir,
     env,
     stdio: "ignore",
@@ -193,9 +201,8 @@ export async function launchPackagedDesktop(
   const normalized = normalizeLaunchOptions(options);
   const agentDir = await prepareAgentDir(userDataDir, normalized);
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
-  const releaseDir = resolvePackagedReleaseDir(process.env.PI_APP_TEST_RELEASE_DIR);
-  const executablePath = await resolvePackagedAppExecutable(releaseDir);
-  return launchDesktopExecutable(executablePath, env);
+  const executablePath = await resolvePackagedAppExecutable();
+  return launchDesktopExecutable(executablePath, env, normalized.preload);
 }
 
 export async function launchDesktopByExecutable(
@@ -206,21 +213,34 @@ export async function launchDesktopByExecutable(
   const normalized = normalizeLaunchOptions(options);
   const agentDir = await prepareAgentDir(userDataDir, normalized);
   const env = buildDesktopLaunchEnv(userDataDir, agentDir, normalized);
-  return launchDesktopExecutable(executablePath, env);
+  return launchDesktopExecutable(executablePath, env, normalized.preload);
 }
+
+/**
+ * For every start of a packaged app. The end of a run makes it ask macOS for notifications, and
+ * only a package can: this answers in the place of macOS, so the person is never asked.
+ */
+export const MACOS_IS_NOT_ASKED = {
+  PI_APP_TEST_NOTIFICATION_PERMISSION_REQUEST_RESULT: "denied",
+};
 
 async function launchDesktopExecutable(
   executablePath: string,
   env: NodeJS.ProcessEnv,
+  preload?: string,
 ): Promise<DesktopHarness> {
-  const electronApp = await electron.launch({
-    executablePath,
-    args: electronCliArgs(),
-    cwd: dirname(executablePath),
-    env,
-  });
-
-  return createDesktopHarness(electronApp);
+  const launch = (args: readonly string[]) =>
+    electron.launch({
+      executablePath,
+      args: [...args, ...electronCliArgs()],
+      cwd: dirname(executablePath),
+      env: { ...MACOS_IS_NOT_ASKED, ...env },
+    });
+  const electronApp =
+    preload === undefined
+      ? await launch([])
+      : await launchWithPreload((port) => launch([`--inspect-brk=${port}`]), preload);
+  return createDesktopHarness(electronApp, env.PI_APP_USER_DATA_DIR);
 }
 
 function isPlaceholderElectronPage(page: Page): boolean {
@@ -254,11 +274,23 @@ async function waitForDesktopRendererPage(
   );
 }
 
-function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness {
+function createDesktopHarness(
+  electronApp: ElectronApplication,
+  userDataDir: string | undefined,
+): DesktopHarness {
   let page: Page | undefined;
   const outputTail: string[] = [];
-  electronApp.process().stderr?.on("data", (chunk: Buffer) => {
-    outputTail.push(...chunk.toString("utf8").split("\n").filter(Boolean));
+  let unfinishedLine = "";
+  // Playwright no longer gives it once the app is gone.
+  const appProcess = electronApp.process();
+  // It goes into the reports of GitHub, where everyone can read it.
+  const shownOutput = (lines: readonly string[] = [...outputTail, unfinishedLine]) =>
+    redact(lines.join("\n"));
+  appProcess.stderr?.on("data", (chunk: Buffer) => {
+    // Whole lines only, or what has to be taken out of one could be in two halves.
+    const lines = (unfinishedLine + chunk.toString("utf8")).split("\n");
+    unfinishedLine = lines.pop() ?? "";
+    outputTail.push(...lines.filter(Boolean));
     outputTail.splice(0, Math.max(0, outputTail.length - APP_OUTPUT_TAIL_LINES));
   });
 
@@ -335,15 +367,39 @@ function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness 
         .catch(() => undefined)
         .then(() => electronApp.close())
         .then(() => true);
+      const wasKilledBefore = appProcess.signalCode !== null;
       const exited = await Promise.race([closed, timedOut]).finally(() => clearTimeout(timer));
-      if (exited) return;
+      if (exited) {
+        // The app's own guard ended it. Once everything is saved that is Chromium being slow on a
+        // busy Mac. Before that the app's code stood still, and this is the only trace of why.
+        if (
+          appProcess.signalCode === "SIGKILL" &&
+          !wasKilledBefore &&
+          !(
+            outputTail.some((line) => line.includes("[test quit] will-quit")) &&
+            (await saidAllIsSaved(userDataDir, appProcess.pid))
+          )
+        ) {
+          throw new Error(
+            [
+              "The app did not save everything and come to the end of quitting, so its guard ended it.",
+              `Last app output:\n${shownOutput()}`,
+              await lastLogs(userDataDir),
+            ].join("\n"),
+          );
+        }
+        // Quitting goes on after such an error, so no test fails because of it. It is still a fault.
+        const uncaught = outputTail.findIndex((line) => line.includes("uncaught error while"));
+        if (uncaught >= 0) console.warn(shownOutput(outputTail.slice(uncaught, uncaught + 12)));
+        return;
+      }
       closed.catch(() => undefined);
-      const appProcess = electronApp.process();
       const exitState =
         appProcess.exitCode === null && appProcess.signalCode === null
           ? "is still running"
           : `exited (${appProcess.exitCode ?? appProcess.signalCode})`;
       const leftovers = await processGroupListing(appProcess.pid);
+      const stacks = await whereItStands(appProcess.pid);
       // Playwright launches the app as a process group leader, so this also ends the
       // processes it started that still hold its output pipes.
       if (appProcess.pid && process.platform !== "win32") {
@@ -359,7 +415,9 @@ function createDesktopHarness(electronApp: ElectronApplication): DesktopHarness 
         [
           `The app did not finish closing within ${APP_EXIT_TIMEOUT_MS / 1000} s of quitting, so it was killed. The app ${exitState}.`,
           `Processes left in its group:\n${leftovers}`,
-          `Last app output:\n${outputTail.join("\n")}`,
+          `Last app output:\n${shownOutput()}`,
+          await lastLogs(userDataDir),
+          `What its threads were doing:\n${stacks}`,
         ].join("\n"),
       );
     },
@@ -412,7 +470,7 @@ async function focusElectronAppProcess(electronApp: ElectronApplication): Promis
   }
 }
 
-function buildDesktopLaunchEnv(
+export function buildDesktopLaunchEnv(
   userDataDir: string,
   agentDir: string,
   options: LaunchDesktopOptions,
@@ -452,14 +510,6 @@ function buildDesktopLaunchEnv(
   }
 
   return env;
-}
-
-function resolvePackagedReleaseDir(rawPath: string | undefined): string | undefined {
-  const trimmed = rawPath?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return resolve(desktopDir, trimmed);
 }
 
 async function prepareAgentDir(
@@ -849,8 +899,10 @@ export async function seedNamedTextSessionFixture(
       create(cwd: string): {
         appendMessage(message: {
           role: "user" | "assistant";
-          content: string;
+          content: string | readonly { readonly type: "text"; readonly text: string }[];
           timestamp: number;
+          stopReason?: "stop";
+          usage?: object;
         }): string;
         appendSessionInfo(name: string): string;
         getSessionId(): string;
@@ -872,8 +924,18 @@ export async function seedNamedTextSessionFixture(
     });
     sessionManager.appendMessage({
       role: "assistant",
-      content: session.assistantText,
+      // As Pi writes it. It reads all three before it goes on with the thread.
+      content: [{ type: "text", text: session.assistantText }],
       timestamp: nextTimestamp(),
+      stopReason: "stop",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
     });
     sessionManager.appendSessionInfo(session.title);
     return {
@@ -1864,10 +1926,12 @@ export async function startThreadFromSurface(
   if (workspaceName) {
     await window.locator(".new-thread__workspace").selectOption({ label: workspaceName });
   }
+  const local = window.getByRole("button", { name: "Local", exact: true });
   if (environment === "worktree") {
     await window.getByRole("button", { name: "Worktree", exact: true }).click();
-  } else {
-    await window.getByRole("button", { name: "Local", exact: true }).click();
+  } else if (await local.isVisible()) {
+    // A folder without Git has no such choice.
+    await local.click();
   }
   const startButton = window.getByRole("button", { name: "Start thread" });
   if (prompt) {
@@ -2234,6 +2298,80 @@ export async function readIpcInvokeControl(
       sentinel: control.sentinel,
     };
   }, channel);
+}
+
+/** Ends the page of a window as a crash does. Done once Electron has told of it. */
+export async function crashWindow(harness: DesktopHarness, windowId = 1): Promise<void> {
+  await harness.electronApp.evaluate(async ({ BrowserWindow }, id) => {
+    const { webContents } = BrowserWindow.fromId(id)!;
+    await new Promise<void>((resolve) => {
+      webContents.once("render-process-gone", () => resolve());
+      webContents.forcefullyCrashRenderer();
+    });
+  }, windowId);
+}
+
+/**
+ * Runs a script in a window once, through main, because Playwright gives up on a page that crashed.
+ * Says "no page" without running it, and "lost" if the page went before it answered. It has no
+ * time limit: a script that is only late can still do its work.
+ */
+async function evaluateInWindow<T>(
+  harness: DesktopHarness,
+  script: string,
+  windowId: number,
+): Promise<{ readonly answer: T } | "no page" | "lost"> {
+  return harness.electronApp.evaluate(
+    async ({ BrowserWindow }, [id, code]) => {
+      const { webContents } = BrowserWindow.fromId(id)!;
+      if (webContents.isCrashed() || webContents.isLoadingMainFrame()) return "no page";
+      return new Promise<{ readonly answer: unknown } | "lost">((resolve, reject) => {
+        const lost = () => {
+          watch("off");
+          resolve("lost");
+        };
+        // Until `did-navigate` tells of another page, this one can still answer.
+        const watch = (how: "on" | "off") => {
+          webContents[how]("render-process-gone", lost);
+          webContents[how]("did-navigate", lost);
+          webContents[how]("destroyed", lost);
+        };
+        watch("on");
+        webContents
+          .executeJavaScript(code, true)
+          .then((answer: unknown) => resolve({ answer }), reject)
+          .finally(() => watch("off"));
+      });
+    },
+    [windowId, script] as const,
+  ) as Promise<{ readonly answer: T } | "no page" | "lost">;
+}
+
+/**
+ * What a script reads in a window, or undefined while there is no page to ask. Tests ask again and
+ * again, so it must not change anything: use `actInWindow` for that.
+ */
+export async function readInWindow<T>(
+  harness: DesktopHarness,
+  script: string,
+  windowId = 1,
+): Promise<T | undefined> {
+  const result = await evaluateInWindow<T>(harness, script, windowId);
+  return typeof result === "string" ? undefined : result.answer;
+}
+
+/**
+ * Lets a script do something in a window, such as a click. Never call it again for the same thing:
+ * after "uncertain" the page went before it answered, so the script may have done its work.
+ */
+export async function actInWindow(
+  harness: DesktopHarness,
+  script: string,
+  windowId = 1,
+): Promise<"done" | "uncertain"> {
+  const result = await evaluateInWindow(harness, `void (${script})`, windowId);
+  if (result === "no page") throw new Error("The window has no page, so nothing was done");
+  return result === "lost" ? "uncertain" : "done";
 }
 
 export async function reloadDesktopRenderer(window: Page): Promise<void> {

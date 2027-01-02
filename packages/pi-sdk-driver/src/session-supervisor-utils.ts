@@ -34,6 +34,24 @@ import {
 } from "@pi-gui/session-driver";
 import type { SessionQueuedMessage } from "@pi-gui/session-driver/types";
 
+import {
+  describeModelFailure,
+  failureInThread,
+  NoAccessError,
+  withoutKeys,
+} from "./model-failure.js";
+import { NOT_SAVED, resultInText } from "./session-history.js";
+import {
+  endedAfterStop,
+  failedBeforeStop,
+  isStoppedEntry,
+  stoppedRow,
+  stoppedRowId,
+  wasStopped,
+} from "./stopped-answer.js";
+import { repeatedStepIds } from "./step-ids.js";
+import { stepsUnderWay, UNREPORTED_OUTPUT, type StepsUnderWay } from "./unreported-steps.js";
+
 const FILE_ATTACHMENT_BLOCK_START = "<pi-gui-file-attachments>";
 const FILE_ATTACHMENT_BLOCK_END = "</pi-gui-file-attachments>";
 
@@ -253,7 +271,7 @@ export function extractPreview(message: unknown): string | undefined {
   }
 
   if (typeof message.stopReason === "string" && typeof message.errorMessage === "string") {
-    return truncate(message.errorMessage);
+    return truncate(withoutKeys(message.errorMessage));
   }
 
   return undefined;
@@ -282,7 +300,8 @@ export function determineRunOutcome(
           : stopReason === "aborted"
             ? "Run aborted"
             : "Run failed";
-      return { status: "failed", error: { message: messageText, code: stopReason.toUpperCase() } };
+      const error = { message: messageText, code: stopReason.toUpperCase() };
+      return { status: "failed", error: describeModelFailure(error, message) };
     }
     break;
   }
@@ -298,6 +317,7 @@ export function toSessionErrorInfo(error: unknown, code: string): SessionErrorIn
         name: error.name,
         stack: error.stack,
       },
+      ...(error instanceof NoAccessError ? { modelFailure: error.failure } : {}),
     };
   }
 
@@ -345,7 +365,12 @@ export function injectFileAttachmentPreamble(
 
 /** One thing the transcript draws: a context message, or a custom entry pi itself projects to nothing. */
 type DisplaySource =
-  | { readonly kind: "message"; readonly message: unknown }
+  | {
+      readonly kind: "message";
+      readonly message: unknown;
+      /** Pi left this reply behind and asked again, or a person stopped it there. */
+      readonly leftBehind?: boolean;
+    }
   | {
       readonly kind: "card";
       readonly item: SessionTranscriptCard | SessionTranscriptCustomMessage;
@@ -366,11 +391,16 @@ export function transcriptFromMessages(
  * branch's pins. Pins read the whole branch, so a compaction never unpins one.
  */
 export function transcriptFromSession(
-  sessionManager: Pick<SessionManager, "buildContextEntries" | "getBranch">,
+  sessionManager: Pick<SessionManager, "buildContextEntries" | "getBranch" | "getEntries">,
   fallbackTimestamp = nowIso(),
 ): SessionTranscriptItem[] {
   return [
-    ...transcriptFromSources(displaySourcesFromSession(sessionManager), fallbackTimestamp),
+    ...transcriptFromSources(
+      displaySourcesFromSession(sessionManager),
+      fallbackTimestamp,
+      stepsUnderWay(sessionManager),
+      repeatedStepIds(sessionManager.getEntries()),
+    ),
     ...pinsFromBranch(sessionManager.getBranch()),
   ];
 }
@@ -378,13 +408,36 @@ export function transcriptFromSession(
 function transcriptFromSources(
   sources: readonly DisplaySource[],
   fallbackTimestamp: string,
+  stepsNow?: StepsUnderWay,
+  repeated: ReadonlySet<string> = new Set(),
 ): SessionTranscriptItem[] {
   const transcript: SessionTranscriptItem[] = [];
+  const rowIds = new Set<string>();
+  /**
+   * A window finds a row, what is unfolded and the pictures by the step's ID. Where steps share one,
+   * the ID of the saved message is added. By its place alone a row would take over the ID, and the
+   * picture, of an earlier one that a summary or another branch leaves out.
+   */
+  const rowIdOf: RowIdOf = (stepId, { id: messageId }) => {
+    const own =
+      repeated.has(stepId) && typeof messageId === "string" ? `${stepId}#${messageId}` : stepId;
+    let id = own;
+    for (let count = 2; rowIds.has(id); count += 1) id = `${own}#${count}`;
+    rowIds.add(id);
+    return id;
+  };
   const toolIndexByCallId = new Map<string, number>();
   const cardIndexById = new Map<string, number>();
   // Pi can reuse a tool ID on a later turn. The completed row, unlike its ID,
   // belongs to exactly one result and its own set of nested calls.
   const nestedCallsByParent = new Map<SessionTranscriptToolCall, readonly NestedCall[]>();
+  /** Whether a step since the last message tells of a Stop, so that the reply need not. */
+  let stepTellsOfStop = false;
+
+  // Pi can use an ID again, and only the newest reply has steps that still run.
+  const newestReply = sources
+    .map((source) => source.kind === "message" && isRecord(source.message) && source.message.role)
+    .lastIndexOf("assistant");
 
   for (const [index, source] of sources.entries()) {
     if (source.kind === "card") {
@@ -407,11 +460,19 @@ function transcriptFromSources(
     const role = message.role;
     const createdAt = messageCreatedAt(message, fallbackTimestamp);
 
+    // A result belongs to the newest reply. Behind the next message, or something that is lost, it
+    // can belong to a reply that is lost too, so it has a row of its own.
+    if (role === "user" || role === "assistant" || message.customType === NOT_SAVED) {
+      toolIndexByCallId.clear();
+    }
+
     if (role === "toolResult") {
-      const parent = applyToolResult(transcript, toolIndexByCallId, message, createdAt);
+      const parent = applyToolResult(transcript, toolIndexByCallId, message, createdAt, rowIdOf);
       if (parent) {
         const calls = nestedCallsOf(message, parent.callId);
         if (calls.length) nestedCallsByParent.set(parent, calls);
+        stepTellsOfStop ||=
+          endedAfterStop(message) && [parent, ...calls].some(({ status }) => status === "error");
       }
       continue;
     }
@@ -437,10 +498,11 @@ function transcriptFromSources(
 
     const text = messageText(message);
     const attachments = messageAttachments(message);
+    const id = typeof message.id === "string" ? message.id : `${role}-${index}`;
     if (text || attachments.length > 0) {
       transcript.push({
         kind: "message",
-        id: typeof message.id === "string" ? message.id : `${role}-${index}`,
+        id,
         ...(typeof message.id === "string" ? { sourceMessageId: message.id } : {}),
         role,
         text,
@@ -449,9 +511,17 @@ function transcriptFromSources(
       });
     }
 
-    if (role === "assistant") {
-      appendToolCalls(transcript, toolIndexByCallId, message, createdAt);
+    // Pi runs no step of a reply that was stopped.
+    if (role === "assistant" && !wasStopped(message)) {
+      const underWay = index === newestReply ? stepsNow : undefined;
+      appendToolCalls(transcript, toolIndexByCallId, message, createdAt, rowIdOf, underWay);
+      const failure = source.leftBehind ? undefined : failureInThread(message, createdAt);
+      if (failure) transcript.push(failure);
     }
+    if (role === "assistant" && wasStopped(message) && !stepTellsOfStop) {
+      transcript.push(stoppedRow(stoppedRowId(id), createdAt));
+    }
+    stepTellsOfStop = false;
   }
 
   return transcript.flatMap((item): SessionTranscriptItem[] =>
@@ -466,12 +536,16 @@ function transcriptFromSources(
   );
 }
 
+/** Gives a row an ID that no other row of the thread has. */
+type RowIdOf = (stepId: string, message: Record<string, unknown>) => string;
+
 interface NestedCall extends NestedToolCallRecord {
   readonly keptOutput?: Readonly<Record<string, unknown>>;
 }
 
-function nestedCallsOf(message: Record<string, unknown>, callId: string): readonly NestedCall[] {
-  const { nestedCalls, details } = message;
+/** The calls that a step's tool made, by the ID of the step's row. */
+function nestedCallsOf(message: Record<string, unknown>, rowId: string): readonly NestedCall[] {
+  const { nestedCalls, details, toolCallId } = message;
   if (!isRecord(nestedCalls) || !Array.isArray(nestedCalls.calls)) return [];
   const outputs = isRecord(details) && isRecord(details.nestedOutputs) ? details.nestedOutputs : {};
   return nestedCalls.calls
@@ -479,12 +553,17 @@ function nestedCallsOf(message: Record<string, unknown>, callId: string): readon
       (call): call is NestedToolCallRecord =>
         isRecord(call) &&
         typeof call.id === "string" &&
-        call.id.startsWith(`${callId}/`) &&
+        call.id.startsWith(`${String(toolCallId)}/`) &&
         typeof call.name === "string",
     )
     .map((call) => {
-      const keptOutput = outputs[call.id.slice(callId.length + 1)];
-      return isRecord(keptOutput) ? { ...call, keptOutput } : call;
+      const number = call.id.slice(String(toolCallId).length + 1);
+      const keptOutput = outputs[number];
+      return {
+        ...call,
+        id: `${rowId}/${number}`,
+        ...(isRecord(keptOutput) ? { keptOutput } : {}),
+      };
     });
 }
 
@@ -494,6 +573,8 @@ function transcriptItemFromNestedCall(
   createdAt: string,
 ): SessionTranscriptToolCall {
   const output = {
+    // Its script was over before it.
+    ...(call.status === "unfinished" ? UNREPORTED_OUTPUT : {}),
     ...(call.error ? { content: [{ type: "text", text: call.error }] } : {}),
     ...call.keptOutput,
   };
@@ -552,7 +633,15 @@ export function displayMessagesFromSession(
 function displaySourcesFromSession(
   sessionManager: Pick<SessionManager, "buildContextEntries">,
 ): DisplaySource[] {
-  return sessionManager.buildContextEntries().flatMap((entry, index): DisplaySource[] => {
+  const entries = sessionManager.buildContextEntries();
+  const leftBehind = new Set(
+    entries.map((entry) =>
+      entry.type === "context_edit" && entry.replacement === null
+        ? entry.targetId
+        : failedBeforeStop(entry),
+    ),
+  );
+  return entries.flatMap((entry, index): DisplaySource[] => {
     if (isExtensionCardEntry(entry)) {
       return [{ kind: "card", item: transcriptItemFromCardEntry(entry) }];
     }
@@ -561,12 +650,18 @@ function displaySourcesFromSession(
       const item = transcriptItemFromPinEntry(entry);
       return item.kind === "custom" ? [{ kind: "card", item }] : [];
     }
+    if (isStoppedEntry(entry)) {
+      return [{ kind: "card", item: stoppedRow(entry.id, entry.timestamp) }];
+    }
+    const result = resultInText(entry);
+    if (result) return [{ kind: "message", message: { ...result, id: entry.id } }];
     // A retained range can contain older compactions. Only the latest one,
     // which Pi places first, contributes a summary (matching Pi's projection).
     if (entry.type === "compaction" && index > 0) return [];
     return sessionEntryToContextMessages(entry).map((message) => ({
       kind: "message",
       message: { ...message, id: entry.id },
+      leftBehind: leftBehind.has(entry.id),
     }));
   });
 }
@@ -720,11 +815,21 @@ function messageCreatedAt(message: Record<string, unknown>, fallback: string): s
   return fallback;
 }
 
+function stepNow(outcome: ReturnType<StepsUnderWay["get"]>) {
+  if (!outcome) return { status: "running" as const };
+  return {
+    status: outcome.isError ? ("error" as const) : ("success" as const),
+    output: persistedToolOutput(outcome.result),
+  };
+}
+
 function appendToolCalls(
   transcript: SessionTranscriptItem[],
   toolIndexByCallId: Map<string, number>,
   message: Record<string, unknown>,
   createdAt: string,
+  rowIdOf: RowIdOf,
+  underWay: StepsUnderWay | undefined,
 ): void {
   const { content } = message;
   if (!Array.isArray(content)) {
@@ -741,12 +846,16 @@ function appendToolCalls(
     if (seen.has(part.id)) toolIndexByCallId.delete(part.id);
     else toolIndexByCallId.set(part.id, transcript.length);
     seen.add(part.id);
+    const id = rowIdOf(part.id, message);
     transcript.push({
       kind: "tool",
-      id: part.id,
-      callId: part.id,
+      id,
+      callId: id,
       toolName: typeof part.name === "string" ? part.name : "tool",
-      status: "error",
+      // Replaced by the call's result, which every finished step has.
+      ...(underWay?.has(part.id)
+        ? stepNow(underWay.get(part.id))
+        : { status: "error" as const, output: UNREPORTED_OUTPUT }),
       ...(part.arguments !== undefined ? { input: part.arguments } : {}),
       createdAt,
     });
@@ -770,9 +879,10 @@ function applyToolResult(
   toolIndexByCallId: Map<string, number>,
   message: Record<string, unknown>,
   createdAt: string,
+  rowIdOf: RowIdOf,
 ): SessionTranscriptToolCall | undefined {
   const callId = typeof message.toolCallId === "string" ? message.toolCallId : undefined;
-  if (!callId) {
+  if (callId === undefined) {
     return;
   }
 
@@ -787,10 +897,11 @@ function applyToolResult(
     return row;
   }
 
+  const id = rowIdOf(callId, message);
   const row: SessionTranscriptToolCall = {
     kind: "tool",
-    id: callId,
-    callId,
+    id,
+    callId: id,
     toolName: typeof message.toolName === "string" ? message.toolName : "tool",
     status,
     output,
@@ -948,30 +1059,6 @@ export function chainRecoveringEventQueue(
   onError: (error: unknown) => void,
 ): Promise<void> {
   return queue.then(work).catch(onError);
-}
-
-/**
- * Decide whether getTranscript should re-read the JSONL from disk instead of
- * serving the in-memory runtime view. We tail from disk only when the session
- * is idle (never mid-stream — the live runtime is authoritative while
- * generating) and the file has grown since we last reconciled it, which means
- * an external writer (e.g. `pi --continue`) appended turns the runtime never
- * saw. For a persisting idle session the file is a superset of memory, so the
- * disk read is safe. A missing baseline (first serve) does not trigger a tail:
- * the baseline is captured at bind time, matching the freshly-opened file.
- */
-export function shouldTailFromDisk(input: {
-  readonly isStreaming: boolean;
-  readonly diskMtimeMs: number | undefined;
-  readonly baselineMtimeMs: number | undefined;
-}): boolean {
-  // `diskMtimeMs` is undefined when there is no session file or the stat failed,
-  // so it also covers the "no file" case; the caller passes undefined while
-  // streaming too, but we guard isStreaming here to keep the rule explicit.
-  if (input.isStreaming || input.diskMtimeMs === undefined || input.baselineMtimeMs === undefined) {
-    return false;
-  }
-  return input.diskMtimeMs > input.baselineMtimeMs;
 }
 
 /**

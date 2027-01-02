@@ -86,7 +86,11 @@ function setUp() {
     ask: (request) => {
       if (request === "observe") mac.observed += 1;
       else mac.probes.push(mac.now);
-      return answer(request, mac[request]);
+      const reply = mac[request];
+      // A look that works brings a new picture.
+      if (request === "observe" && reply.kind === "value")
+        Object.assign(reply, { picture: mac.observed });
+      return answer(request, reply);
     },
     now: () => mac.now,
   };
@@ -162,6 +166,7 @@ for (const probe of ["tasks", "permission", "mode"]) {
     expect(mac.did).toEqual([]);
     mac.tasks = { kind: "value", port: 8765 };
     mac.observe = { kind: "value", port: 8765, mode: "background" };
+    await companion.check();
     await companion.check();
     await companion.refreshMode();
     expect(companion.state()).toEqual(READY);
@@ -492,12 +497,14 @@ test("a retired permission frame invalidates Ready before another observation, e
   const frame: BrainReply = { kind: "value", port: 8765 };
   mac.observe = frame;
   await companion.check();
+  await companion.check();
   expect(companion.state()).toEqual(READY);
   host.replacedSince = (reply) => reply === frame;
   await companion.refreshMode();
-  expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
+  // The picture had shown what is written to be wrong, so that says nothing about the next one.
+  expect(companion.state()).toEqual({ status: "stopped" });
   expect(companion.mode()).toBeUndefined();
-  expect(mac.observed).toBe(2);
+  expect(mac.observed).toBe(3);
   expect(mac.did).toEqual([]);
 });
 
@@ -632,12 +639,15 @@ test("missing permissions are named, even before Freefall connects", async () =>
   expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
 });
 
-test("a grant counts as soon as a screen frame proves it, though Freefall's file is old", async () => {
+test("a grant counts as soon as a new screen frame proves it, though Freefall's file is old", async () => {
   const { mac, companion } = setUp();
   mac.running = true;
   mac.tasks = { kind: "value", port: 8765 };
   mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
   mac.observe = { kind: "value", port: 8765 };
+  await companion.check();
+  // The first can be from before the file was written. The next one shows that it is new.
+  expect(companion.state()).toEqual({ status: "needs-permission", missing: ["accessibility"] });
   await companion.check();
   expect(companion.state()).toEqual(READY);
 });
@@ -665,6 +675,7 @@ for (const reply of [
     expect(mac.observed).toBe(1);
     expect(mac.did).toEqual([]);
     mac.observe = { kind: "value", port: 8765 };
+    await companion.check();
     await companion.check();
     expect(companion.state()).toEqual(READY);
   });
@@ -768,6 +779,7 @@ test("ready ticks the permissions it proves, and the microphone only when allowe
   });
   mac.tasks = { kind: "value", port: 8765 };
   mac.observe = { kind: "value", port: 8765 };
+  await companion.check();
   await companion.check();
   expect(companion.allowed()).toEqual({
     "screen-recording": true,
@@ -1074,12 +1086,14 @@ for (const phase of ["tasks", "observe"] as const) {
     await settle();
     mac.tasks = mac.observe = { kind: "value", port: 8766 };
     await companion.check();
+    await companion.check();
     const current = { ...READY, port: 8766 };
     expect(companion.state()).toEqual(current);
     release();
     await old;
-    expect(seen).toEqual([current]);
-    expect(mac.observed).toBe(phase === "tasks" ? 1 : 2);
+    expect(seen.at(-1)).toEqual(current);
+    expect(seen.map(({ status }) => status)).toEqual(["needs-permission", "ready"]);
+    expect(mac.observed).toBe(phase === "tasks" ? 2 : 3);
     expect(mac.did).toEqual([]);
   });
 }
@@ -1126,6 +1140,7 @@ test("an older settings read cannot undo setup while a new controller proves its
   await old;
   releaseLook();
   await current;
+  await companion.check();
   expect(companion.state()).toEqual(READY);
   expect(companion.needsChoice()).toBe(false);
   expect(mac.did).toEqual([]);
@@ -1146,6 +1161,7 @@ test("a pending frame cannot settle a first choice before validation", async () 
   release();
   await pending;
   expect(companion.needsChoice()).toBe(false);
+  await companion.check();
   expect(companion.state()).toEqual(READY);
 });
 
@@ -1159,7 +1175,7 @@ test("an outdated frame can retire Drive without undoing a newer Ready", async (
   const old = companion.check();
   await settle();
   expect(mac.observed).toBe(2);
-  mac.readiness = undefined;
+  mac.readiness = { screenRecording: true, accessibility: true, microphone: false };
   await companion.check();
   expect(companion.mode()).toBe("drive");
   release();
@@ -1714,6 +1730,7 @@ test.describe("another Freefall on the same port", () => {
     const { mac, companion, hold } = setUp();
     mac.readiness = { screenRecording: true, accessibility: false, microphone: false };
     mac.tasks = mac.observe = { kind: "value", port: 8765 };
+    await companion.check();
     const release = hold("observe");
     const check = companion.check();
     await settle();
@@ -1721,7 +1738,7 @@ test.describe("another Freefall on the same port", () => {
     release();
     await check;
     const { status } = companion.state();
-    expect(mac.observed).toBe(1);
+    expect(mac.observed).toBe(2);
     test.fail(true, NO_IDENTITY);
     expect(status).not.toBe("ready");
   });

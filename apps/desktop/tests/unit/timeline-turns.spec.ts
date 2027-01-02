@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { STOPPED_ANSWER } from "@pi-gui/session-driver";
 import type { TranscriptMessage } from "../../contracts/timeline-types";
 import { buildDisplayTimelineItems } from "../../src/features/conversation/timeline-turns";
 
@@ -51,6 +52,27 @@ test("the marker sits directly above the turn's final assistant reply", () => {
     (item) => item.kind === "turn-marker",
   );
   expect(markers.map((marker) => marker.durationMs)).toEqual([12_000, 10_000]);
+});
+
+test("a turn in which nothing was done before it failed has no worked time", () => {
+  const activity = (id: string, seconds: number, detail?: string): TranscriptMessage => ({
+    kind: "activity",
+    id,
+    label: id,
+    ...(detail ? { detail } : {}),
+    createdAt: at(seconds),
+  });
+  const failed = activity("failure", 14, "serverFailed");
+  // Choosing another model later is no work either.
+  const chosen = activity("model set", 60);
+  expect(ids([message("u1", "user", 0), failed])).toEqual(["u1", "failure"]);
+  expect(ids([message("u1", "user", 0), failed, chosen])).toEqual(["u1", "failure", "model set"]);
+  expect(ids([message("u1", "user", 0), tool("t1", 4), failed])).toEqual([
+    "u1",
+    "t1",
+    "failure",
+    "turn-marker:u1",
+  ]);
 });
 
 test("a turn without an assistant reply gets its marker at the end of the turn", () => {
@@ -155,4 +177,21 @@ test("the working line follows the running turn's newest row and carries the run
   });
   expect(grown.map((item) => item.id)).toEqual(["u1", "a1", "t1", "t2", "working-indicator"]);
   expect(ids(transcript)).not.toContain("working-indicator");
+});
+
+test("the worked time stands above the line of a stopped answer, and is left out without work", () => {
+  const line: TranscriptMessage = {
+    kind: "custom",
+    id: "stopped",
+    customType: STOPPED_ANSWER,
+    text: "",
+    createdAt: at(9),
+  };
+  expect(ids([message("u1", "user", 0), tool("t1", 5), line])).toEqual([
+    "u1",
+    "t1",
+    "turn-marker:u1",
+    "stopped",
+  ]);
+  expect(ids([message("u1", "user", 0), line])).toEqual(["u1", "stopped"]);
 });

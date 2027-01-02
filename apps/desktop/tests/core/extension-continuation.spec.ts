@@ -123,9 +123,9 @@ test("keeps no-tool continuation replies separate and completes only after settl
     await expect(assistantRows).toHaveText(["First response"]);
     await expect(window.locator(".session-row--active")).toHaveAttribute(
       "data-sidebar-indicator",
-      "running",
+      "waiting",
     );
-    await expect(window.getByTestId("send")).toHaveAttribute("aria-label", "Stop run");
+    await expect(window.getByTestId("stop")).toBeVisible();
     expect(
       (await getSelectedTranscript(window))?.transcript.filter((item) => item.kind === "summary"),
     ).toHaveLength(0);
@@ -135,7 +135,7 @@ test("keeps no-tool continuation replies separate and completes only after settl
     const settlement = window.getByRole("dialog", { name: "Finish the run?" });
     await expect(settlement).toBeVisible();
     await expect(assistantRows).toHaveText(["First response", "Continued response"]);
-    await expect(window.getByTestId("send")).toHaveAttribute("aria-label", "Stop run");
+    await expect(window.getByTestId("stop")).toBeVisible();
     expect(
       (await getSelectedTranscript(window))?.transcript.filter((item) => item.kind === "summary"),
     ).toHaveLength(0);
@@ -147,7 +147,7 @@ test("keeps no-tool continuation replies separate and completes only after settl
       "data-sidebar-indicator",
       "none",
     );
-    await expect(window.getByTestId("send")).not.toHaveAttribute("aria-label", "Stop run");
+    await expect(window.getByTestId("stop")).toHaveCount(0);
     await expect(window.getByTestId("composer-error-banner")).toHaveCount(0);
     // A no-tool run that completes cleanly adds no summary row: no failure or
     // "Completed" divider, and "Worked for" is derived by the renderer.

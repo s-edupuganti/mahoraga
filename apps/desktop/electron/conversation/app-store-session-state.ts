@@ -33,7 +33,7 @@ export function applySessionEventState(
               session.id === event.sessionRef.sessionId
                 ? updateSessionRecord(session, {
                     snapshot: snapshotForEvent(event),
-                    status: statusForEvent(session.status, event),
+                    status: statusForEvent(event) ?? session.status,
                     transcript,
                     preview,
                     runningSince: runningSinceBySession.get(key),
@@ -52,7 +52,10 @@ export function updateSessionRecord(
   session: SessionRecord,
   options: {
     readonly snapshot?: Partial<
-      Pick<SessionSnapshot, "title" | "updatedAt" | "archivedAt" | "preview" | "status" | "config">
+      Pick<
+        SessionSnapshot,
+        "title" | "updatedAt" | "archivedAt" | "preview" | "status" | "config" | "runningRunId"
+      >
     >;
     readonly status?: SessionRecord["status"];
     readonly transcript: readonly TranscriptMessage[];
@@ -78,6 +81,7 @@ export function updateSessionRecord(
     preview: options.preview ?? options.snapshot?.preview ?? session.preview,
     status: nextStatus,
     runningSince: options.runningSince,
+    runId: options.snapshot?.status ? options.snapshot.runningRunId : session.runId,
     hasUnseenUpdate: hasUnseenSessionUpdate(
       nextStatus,
       updatedAt,
@@ -99,10 +103,8 @@ function snapshotForEvent(event: SessionDriverEvent) {
   }
 }
 
-function statusForEvent(
-  sessionStatus: SessionRecord["status"],
-  event: SessionDriverEvent,
-): SessionRecord["status"] {
+/** What the thread does by this news, if it tells that. */
+export function statusForEvent(event: SessionDriverEvent): SessionRecord["status"] | undefined {
   switch (event.type) {
     case "sessionOpened":
     case "sessionUpdated":
@@ -113,6 +115,6 @@ function statusForEvent(
     case "sessionClosed":
       return "idle";
     default:
-      return sessionStatus;
+      return undefined;
   }
 }

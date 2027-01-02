@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { closeSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { link, open, readFile, rm, stat, utimes } from "node:fs/promises";
 import { hostname } from "node:os";
 import { writeJsonFileAtomic } from "@pi-gui/catalogs/node/atomic-write";
 import { isMissingFileError } from "@pi-gui/catalogs/node";
+import { cannotGoOn } from "./disk-errors.js";
 
 /**
  * Single-writer lease convention for pi session files.
@@ -151,6 +153,43 @@ export async function readLeaseSnapshot(leasePath: string): Promise<LeaseSnapsho
   return (await readLeaseFileState(leasePath))?.snapshot;
 }
 
+/** Who holds a session right now, for a check that must not wait. Without a name nobody is "us". */
+export function leaseHeldBy(
+  sessionFile: string,
+  self: LeaseIdentity | undefined,
+): "us" | "nobody" | "unknown" | LeaseInfo {
+  let raw: string;
+  try {
+    raw = readFileSync(sessionLeasePath(sessionFile), "utf8");
+  } catch (error) {
+    return isMissingFileError(error) ? "nobody" : "unknown";
+  }
+  const info = parseLeaseInfo(raw);
+  if (!info) return "unknown";
+  return self && isSameHolder(info, self) ? "us" : info;
+}
+
+/**
+ * Puts a lease back that was deleted from outside, for a write that must not wait. One that somebody
+ * made meanwhile stays. If there is no room for it, there is none.
+ */
+export function putLeaseBack(leasePath: string, self: LeaseIdentity): void {
+  let handle: number;
+  try {
+    handle = openSync(leasePath, "wx");
+  } catch {
+    return;
+  }
+  try {
+    writeFileSync(handle, serializeLease(buildOwnLease(self, Date.now())));
+  } catch {
+    // Half a lease would look like somebody else's.
+    rmSync(leasePath, { force: true });
+  } finally {
+    closeSync(handle);
+  }
+}
+
 function parseLeaseInfo(raw: string): LeaseInfo | undefined {
   let parsed: Partial<LeaseInfo>;
   try {
@@ -212,10 +251,21 @@ const LEASE_SETTLE_MS = 3_000;
  * ours, or provably dead; reports the holder when a live foreign lease exists.
  * Creation is exclusive and taking over a dead lease is serialized by a
  * `.takeover` guard file, so two processes can never both win. Filesystem
- * failures throw: a caller that cannot hold the lease must not bind a
- * writable runtime.
+ * failures throw, in plain words: a caller that cannot hold the lease must not
+ * bind a writable runtime.
  */
 export async function acquireLeaseFile(
+  leasePath: string,
+  opts: LeaseStalenessOptions,
+): Promise<LeaseAcquireResult> {
+  try {
+    return await claimLeaseFile(leasePath, opts);
+  } catch (error) {
+    throw cannotGoOn(error);
+  }
+}
+
+async function claimLeaseFile(
   leasePath: string,
   opts: LeaseStalenessOptions,
 ): Promise<LeaseAcquireResult> {

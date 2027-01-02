@@ -3,7 +3,7 @@ import { basename, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   copyAppBundle,
-  extractPackagedReleaseZipAppBundle,
+  copyTestBuild,
   getDesktopState,
   launchDesktopByExecutable,
   makeUserDataDir,
@@ -43,9 +43,9 @@ test("launches a packaged app under a Finder-style PATH and opens the first fold
   );
 
   const workspacePath = await makeWorkspace("finder-env-open-folder-workspace");
-  const extractedAppBundle = await extractPackagedReleaseZipAppBundle();
+  const testBuild = await copyTestBuild();
   const installedAppBundle = join("/Applications", `pi-gui finder env ${Date.now()}.app`);
-  await copyAppBundle(extractedAppBundle, installedAppBundle);
+  await copyAppBundle(testBuild, installedAppBundle);
   const executablePath = await resolveAppBundleExecutable(installedAppBundle);
 
   const harness = await launchDesktopByExecutable(executablePath, userDataDir, {

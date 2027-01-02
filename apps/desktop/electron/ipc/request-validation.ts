@@ -29,13 +29,16 @@ import {
   type ThreadGrouping,
   type WorkspaceSessionTarget,
   isThreadGrouping,
+  type SubmitOptions,
 } from "../../contracts/desktop-state";
 import type {
+  DraftTarget,
   CustomProviderConfig,
   CustomProviderProbeInput,
   McpServerScope,
   NewMcpServerInput,
   TerminalSize,
+  RunTarget,
 } from "../../contracts/ipc";
 import {
   assertScheduledTaskSchedule,
@@ -133,6 +136,14 @@ export function expectSessionTarget(value: unknown, name = "target"): WorkspaceS
   return {
     workspaceId: expectNonEmptyString(record.workspaceId, `${name}.workspaceId`),
     sessionId: expectNonEmptyString(record.sessionId, `${name}.sessionId`),
+  };
+}
+
+export function expectRunTarget(value: unknown, name = "target"): RunTarget {
+  const { runId } = expectRecord(value, name);
+  return {
+    ...expectSessionTarget(value, name),
+    ...(runId === undefined ? {} : { runId: expectNonEmptyString(runId, `${name}.runId`) }),
   };
 }
 
@@ -274,7 +285,22 @@ export function expectStartThreadInput(value: unknown): StartThreadInput {
       record.extensionFlags === undefined
         ? undefined
         : expectExtensionFlags(record.extensionFlags, "input.extensionFlags"),
+    draftId: record.draftId === undefined ? undefined : expectDraftId(record.draftId),
   };
+}
+
+/** It names a folder on disk. */
+function expectDraftId(value: unknown): string {
+  if (typeof value !== "string" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(value))
+    throw new TypeError("A draft's id must be a UUID");
+  return value;
+}
+
+export function expectNewThreadDraft(
+  value: unknown,
+): StartThreadInput & { readonly draftId: string } {
+  const input = expectStartThreadInput(value);
+  return { ...input, draftId: expectDraftId(input.draftId) };
 }
 
 /** Flag values keyed by flag name; which names and types are valid is checked against the runtime in main. */
@@ -465,16 +491,6 @@ export function expectTerminalSize(value: unknown, name = "size"): TerminalSize 
   return { cols, rows };
 }
 
-export function expectWorkspaceFileListOptions(
-  value: unknown,
-): { readonly force?: boolean } | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  const record = expectRecord(value, "options");
-  return { force: expectOptionalBoolean(record.force, "options.force") };
-}
-
 export function expectComposerAttachments(
   value: unknown,
   name = "attachments",
@@ -511,20 +527,20 @@ export function expectComposerAttachments(
   return assertComposerAttachmentsAccepted([], attachments);
 }
 
-export function expectOptionalDeliverOptions(
-  value: unknown,
-): { readonly deliverAs?: "steer" | "followUp" } | undefined {
-  if (value === undefined) {
-    return undefined;
+export function expectDraftTarget(value: unknown): DraftTarget {
+  const { seen } = expectRecord(value, "target");
+  if (seen !== undefined && (typeof seen !== "number" || !Number.isSafeInteger(seen))) {
+    throw new TypeError("target.seen must be a whole number");
   }
-  const record = expectRecord(value, "options");
-  if (record.deliverAs === undefined) {
-    return {};
-  }
-  if (record.deliverAs !== "steer" && record.deliverAs !== "followUp") {
+  return { ...expectSessionTarget(value), seen };
+}
+
+export function expectSubmitOptions(value: unknown): SubmitOptions {
+  const { deliverAs, editing } = value === undefined ? {} : expectRecord(value, "options");
+  if (deliverAs !== undefined && deliverAs !== "steer" && deliverAs !== "followUp") {
     throw new TypeError("options.deliverAs must be steer or followUp");
   }
-  return { deliverAs: record.deliverAs };
+  return { deliverAs, editing: expectOptionalNonEmptyString(editing, "options.editing") };
 }
 
 export function expectCreateScheduledTaskInput(value: unknown): CreateScheduledTaskInput {

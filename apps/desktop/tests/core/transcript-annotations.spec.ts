@@ -11,6 +11,7 @@ import {
   makeUserDataDir,
   makeWorkspace,
   seedAgentDir,
+  selectSession,
   waitForTimelineLayout,
   waitForWorkspaceByPath,
   writeProjectExtension,
@@ -209,6 +210,74 @@ test("adds transcript selections to chat with comments and sends them before the
       ]);
     await expect(page.getByTestId("annotation-chip")).toHaveCount(0);
     await expect(page.getByTestId("annotation-marker")).toHaveCount(0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("an annotated message that failed comes back beside what was typed since, also in another thread", async () => {
+  test.setTimeout(90_000);
+  const harness = await launchWithTranscript("failed-send", [
+    { role: "user", text: "Ask" },
+    { role: "assistant", text: REPLY },
+  ]);
+  const chip = (page: Page) => page.getByTestId("annotation-chip");
+  try {
+    const page = await harness.firstWindow();
+    const composer = page.getByTestId("composer");
+    await createNamedThread(page, "Other thread");
+    await composer.fill("Other");
+    await selectSession(page, "Annotations");
+    await expect(page.locator(".timeline-item--assistant").last()).toContainText("TN stamps");
+    await harness.electronApp.evaluate(
+      (_electron, input) => {
+        const { createRequire } = process.getBuiltinModule("module");
+        const { PiSdkDriver: Driver } = createRequire(input.entry)("@pi-gui/pi-sdk-driver") as {
+          PiSdkDriver: typeof PiSdkDriver;
+        };
+        Driver.prototype.sendUserMessage = () =>
+          new Promise((_resolve, reject) => {
+            (globalThis as { __failSend?: () => void }).__failSend = () =>
+              reject(new Error("Simulated send failure"));
+          });
+      },
+      { entry: resolve("apps/desktop/out/main/main.js") },
+    );
+    const fail = () =>
+      harness.electronApp.evaluate(() => {
+        const hooks = globalThis as { __failSend?: () => void };
+        const failSend = hooks.__failSend;
+        delete hooks.__failSend;
+        failSend?.();
+        return Boolean(failSend);
+      });
+    await waitForTimelineLayout(page);
+    await dragSelect(page, "hold up the reply");
+    await page.getByTestId("add-to-chat").click();
+    await page.getByTestId("annotation-editor").getByRole("textbox").fill("Why not?");
+    await page.getByTestId("annotation-editor").getByRole("textbox").press("Enter");
+
+    await composer.fill("Thanks.");
+    await page.getByTestId("send").click();
+    await expect(chip(page)).toHaveCount(0);
+    await composer.fill("Later");
+    await expect.poll(fail).toBe(true);
+    await expect(composer).toHaveValue("Thanks.\n\nLater");
+    await expect(chip(page)).toContainText("1 annotation");
+
+    await page.getByTestId("send").click();
+    await expect(chip(page)).toHaveCount(0);
+    await composer.fill("Last");
+    await selectSession(page, "Other thread");
+    await expect.poll(fail).toBe(true);
+    await expect(composer).toHaveValue("Other");
+    await selectSession(page, "Annotations");
+    // The quote and its note come back as the text that Pi would have got.
+    await expect(composer).toHaveValue(
+      `${formatAnnotatedPrompt([{ quote: "hold up the reply", note: "Why not?" }], "Thanks.\n\nLater")}\n\nLast`,
+    );
+    await selectSession(page, "Other thread");
+    await expect(composer).toHaveValue("Other");
   } finally {
     await harness.close();
   }

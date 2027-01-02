@@ -1,11 +1,13 @@
-import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import type { WorkspaceRecord, WorkspaceSessionTarget } from "../../../contracts/desktop-state";
 import type { PiDesktopApi } from "../../../contracts/ipc";
 import { sessionLastInteractedAt } from "../../../contracts/thread-recency";
+import { useTranslation } from "../../i18n";
 import { formatRelativeTime } from "../../lib/string-utils";
 import { ChatIcon, FileIcon, FolderIcon, ModelIcon } from "../../ui/icons";
 import type { ComposerModelOption } from "../conversation/composer-commands";
 import type { ThreadListEntry } from "../threads/thread-groups";
+import { useWorkspaceFiles } from "../workbench/use-workspace-files";
 import { CommandPalette, type PaletteSection } from "./command-palette";
 import { rankPaths } from "./fuzzy-match";
 import type { PaletteAction, PaletteMode } from "./palette-actions";
@@ -52,11 +54,6 @@ interface CommandPaletteSurfaceProps {
   readonly onSelectModel: (provider: string, modelId: string) => void;
 }
 
-type FileListing =
-  | { readonly status: "loading" }
-  | { readonly status: "ready"; readonly files: readonly string[] }
-  | { readonly status: "error" };
-
 export function CommandPaletteSurface({
   api,
   mode,
@@ -73,37 +70,20 @@ export function CommandPaletteSurface({
   onOpenFile,
   onSelectModel,
 }: CommandPaletteSurfaceProps) {
+  const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<CommandFilter>("all");
-  const [listing, setListing] = useState<FileListing>({ status: "loading" });
-  const fileWorkspaceId = fileScope?.workspaceId;
-  const files = listing.status === "ready" ? listing.files : undefined;
+  const { files, failed } = useWorkspaceFiles({
+    api,
+    workspaceId: mode === "files" ? fileScope?.workspaceId : undefined,
+    isLooking: true,
+  });
   // Ranking a large tree can take tens of milliseconds; keep typing responsive.
   const fileQuery = useDeferredValue(query);
   const rankedFiles = useMemo(
     () => (mode === "files" && files ? rankPaths(files, fileQuery, FILE_RESULT_LIMIT) : []),
     [fileQuery, files, mode],
   );
-
-  useEffect(() => {
-    if (mode !== "files" || !fileWorkspaceId) {
-      return undefined;
-    }
-    let current = true;
-    setListing({ status: "loading" });
-    void api
-      .listWorkspaceFiles(fileWorkspaceId)
-      .then((files) => {
-        if (current) setListing({ status: "ready", files });
-      })
-      .catch((error: unknown) => {
-        console.error("[renderer] listWorkspaceFiles failed", error);
-        if (current) setListing({ status: "error" });
-      });
-    return () => {
-      current = false;
-    };
-  }, [api, fileWorkspaceId, mode]);
 
   // Cheap for hundreds of threads; only the file ranking is memoized.
   const chatCandidates: readonly PaletteCandidate[] = threads.map((thread) => {
@@ -178,15 +158,15 @@ export function CommandPaletteSurface({
         : [];
     emptyText = !fileScope
       ? "Open a thread to search its files."
-      : listing.status === "loading"
-        ? "Loading files…"
-        : listing.status === "error"
-          ? "Couldn't load files."
+      : failed
+        ? "Couldn't load files."
+        : !files
+          ? "Loading files…"
           : query !== fileQuery
             ? "Searching…"
             : query.trim()
               ? "No matching files."
-              : `Type to search ${(files?.length ?? 0).toLocaleString()} files.`;
+              : `Type to search ${files.length.toLocaleString()} files.`;
   } else if (mode === "models") {
     label = "Switch model";
     placeholder = "Switch model";
@@ -212,7 +192,7 @@ export function CommandPaletteSurface({
     emptyText = modelScope?.options.length ? "No matching models." : "No models available.";
   } else {
     label = "Command palette";
-    placeholder = "Search chats, workspaces and actions";
+    placeholder = t("palette.placeholder");
     sections = buildCommandSections({
       query,
       filter,

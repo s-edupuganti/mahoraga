@@ -47,6 +47,7 @@ import {
   PinIcon,
   PlusIcon,
   RestoreIcon,
+  SearchIcon,
   SettingsIcon,
   SkillIcon,
   ClockIcon,
@@ -57,6 +58,7 @@ import {
   THREAD_SHORTCUT_SLOT_COUNT,
   type PiDesktopApi,
 } from "../../../contracts/ipc";
+import { useTranslation } from "../../i18n";
 import { formatRelativeTime } from "../../lib/string-utils";
 import { PaneResizeHandle, type PaneWidthBounds } from "../../ui/pane-resize-handle";
 import { usePersistedPaneWidth } from "../../ui/use-persisted-pane-width";
@@ -99,6 +101,7 @@ interface SidebarProps {
     action: () => Promise<DesktopAppState>,
   ) => Promise<DesktopAppState>;
   readonly onNewThread: (workspaceId?: string) => void;
+  readonly onOpenSearch: () => void;
   readonly onSetActiveView: (view: AppView) => void;
   readonly onOpenSkills: (workspaceId?: string) => void;
   readonly onOpenExtensions: (workspaceId?: string) => void;
@@ -155,6 +158,7 @@ export function Sidebar(props: SidebarProps) {
     setSnapshot,
     updateSnapshot,
     onNewThread,
+    onOpenSearch,
     onSetActiveView,
     onOpenSkills,
     onOpenExtensions,
@@ -166,6 +170,7 @@ export function Sidebar(props: SidebarProps) {
     threadShortcutOrderRef,
   } = props;
 
+  const { t } = useTranslation();
   const [sidebarWidth, setSidebarWidth] = usePersistedPaneWidth(
     "pi-gui.sidebar-width",
     SIDEBAR_WIDTH_RANGE,
@@ -469,6 +474,23 @@ export function Sidebar(props: SidebarProps) {
         </button>
 
         <div className="sidebar__nav">
+          <div className="shortcut-tooltip-wrap">
+            <button
+              aria-haspopup="dialog"
+              aria-keyshortcuts={api.platform === "darwin" ? "Meta+K" : "Control+K"}
+              className="sidebar__nav-item"
+              type="button"
+              data-testid="sidebar-search"
+              onClick={onOpenSearch}
+            >
+              <SearchIcon />
+              <span>{t("sidebar.search")}</span>
+            </button>
+            <span className="shortcut-tooltip" role="tooltip">
+              <span>{t("sidebar.search")}</span>
+              <kbd>{getDesktopShortcutLabel(api.platform, "K")}</kbd>
+            </span>
+          </div>
           <button
             className={`sidebar__nav-item ${activeView === "threads" ? "sidebar__nav-item--active" : ""}`}
             type="button"
@@ -1566,7 +1588,11 @@ function SortablePinnedThreadRow({
 
 function sessionIndicatorVariant(
   thread: ThreadListEntry,
-): "running" | "failed" | "unseen" | "none" {
+  isAsking: boolean,
+): "waiting" | "running" | "failed" | "unseen" | "none" {
+  if (isAsking) {
+    return "waiting";
+  }
   if (thread.session.status === "running") {
     return "running";
   }
@@ -1614,9 +1640,10 @@ const ThreadSessionRow = forwardRef<HTMLDivElement, ThreadSessionRowProps>(
     },
     ref,
   ) {
-    const indicatorVariant = sessionIndicatorVariant(thread);
     const tree = useContext(ThreadListContext);
     const threadKey = sessionThreadKey(thread);
+    const isAsking = Boolean(tree?.props.threadSidebarModel.askingThreadKeys.has(threadKey));
+    const indicatorVariant = sessionIndicatorVariant(thread, isAsking);
     const children = thread.children ?? [];
     const childrenOpen = !tree?.collapsed.has(threadKey);
     const pinned = Boolean(thread.session.pinnedAt);
@@ -1687,6 +1714,9 @@ const ThreadSessionRow = forwardRef<HTMLDivElement, ThreadSessionRowProps>(
             {...dragListeners}
           >
             <span className="session-row__leading" aria-hidden="true">
+              {indicatorVariant === "waiting" ? (
+                <span className="session-row__status session-row__status--waiting">?</span>
+              ) : null}
               {indicatorVariant === "running" ? (
                 <span className="session-row__status session-row__status--running" />
               ) : null}
@@ -1700,6 +1730,7 @@ const ThreadSessionRow = forwardRef<HTMLDivElement, ThreadSessionRowProps>(
             <span className="session-row__body">
               <span className="session-row__title-line">
                 <span className="session-row__title">{thread.session.title}</span>
+                {isAsking ? <span className="sr-only">, waiting for your answer</span> : null}
               </span>
               {showContext ? (
                 <span className="session-row__context">{thread.contextLabel}</span>

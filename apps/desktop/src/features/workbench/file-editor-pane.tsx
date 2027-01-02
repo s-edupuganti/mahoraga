@@ -19,8 +19,17 @@ interface FileEditorPaneProps {
   readonly workspace: WorkspaceRecord;
   readonly worktree: WorktreeRecord | undefined;
   readonly tabs: FileWorkbenchTabs;
+  /** The open file is read again for each new one, and stays on the page meanwhile. */
+  readonly revision: number;
   readonly onActivate: (path: string) => void;
   readonly onClose: (path: string) => void;
+}
+
+/** What was read of a file: its page, or why there is none. */
+interface ReadFile {
+  readonly file: string;
+  readonly preview: WorkspaceFilePreview | null;
+  readonly problem: string | null;
 }
 
 const FILE_MARKDOWN_COMPONENTS = {
@@ -50,14 +59,13 @@ export function FileEditorPane({
   workspace,
   worktree,
   tabs,
+  revision,
   onActivate,
   onClose,
 }: FileEditorPaneProps) {
   const activePath = tabs.active;
   const lineMark = tabs.line;
-  const [preview, setPreview] = useState<WorkspaceFilePreview | null>(null);
-  const [viewerError, setViewerError] = useState<string | null>(null);
-  const [viewerLoading, setViewerLoading] = useState(false);
+  const [lastRead, setLastRead] = useState<ReadFile | null>(null);
   const [sourceMode, setSourceMode] = useState(() => tabs.line !== null);
   const [sourceKey, setSourceKey] = useState(() => `${tabs.active ?? ""}:${tabs.lineNonce}`);
   const nextSourceKey = `${activePath ?? ""}:${tabs.lineNonce}`;
@@ -65,6 +73,9 @@ export function FileEditorPane({
     setSourceKey(nextSourceKey);
     setSourceMode(lineMark !== null);
   }
+  const file = activePath ? JSON.stringify([workspace.id, activePath]) : null;
+  const shown = lastRead?.file === file ? lastRead : null;
+  const preview = shown?.preview ?? null;
   const markdown = activePath ? isMarkdownPath(activePath) : false;
   const worktreeLabel =
     workspace.kind === "worktree"
@@ -72,37 +83,19 @@ export function FileEditorPane({
       : null;
 
   useEffect(() => {
+    if (!activePath || !file) return undefined;
     let cancelled = false;
-    if (!activePath) {
-      setPreview(null);
-      setViewerError(null);
-      setViewerLoading(false);
-      return;
-    }
-    setViewerLoading(true);
-    setViewerError(null);
-    void api
-      .readWorkspaceFile(workspace.id, activePath)
-      .then((result) => {
-        if (!cancelled) {
-          setPreview(result);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setPreview(null);
-          setViewerError(error instanceof Error ? error.message : String(error));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setViewerLoading(false);
-        }
-      });
+    const show = (read: Omit<ReadFile, "file">) => {
+      if (!cancelled) setLastRead({ file, ...read });
+    };
+    void api.readWorkspaceFile(workspace.id, activePath).then(
+      (preview) => show({ preview, problem: null }),
+      (error: unknown) => show({ preview: null, problem: readingProblem(error) }),
+    );
     return () => {
       cancelled = true;
     };
-  }, [activePath, api, workspace.id]);
+  }, [activePath, api, file, revision, workspace.id]);
 
   const showSource = !markdown || sourceMode;
 
@@ -144,7 +137,25 @@ export function FileEditorPane({
             );
           })}
         </div>
-        {activePath ? (
+      </div>
+      {activePath ? (
+        <div className="file-editor__toolbar">
+          <nav
+            aria-label="File path"
+            className="file-editor__breadcrumb"
+            data-testid="file-editor-breadcrumb"
+          >
+            {breadcrumbSegments(activePath).map((segment, index, segments) => (
+              <span key={`${segment}-${index}`}>
+                {index > 0 ? <span className="file-editor__breadcrumb-sep">›</span> : null}
+                <span
+                  className={index === segments.length - 1 ? "file-editor__breadcrumb-file" : ""}
+                >
+                  {segment}
+                </span>
+              </span>
+            ))}
+          </nav>
           <div className="file-editor__actions">
             {markdown ? (
               <button
@@ -163,7 +174,7 @@ export function FileEditorPane({
             <button
               aria-label="Copy file"
               className="icon-button"
-              disabled={!preview || preview.binary || Boolean(viewerError)}
+              disabled={!preview || preview.binary}
               type="button"
               onClick={() => {
                 if (preview && !preview.binary) {
@@ -181,71 +192,58 @@ export function FileEditorPane({
               type="button"
               onClick={() => {
                 void api.revealWorkspaceFile(workspace.id, activePath).catch((error: unknown) => {
-                  setViewerError(error instanceof Error ? error.message : String(error));
+                  if (!file) return;
+                  const failed = { file, preview: null, problem: readingProblem(error) };
+                  // Another file can be open by now. Its page stays as it is.
+                  setLastRead((last) => (last && last.file !== file ? last : failed));
                 });
               }}
             >
               Open
             </button>
           </div>
-        ) : null}
-      </div>
-      {activePath ? (
-        <nav
-          aria-label="File path"
-          className="file-editor__breadcrumb"
-          data-testid="file-editor-breadcrumb"
-        >
-          {breadcrumbSegments(activePath).map((segment, index, segments) => (
-            <span key={`${segment}-${index}`}>
-              {index > 0 ? <span className="file-editor__breadcrumb-sep">›</span> : null}
-              <span className={index === segments.length - 1 ? "file-editor__breadcrumb-file" : ""}>
-                {segment}
-              </span>
-            </span>
-          ))}
-        </nav>
+        </div>
       ) : null}
       <div className="file-editor__body">
         {renderEditorBody({
           activePath,
           lineMark: showSource ? lineMark : null,
           markdown,
-          preview,
+          shown,
           showSource,
-          viewerError,
-          viewerLoading,
         })}
       </div>
     </section>
   );
 }
 
+function readingProblem(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("ENOENT") ? "This file is not there." : message;
+}
+
 function renderEditorBody({
   activePath,
   lineMark,
   markdown,
-  preview,
+  shown,
   showSource,
-  viewerError,
-  viewerLoading,
 }: {
   readonly activePath: string | null;
   readonly lineMark: FileLineMark | null;
   readonly markdown: boolean;
-  readonly preview: WorkspaceFilePreview | null;
+  readonly shown: ReadFile | null;
   readonly showSource: boolean;
-  readonly viewerError: string | null;
-  readonly viewerLoading: boolean;
 }): ReactNode {
   if (!activePath) {
     return <div className="diff-panel__empty">Select a file from the explorer.</div>;
   }
-  if (viewerLoading) {
+  if (!shown) {
     return <div className="diff-panel__empty">Loading file...</div>;
   }
-  if (viewerError) {
-    return <div className="diff-panel__empty">{viewerError}</div>;
+  const { preview, problem } = shown;
+  if (problem) {
+    return <div className="diff-panel__empty">{problem}</div>;
   }
   if (!preview) {
     return <div className="diff-panel__empty">No preview available.</div>;
@@ -297,7 +295,7 @@ function SourceView({
     if (line) {
       scrollIntoContainer(line, ".file-editor__body");
     }
-  }, [content, lineMark, path]);
+  }, [lineMark, path]);
   return (
     <pre
       className="file-editor__source file-workbench__preview"

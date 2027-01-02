@@ -4,6 +4,7 @@ export {
   isExtensionUiDialogRequest,
 } from "./extension-ui-state.js";
 export type {
+  ConfirmDialogOptions,
   ExtensionUiDialogRequest,
   ExtensionUiState,
   ExtensionUiWidgetState,
@@ -22,6 +23,7 @@ export type { PiSdkDriverOptions, SyncWorkspaceResult } from "./session-supervis
 export { SessionSupervisor } from "./session-supervisor.js";
 export { recommendedModel } from "./recommended-models.js";
 export { SessionLeasedError } from "./session-lease.js";
+export { injectFileAttachmentPreamble } from "./session-supervisor-utils.js";
 export type { LeaseInfo } from "./session-lease.js";
 export { RUNTIME_SCHEMA_VERSION } from "./session-schema.js";
 export type { GenerateThreadTitleOptions } from "./thread-title-generator.js";

@@ -12,7 +12,7 @@ import { launchPackagedDesktop, type DesktopHarness } from "../helpers/electron-
 // not in use yet, and neither are the two checks in ./observation-decoder. So the spec brings
 // those itself. The image library and everything it runs on come from the package.
 //
-// Run `pnpm --filter @pi-gui/desktop run package:dir` first. All pictures are generated here.
+// Run `MAHORAGA_TEST_BUILD=1 pnpm --filter @pi-gui/desktop run package:dir` first. All pictures are generated here.
 
 type Probe = typeof import("./observation-decoder/probe");
 const desktopDir = resolve(__dirname, "../..");

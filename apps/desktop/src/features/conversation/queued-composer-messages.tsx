@@ -3,6 +3,8 @@ import { FileIcon } from "../../ui/icons";
 import { ImageAttachmentThumb } from "./image-attachment-thumb";
 import { parseAnnotatedPrompt } from "./annotations/annotation-prompt";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
+import { isHeldPress } from "../settings/drive-step";
+import { useTranslation } from "../../i18n";
 
 function queuedPreview(text: string): string {
   const crossProject = parseCrossProjectMessage(text);
@@ -31,12 +33,24 @@ export function QueuedComposerMessages({
   onSteerMessage,
   onCancelEdit,
 }: QueuedComposerMessagesProps) {
+  const { t } = useTranslation();
   if (messages.length === 0 && !editingQueuedMessageId) {
     return null;
   }
 
   return (
-    <div className="queued-composer-messages" data-testid="queued-composer-messages">
+    <div
+      className="queued-composer-messages"
+      data-testid="queued-composer-messages"
+      // One press does one thing. What it did can put another button in the same place: "Steer" for
+      // "Send", or those of the next message.
+      onClickCapture={(event) => {
+        if (event.detail > 1) event.stopPropagation();
+      }}
+      onKeyDownCapture={(event) => {
+        if (isHeldPress(event)) event.preventDefault();
+      }}
+    >
       {editingQueuedMessageId ? (
         <div className="queued-composer-messages__editing" data-testid="queued-composer-editing">
           <span>Editing queued message</span>
@@ -56,13 +70,15 @@ export function QueuedComposerMessages({
               <div className="queued-composer-message__text">{queuedPreview(message.text)}</div>
             ) : null}
             <div className="queued-composer-message__actions">
-              {message.mode !== "steer" ? (
+              {/* The one that is being changed is in the box, which can send it as a steer too. */}
+              {message.mode !== "steer" && message.id !== editingQueuedMessageId ? (
                 <button type="button" onClick={() => onSteerMessage(message.id)}>
-                  Steer
+                  {message.leftOver ? t("queued.send") : "Steer"}
                 </button>
               ) : null}
               {/* Annotations cannot be reattached, and an origin header must stay intact. */}
-              {parseAnnotatedPrompt(message.text) ||
+              {editingQueuedMessageId ||
+              parseAnnotatedPrompt(message.text) ||
               parseCrossProjectMessage(message.text) ? null : (
                 <button type="button" onClick={() => onEditMessage(message.id)}>
                   Edit
@@ -77,6 +93,11 @@ export function QueuedComposerMessages({
               </button>
             </div>
           </div>
+          {message.leftOver ? (
+            <p className="queued-composer-message__left-over">
+              {t(message.leftOver === "unsure" ? "queued.unsure" : "queued.notSent")}
+            </p>
+          ) : null}
           {message.attachments.length > 0 ? (
             <div className="queued-composer-message__attachments">
               {message.attachments.map((attachment, index) => (

@@ -1,3 +1,4 @@
+import { isRemotelyControlled } from "./platform/remote-control";
 import {
   app,
   BrowserWindow,
@@ -9,6 +10,7 @@ import {
   net,
   protocol,
   screen,
+  session,
   shell,
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
@@ -29,9 +31,11 @@ import { DesktopAppStore, PERMISSION_LEVELS_EXTENSION } from "./application/app-
 import { createLostScreen } from "./application/lost-screen";
 import { DEFAULT_MAHORAGA_SETTINGS } from "../contracts/mahoraga";
 import { TOOL_IMAGE_SCHEME } from "../contracts/tool-output-images";
+import { reopenCrashedPage, type AppPage } from "./windows/crashed-page";
 import { WindowOwner } from "./windows/window-owner";
 import { PendingComposerDraftFlusher } from "./windows/pending-draft-flush";
 import { createScreenBar } from "./windows/screen-bar";
+import { onPageEnded, openScreenBarWindow } from "./windows/screen-bar-window";
 import { StoppedScreen } from "./mahoraga/stopped-screen";
 import { SignInWindow } from "./windows/sign-in-window";
 import { windowChromeArguments, windowChromeOptions } from "./windows/window-chrome";
@@ -48,11 +52,25 @@ import { createFreefallCompanion, type FreefallCompanion } from "./freefall/comp
 import { freefallInstallerFor } from "./freefall/install";
 import { createScreenSetup } from "./freefall/setup";
 import { createActivityLog } from "./application/activity-log";
-import { openRunLog } from "./platform/run-log";
-import { createFreefallExtension } from "./freefall/extension";
+import { openRunLog, redact } from "./platform/run-log";
+import { findStartProblem } from "./platform/start-problem";
+import { createFreefallExtension, missedAnswerRefusal } from "./freefall/extension";
+import { createBuiltInScreenExtension } from "./screen-driver/extension";
+import {
+  builtInScreenHelperPath,
+  createBuiltInScreenDriver,
+  permissionsForSetup,
+  type BuiltInScreenDriver,
+} from "./screen-driver/host";
+import { createHelperPermissions } from "./screen-driver/permissions";
 import { createMahoragaExtension } from "./mahoraga/extension";
 import { scheduledAnswerLimitMs } from "./mahoraga/settings";
 import { permissionLevelFromEnv } from "./application/permission-level";
+import {
+  builtInPermissionsFor,
+  isAutomatedRun,
+  usesBuiltInScreenDriver,
+} from "./application/built-in-screen-driver";
 import {
   createOrchestrationRuntimeExtension,
   createOrchestrationRuntimeTools,
@@ -78,9 +96,12 @@ import {
 import { ThemeManager } from "./platform/theme-manager";
 import { EditorService } from "./platform/editors/editor-service";
 import { windowBackgroundFor } from "../contracts/theme";
-import { TerminalService } from "./platform/terminal-service";
+import { startQuitGuard } from "./platform/quit-guard";
+import { createQuitSteps } from "./platform/quit-steps";
+import { endShellsThatStay, TerminalService } from "./platform/terminal-service";
 import type { DesktopAppState, DesktopAppViewState } from "../contracts/desktop-state";
 import {
+  builtInScreenArgument,
   desktopCommands,
   desktopIpc,
   getDesktopCommandFromShortcut,
@@ -131,6 +152,7 @@ let notificationManager: NotificationManager | undefined;
 let notificationPermissionService: NotificationPermissionService | undefined;
 let terminalService: TerminalService | undefined;
 let freefallCompanion: FreefallCompanion | undefined;
+let builtInScreenDriver: BuiltInScreenDriver | undefined;
 let integratedTerminalShell = "";
 let applicationRelaunchRequested = false;
 
@@ -198,11 +220,14 @@ let stopNotifications: (() => void) | undefined;
 let stopUpdateChecker: (() => void) | undefined;
 let stopPruningTerminals: (() => void) | undefined;
 let retainedTerminalWorkspacePathSignature = "";
-const terminalFocusedWebContentsIds = new Set<number>();
-const sidePanelFocusedWebContentsIds = new Set<number>();
+// The next page starts without the focus and only tells of a change, so each page has its own.
+const terminalFocusedPages = new WeakSet<AppPage>();
+const sidePanelFocusedPages = new WeakSet<AppPage>();
 const surfaceCloseShortcutIds = new Set<number>();
 // "flushing" while quit saves drafts and the store; "done" once quit may proceed.
 let quitFlush: "idle" | "flushing" | "done" = "idle";
+let endQuitSoon: ((isSaved: boolean) => void) | undefined;
+let isEverythingSaved = false;
 
 const SUPPORTED_IMAGE_TYPES = SUPPORTED_COMPOSER_IMAGE_TYPES;
 const SUPPORTED_IMAGE_MIME_TYPES = new Set<string>(
@@ -305,10 +330,18 @@ function createTestExtensionContext(sessionRef: SessionRef): ExtensionToolContex
 const OPEN_FOLDER_MENU_ITEM_ID = "file.open-folder";
 const CHECK_FOR_UPDATES_MENU_ITEM_ID = "app.check-for-updates";
 const QUIT_FLUSH_TIMEOUT_MS = 5_000;
+// Part of that budget. What does not stop by then ends with the app, and the rest is still saved.
+const QUIT_STOP_TIMEOUT_MS = 2_000;
 const QUIT_LEASE_TIMEOUT_MS = 2_000;
+// For what the app cannot bound itself: its own code standing still, and Chromium's end after it.
+// The first is longer than all limits above together, so it never cuts off what they allow.
+const QUIT_SAVING_SECONDS = (QUIT_FLUSH_TIMEOUT_MS + QUIT_LEASE_TIMEOUT_MS) / 1_000 + 1;
+const QUIT_ENDING_SECONDS = 3;
 // Part of the quit budget above: renderers get this long to send their debounced drafts.
 const DRAFT_FLUSH_TIMEOUT_MS = 2_000;
-const composerDraftFlusher = new PendingComposerDraftFlusher(DRAFT_FLUSH_TIMEOUT_MS);
+const composerDraftFlusher = new PendingComposerDraftFlusher(DRAFT_FLUSH_TIMEOUT_MS, (window) =>
+  windowOwner.readyPageOf(window),
+);
 // Windows whose draft was flushed and whose close is now allowed through.
 const windowsClosingAfterDraftFlush = new WeakSet<BrowserWindow>();
 
@@ -318,6 +351,7 @@ function getTerminalService(): TerminalService {
       getWorkspacePath: (workspaceId) => store.getWorkspacePath(workspaceId),
       getIntegratedTerminalShell: () => integratedTerminalShell,
       isPackaged: app.isPackaged,
+      send: (contents, channel, payload) => windowOwner.pageOf(contents)?.send(channel, payload),
     });
   }
   return terminalService;
@@ -394,7 +428,7 @@ function openMcpSignInUrl(url: string): void {
 
 /** When the browser cannot be opened, the link is shown so the person can copy it. */
 function showMcpSignInUrl(url: string, reason: string): void {
-  const window = mainWindow && canPublishToWindow(mainWindow) ? mainWindow : undefined;
+  const window = resolveDialogWindow();
   const options: MessageBoxOptions = {
     type: "warning",
     title: "Mahoraga",
@@ -492,7 +526,7 @@ function refreshWindowBackgrounds(): void {
   }
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(takesFocus = true): BrowserWindow {
   const backgroundTestMode = windowTestMode === "background";
   const enableTransparency = store ? store.snapshot().enableTransparency : false;
   const window = new BrowserWindow({
@@ -514,7 +548,10 @@ function createWindow(): BrowserWindow {
       sandbox: true,
       // Keep hidden test windows responsive so Playwright exercises the same UI flows.
       backgroundThrottling: !backgroundTestMode,
-      additionalArguments: windowChromeArguments(process.platform),
+      additionalArguments: [
+        ...windowChromeArguments(process.platform),
+        ...(usesBuiltInScreenDriver(process.env) ? [builtInScreenArgument] : []),
+      ],
     },
   });
 
@@ -549,7 +586,13 @@ function createWindow(): BrowserWindow {
     openExternalWebUrl(url);
   });
 
+  // A page can refuse to go, and nobody is asked about it. That would take the whole quit back.
+  window.webContents.on("will-prevent-unload", (event) => {
+    if (quitFlush === "done") event.preventDefault();
+  });
   window.on("close", (event) => {
+    // First, so that nothing below can hold a window once the app may end.
+    if (quitFlush === "done") return;
     if (surfaceCloseShortcutIds.has(window.webContents.id)) {
       event.preventDefault();
       surfaceCloseShortcutIds.delete(window.webContents.id);
@@ -562,7 +605,7 @@ function createWindow(): BrowserWindow {
       event.preventDefault();
       return;
     }
-    if (quitFlush === "done" || windowsClosingAfterDraftFlush.delete(window)) return;
+    if (windowsClosingAfterDraftFlush.delete(window)) return;
     // Otherwise hold this close until the renderer sends its debounced draft, since closing
     // the window would discard it.
     event.preventDefault();
@@ -578,9 +621,9 @@ function createWindow(): BrowserWindow {
       });
   });
   window.once("ready-to-show", () => {
-    if (!backgroundTestMode) {
-      window.show();
-    }
+    if (backgroundTestMode) return;
+    if (takesFocus) window.show();
+    else window.showInactive();
   });
   window.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") {
@@ -607,8 +650,8 @@ function createWindow(): BrowserWindow {
       key: input.key,
       code: input.code,
     });
-    const webContentsId = window.webContents.id;
-    const terminalFocused = terminalFocusedWebContentsIds.has(webContentsId);
+    const page = windowOwner.pageOf(window.webContents);
+    const terminalFocused = page !== undefined && terminalFocusedPages.has(page);
     const closeFocusedSurface =
       isCloseFocusedSurfaceShortcut({
         meta: input.meta,
@@ -619,7 +662,7 @@ function createWindow(): BrowserWindow {
         code: input.code,
         platform: process.platform,
       }) &&
-      (terminalFocused || sidePanelFocusedWebContentsIds.has(webContentsId));
+      (terminalFocused || (page !== undefined && sidePanelFocusedPages.has(page)));
     if (terminalFocused) {
       // Control chords belong to the shell, so only macOS Command chords open
       // a palette or act on the thread from the terminal. New Tab stays with the
@@ -697,25 +740,20 @@ function createWindow(): BrowserWindow {
   return window;
 }
 
-function createAppWindow(sourceView?: DesktopAppViewState): BrowserWindow {
-  const window = createWindow();
+function createAppWindow(sourceView?: DesktopAppViewState, takesFocus = true): BrowserWindow {
+  const window = createWindow(takesFocus);
   const webContentsId = window.webContents.id;
-  windowOwner.add(window, sourceView);
+  const page = reopenCrashedPage(window, {
+    url: appRendererUrl(),
+    isLeaving: () => quitFlush !== "idle",
+  });
+  windowOwner.add(window, page, sourceView);
   themeManager.trackWindow(window);
 
   window.once("closed", () => {
     windowOwner.remove(window);
-    terminalFocusedWebContentsIds.delete(webContentsId);
-    sidePanelFocusedWebContentsIds.delete(webContentsId);
     surfaceCloseShortcutIds.delete(webContentsId);
     terminalService?.disposeWebContents(webContentsId);
-    void store
-      .cancelPendingDialogsWithoutVisibleWindow((sessionRef) =>
-        windowOwner.isSessionVisibleInAnotherWindow(sessionRef),
-      )
-      .catch((error: unknown) => {
-        console.error("[main] cancelPendingDialogsWithoutVisibleWindow failed", error);
-      });
     if (windowOwner.size() === 0) {
       terminalService?.dispose();
       terminalService = undefined;
@@ -725,10 +763,15 @@ function createAppWindow(sourceView?: DesktopAppViewState): BrowserWindow {
   return window;
 }
 
-function canPublishToWindow(window: BrowserWindow): boolean {
-  return (
-    !window.isDestroyed() && !window.webContents.isDestroyed() && !window.webContents.isCrashed()
-  );
+/** Background tests keep every window off the screen, and there each counts as being on it. */
+function isOnScreen(window: BrowserWindow): boolean {
+  return !window.isMinimized() && (windowTestMode === "background" || window.isVisible());
+}
+
+function bringForward(window: BrowserWindow): void {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
 }
 
 function resolveAppTestMode(value: string | undefined): "foreground" | "background" | undefined {
@@ -780,8 +823,11 @@ async function addPickedWorkspace(
   }
   const newThreadState =
     nextState.activeView === "new-thread" ? nextState : await store.setActiveView("new-thread");
-  if (window) {
-    window.webContents.send(desktopIpc.workspacePicked, nextState.selectedWorkspaceId);
+  // For the page that is there now, since the person chose the folder for this window.
+  if (window && !window.isDestroyed()) {
+    windowOwner
+      .pageOf(window.webContents)
+      ?.send(desktopIpc.workspacePicked, nextState.selectedWorkspaceId);
   }
   return newThreadState;
 }
@@ -798,9 +844,11 @@ async function pickWorkspaceViaDialog(
 }
 
 async function runManualUpdateCheck(): Promise<void> {
-  const window = mainWindow && canPublishToWindow(mainWindow) ? mainWindow : undefined;
-  const showDialog = (options: MessageBoxOptions) =>
-    window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options);
+  // The answer takes a while, so it is shown on a window that is there then.
+  const showDialog = (options: MessageBoxOptions) => {
+    const window = resolveDialogWindow();
+    return window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options);
+  };
 
   try {
     const result = await checkForUpdate();
@@ -959,7 +1007,11 @@ if (augmentedPath.changed && !(appTestMode && process.env.PI_APP_TEST_EXACT_PATH
 declare const __MAHORAGA_BUILD__: string;
 
 function describeError(error: unknown): string {
-  return error instanceof Error ? (error.stack ?? error.message) : String(error);
+  try {
+    return error instanceof Error ? String(error.stack ?? error.message) : String(error);
+  } catch {
+    return "The thrown value could not be read";
+  }
 }
 
 app.setName("Mahoraga");
@@ -974,19 +1026,83 @@ const logFolder = process.env.PI_APP_USER_DATA_DIR?.trim()
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
   // app.quit() before ready can leave a windowless macOS process alive.
-  // Duplicate instances have no store or windows, so exit immediately.
+  // Duplicate instances have no store or windows, so exit immediately. The lock is also refused
+  // when its file could not be made, and then no other copy shows a window.
+  const problem = findStartProblem(configuredUserDataDir);
+  if (problem) dialog.showErrorBox(problem.title, problem.content);
   app.exit(0);
 }
 
-const { write: writeLog } = openRunLog({ dir: logFolder });
-// The monitor only watches: what happens after an uncaught error stays as it was.
-process.on("uncaughtExceptionMonitor", (error, origin) => {
-  writeLog("app.error", { from: "main", origin, error: describeError(error) });
+const { file: logFile, write: writeLog } = openRunLog({ dir: logFolder });
+const quitSteps = createQuitSteps(writeLog);
+
+function logMainError(error: unknown, origin: string): void {
+  try {
+    const description = describeError(error);
+    writeLog("app.error", { from: "main", origin, error: description });
+    // The test harness reports uncaught errors during shutdown even when quitting succeeds.
+    if (origin === "uncaughtException") {
+      const what = endQuitSoon ? "uncaught error while quitting" : "uncaught exception";
+      console.error("[main]", what, redact(description));
+    } else if (origin === "promise") {
+      console.error("[main] unhandled rejection", redact(description));
+    }
+  } catch {
+    // The log's own fallback to stderr can fail too. Do not report that through itself.
+  }
+}
+
+async function saveDraftsAfterError(): Promise<void> {
+  if (!store) return;
+  const saved = await composerDraftFlusher.flush(windowOwner.allWindows());
+  if (!saved) logMainError("A window did not confirm its draft", "drafts");
+  await store.persistUiState();
+}
+
+async function offerToClose(): Promise<void> {
+  const window = windowOwner.foreground();
+  if (!window?.isVisible()) return;
+  const { response } = await dialog.showMessageBox(window, {
+    type: "error",
+    message: "Mahoraga ran into a problem and may need to close.",
+    buttons: ["Close Mahoraga", "Keep it open"],
+    defaultId: 1,
+    cancelId: 1,
+  });
+  if (response === 0 && !endQuitSoon) app.quit();
+}
+
+// A monitor alone leaves Electron's blocking error box in charge. An extension's timer
+// can throw on every launch, so leave a way to get to Settings and turn it off.
+let handledException = false;
+process.on("uncaughtException", (error, origin) => {
+  logMainError(error, origin);
+  if (endQuitSoon || handledException) return;
+  handledException = true;
+  if (!app.isReady()) {
+    try {
+      if (appTestMode !== "background") {
+        dialog.showErrorBox(
+          "Mahoraga",
+          "Mahoraga could not start, so please try opening it again.",
+        );
+      }
+    } finally {
+      app.exit(1);
+    }
+    return;
+  }
+
+  // Neither a failed sheet nor a missing answer may delay the draft save.
+  void saveDraftsAfterError().catch((failure: unknown) => logMainError(failure, "drafts"));
+  void offerToClose().catch((failure: unknown) => logMainError(failure, "notice"));
 });
-process.on("unhandledRejection", (reason) => {
-  writeLog("app.error", { from: "main", origin: "promise", error: describeError(reason) });
-  console.error("[main] unhandled rejection", reason);
-});
+
+process.on("unhandledRejection", (reason) => logMainError(reason, "promise"));
+for (const origin of ["stdout", "stderr"] as const) {
+  process[origin].on("error", (error) => logMainError(error, origin));
+}
+
 app.on("web-contents-created", (_event, contents) => {
   contents.on("console-message", ({ level, message }) => {
     if (level === "error" && message.startsWith("Uncaught")) {
@@ -1000,14 +1116,7 @@ app.on("web-contents-created", (_event, contents) => {
 
 app.on("second-instance", () => {
   const window = windowOwner.foreground();
-  if (!window) {
-    return;
-  }
-  if (window.isMinimized()) {
-    window.restore();
-  }
-  window.show();
-  window.focus();
+  if (window) bringForward(window);
 });
 
 app
@@ -1057,7 +1166,7 @@ app
             windows: windowOwner,
             views: extensionViews,
             openExternal: openExternalLink,
-            saveComposerDraft: (window) => composerDraftFlusher.flush([window]),
+            saveComposerDraft: async (window) => void (await composerDraftFlusher.flush([window])),
           },
           context,
         ),
@@ -1076,19 +1185,73 @@ app
     const activity = createActivityLog(writeLog, (sessionRef) => store.sessionFilePath(sessionRef));
     screenCompanion.subscribe(activity.screen);
     const pushToWindows = (channel: string, value: unknown) => {
-      for (const window of BrowserWindow.getAllWindows()) window.webContents.send(channel, value);
+      for (const window of BrowserWindow.getAllWindows())
+        windowOwner?.pageOf(window.webContents)?.send(channel, value);
     };
     const stoppedScreen = new StoppedScreen(screenCompanion, (callId) =>
       pushToWindows(desktopIpc.stoppedScreenStepChanged, callId),
     );
-    const lostScreen = createLostScreen(screenCompanion, (lost) =>
-      pushToWindows(desktopIpc.lostScreenChanged, lost),
-    );
-    screenCompanion.start();
+    const usesBuiltInScreen = usesBuiltInScreenDriver(process.env);
+    const lostScreen = usesBuiltInScreen
+      ? { current: () => null }
+      : createLostScreen(screenCompanion, (lost) =>
+          pushToWindows(desktopIpc.lostScreenChanged, lost),
+        );
+    if (!usesBuiltInScreen) screenCompanion.start();
+    const debugged = isRemotelyControlled;
+    const helperPath = builtInScreenHelperPath({
+      packaged: app.isPackaged,
+      automated: isAutomatedRun(process.env, debugged),
+      resourcesPath: process.resourcesPath,
+      env: process.env,
+    });
+    const builtInPermissions = builtInPermissionsFor({
+      env: process.env,
+      debugged,
+      helper: createHelperPermissions({
+        helperPath,
+        openExternal: (url) => shell.openExternal(url),
+        onProblem: (message) => writeLog("screen-driver.permissions", { problem: message }),
+      }),
+    });
+    const builtInScreen = usesBuiltInScreen
+      ? createBuiltInScreenDriver({
+          helperPath,
+          macOS: process.getSystemVersion(),
+          permissions: builtInPermissions,
+        })
+      : undefined;
+    builtInScreenDriver = builtInScreen;
+    builtInScreen?.subscribe((state) => writeLog("screen-driver.state", { status: state.status }));
+    builtInScreen?.start();
     const screenBar = createScreenBar({
       windowsShowing: (sessionRef) => windowOwner.windowsShowing(sessionRef),
-      workAreaOf: (bounds) => screen.getDisplayMatching(bounds).workArea,
+      isVisible: isOnScreen,
+      workAreaOf: (bounds = windowOwner.active()?.getBounds()) =>
+        (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea,
+      openOwn: (bounds) =>
+        openScreenBarWindow(bounds, {
+          appUrl: appRendererUrl(),
+          hidden: windowTestMode === "background",
+        }),
+      openFull: ({ workspaceId, sessionId }) =>
+        createAppWindow(
+          {
+            selectedWorkspaceId: workspaceId,
+            selectedSessionId: sessionId,
+            activeView: "threads",
+          },
+          false,
+        ),
+      openThread: async (sessionRef) => notificationManager?.openSession(sessionRef),
+      stopThread: (sessionRef, runId) => store.cancelCurrentRun(sessionRef, runId),
+      tellThread: (sessionRef, message) => store.tellThread(sessionRef, message),
+      log: (error) => writeLog("app.error", { from: "screen-bar", error }),
     });
+    app.once("before-quit", screenBar.end);
+    app.on("web-contents-created", (_event, contents) =>
+      onPageEnded(contents, screenBar.pageEnded),
+    );
     const scheduledAnswerMs = scheduledAnswerLimitMs(process.env, appTestMode !== undefined);
     const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
     const driverOptions: NonNullable<
@@ -1118,17 +1281,27 @@ app
             }),
             ownFolders: { app: configuredUserDataDir, agent: path.resolve(getAgentDir()) },
             screen: screenCompanion,
+            lastCheck: (_event, tool) => missedAnswerRefusal(screenCompanion, tool),
             answerLimitMs: (sessionId) =>
               store.scheduledTaskBehind(sessionId) === undefined ? undefined : scheduledAnswerMs,
             screenModel: { choice: () => store.screenModel(), start: startSideSession },
+            screenHelper: helperPath,
           }),
         },
-        {
-          name: "mahoraga-screen",
-          displayName: "Screen control",
-          description: "Gives the agent Freefall's screen tools while Freefall is open and allowed",
-          factory: createFreefallExtension(screenCompanion, () => store.permissionLevel()),
-        },
+        builtInScreen
+          ? {
+              name: "mahoraga-screen",
+              displayName: "Screen control",
+              description: "Gives the agent the screen tools of the driver inside Mahoraga",
+              factory: createBuiltInScreenExtension(builtInScreen, () => store.permissionLevel()),
+            }
+          : {
+              name: "mahoraga-screen",
+              displayName: "Screen control",
+              description:
+                "Gives the agent Freefall's screen tools while Freefall is open and allowed",
+              factory: createFreefallExtension(screenCompanion, () => store.permissionLevel()),
+            },
         {
           name: "pi-gui-thread-orchestration",
           displayName: "Thread orchestration",
@@ -1153,9 +1326,12 @@ app
       userDataDir: configuredUserDataDir,
       initialWorkspacePaths: resolveInitialWorkspacePaths(),
       permissionLevelOverride: permissionLevelFromEnv(process.env),
-      getWindow: () => mainWindow,
-      shouldKeepSessionDialogs: (sessionRef) =>
-        windowOwner?.isSessionVisibleInAnotherWindow(sessionRef) ?? false,
+      getWindow: () => windowOwner?.viewed() ?? null,
+      isSessionShown: (sessionRef) =>
+        windowOwner
+          ?.windowsShowing(sessionRef)
+          .some((window) => isOnScreen(window) && windowOwner.readyPageOf(window)) ?? false,
+      hasOtherWindows: () => (windowOwner?.allWindows().length ?? 0) > 1,
       activity: {
         questionAnswered: activity.questionAnswered,
         sessionEvent: (event) => {
@@ -1218,6 +1394,7 @@ app
     if (process.env.PI_APP_TEST_MODE) {
       Object.assign(globalThis, {
         __PI_APP_TEST_HOOKS: {
+          builtInPermissions,
           emitSessionEvent: (event: SessionDriverEvent) => store.emitTestSessionEvent(event),
           handleWindowActivation: () => {
             if (mainWindow) {
@@ -1260,15 +1437,14 @@ app
     }
     notificationPermissionService = new NotificationPermissionService(() => mainWindow);
     notificationPermissionService.subscribe((status) => {
-      for (const window of windowOwner.allWindows()) {
-        if (canPublishToWindow(window)) {
-          window.webContents.send(desktopIpc.notificationPermissionStatusChanged, status);
-        }
-      }
+      for (const window of BrowserWindow.getAllWindows())
+        windowOwner
+          .pageOf(window.webContents)
+          ?.send(desktopIpc.notificationPermissionStatusChanged, status);
     });
     notificationManager = new NotificationManager(
       store,
-      () => mainWindow,
+      () => windowOwner.viewed(),
       notificationPermissionService,
       async (sessionRef) => {
         // On a Mac a scheduled run can ask while every window is closed.
@@ -1276,6 +1452,9 @@ app
         await runWindowScopedForWindow(window, () => store.selectSession(sessionRef), {
           forceActiveWindow: true,
         });
+        // Also a window whose page is away, which the manager does not see. Background tests keep
+        // every window off the screen.
+        if (!window.isDestroyed() && windowTestMode !== "background") bringForward(window);
       },
     );
     stopNotifications = notificationManager.start();
@@ -1291,6 +1470,7 @@ app
         extensionViews,
         review: new ReviewOwner({
           checkpoints,
+          logGitProblem: (said) => writeLog("git.problem", { said }),
           userDataDir: app.getPath("userData"),
           resolveCheckoutPath: (checkoutId) => store.getWorkspacePath(checkoutId),
           validateTask: (target) =>
@@ -1331,6 +1511,9 @@ app
           offered: appTestMode === undefined || process.env.MAHORAGA_SETUP === "1",
           openUrl: (url) => shell.openExternal(url),
         }),
+        builtInPermissions: builtInScreen
+          ? permissionsForSetup(builtInScreen, builtInPermissions)
+          : builtInPermissions,
         screenBar,
         stoppedScreen,
         lostScreen,
@@ -1342,20 +1525,10 @@ app
         notificationPermission: () => notificationPermissionService,
         terminal: getTerminalService,
         optionalTerminal: () => terminalService,
-        setTerminalFocused: (webContentsId, focused) => {
-          if (focused) {
-            terminalFocusedWebContentsIds.add(webContentsId);
-          } else {
-            terminalFocusedWebContentsIds.delete(webContentsId);
-          }
-        },
-        setSidePanelFocused: (webContentsId, focused) => {
-          if (focused) {
-            sidePanelFocusedWebContentsIds.add(webContentsId);
-          } else {
-            sidePanelFocusedWebContentsIds.delete(webContentsId);
-          }
-        },
+        setTerminalFocused: (page, focused) =>
+          terminalFocusedPages[focused ? "add" : "delete"](page),
+        setSidePanelFocused: (page, focused) =>
+          sidePanelFocusedPages[focused ? "add" : "delete"](page),
         setTransparency: (enabled) => {
           if (process.platform !== "darwin") {
             return;
@@ -1404,7 +1577,7 @@ app
     });
 
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
+      if (windowOwner.size() === 0) {
         createAppWindow();
         if (notificationPermissionService) {
           void notificationPermissionService.getCurrentStatus().catch((error: unknown) => {
@@ -1440,21 +1613,49 @@ app.on("window-all-closed", () => {
   }
 });
 
-app.on("will-quit", () => writeLog("app.quit"));
+/** From here on the app ends within a few seconds, whatever happens to it. */
+function guardQuit(): (isSaved: boolean) => void {
+  return startQuitGuard({
+    savingSeconds: QUIT_SAVING_SECONDS,
+    endingSeconds: QUIT_ENDING_SECONDS,
+    logFile,
+    stackFile: logFile.replace(/\.log$/, "-stands-still.log"),
+    onError: (error) => writeLog("app.error", { from: "quit-guard", error: describeError(error) }),
+  });
+}
+
+app.on("will-quit", () => {
+  // What pages stored as their windows closed is else written only at the very end.
+  session.defaultSession.flushStorageData();
+  writeLog("app.quit");
+});
+
+// The last event, also when the app ends itself without having been told to quit.
+app.on("quit", () => {
+  endQuitSoon ??= guardQuit();
+  // Without a store there was nothing to save yet.
+  endQuitSoon(isEverythingSaved || !store);
+});
 
 app.on("before-quit", (event) => {
-  freefallCompanion?.stop();
-  stopNotifications?.();
-  stopNotifications = undefined;
-  notificationManager = undefined;
-  notificationPermissionService?.dispose();
-  notificationPermissionService = undefined;
-  stopUpdateChecker?.();
-  stopUpdateChecker = undefined;
-  stopPruningTerminals?.();
-  stopPruningTerminals = undefined;
-  terminalService?.dispose();
-  terminalService = undefined;
+  endQuitSoon ??= guardQuit();
+  // An error here would else end the app before anything is saved.
+  quitSteps.attempt("helpers", () => {
+    freefallCompanion?.stop();
+    stopNotifications?.();
+    stopNotifications = undefined;
+    notificationManager = undefined;
+    notificationPermissionService?.dispose();
+    notificationPermissionService = undefined;
+    stopUpdateChecker?.();
+    stopUpdateChecker = undefined;
+    stopPruningTerminals?.();
+    stopPruningTerminals = undefined;
+  });
+  quitSteps.attempt("terminal", () => {
+    terminalService?.dispose();
+    terminalService = undefined;
+  });
   if (quitFlush === "done" || !store) {
     return;
   }
@@ -1463,36 +1664,53 @@ app.on("before-quit", (event) => {
   // A second quit request during the flush waits for the one already running.
   if (quitFlush === "flushing") return;
   quitFlush = "flushing";
-  const quittingStore = store;
-  // Renderers send their debounced drafts first so the store flush below includes them.
-  const flush = composerDraftFlusher
-    .flush(windowOwner.allWindows())
-    .then(() => Promise.all([quittingStore.flushPersistence(), extensionViewOwner?.dispose()]))
-    .catch((error: unknown) => {
-      console.error("pi-gui: persistence flush failed during quit:", error);
-    });
-  // Never let a hung flush block quit forever — quit after a bounded wait.
-  const flushDeadline = new Promise<void>((resolve) => {
-    setTimeout(() => {
-      console.warn("pi-gui: persistence flush timed out during quit; quitting anyway.");
-      resolve();
-    }, QUIT_FLUSH_TIMEOUT_MS);
-  });
-  void Promise.race([flush, flushDeadline])
-    .then(() =>
-      Promise.race([
-        quittingStore.releaseSessionLeases(),
-        new Promise<void>((resolve) => setTimeout(resolve, QUIT_LEASE_TIMEOUT_MS)),
-      ]),
-    )
+  writeLog("app.quit-asked");
+  void saveBeforeQuit(store)
     .finally(() => {
       quitFlush = "done";
       app.quit();
     })
     .catch((error: unknown) => {
-      console.error("[main] Quit after persistence flush failed", error);
+      console.error("[main] Saving before the quit failed", error);
     });
 });
+
+/** The steps that save what a person would miss. The others only end what runs. */
+const SAVING_STEPS = ["drafts", "messages", "runs", "state"];
+
+/** Ends what runs and saves everything, within limits. A step that fails skips no other. */
+async function saveBeforeQuit(quittingStore: DesktopAppStore): Promise<void> {
+  const from = performance.now();
+  const { step, within, notDone } = quitSteps;
+  const shellsEnd = endShellsThatStay(QUIT_STOP_TIMEOUT_MS);
+  const save = async () => {
+    // Renderers send their debounced drafts first so the store flush below includes them.
+    await step("drafts", async () => {
+      const areSaved = await composerDraftFlusher.flush(windowOwner.allWindows());
+      if (!areSaved) throw new Error("A window did not say that its draft is saved");
+    });
+    await step("messages", () => quittingStore.stopSending());
+    await step("runs", () => quittingStore.stopRuns(), QUIT_STOP_TIMEOUT_MS);
+    // Not before: a run that loses its screen driver goes on, and asks its model what to do.
+    await step("screen-driver", () => builtInScreenDriver?.stop());
+    await Promise.all([
+      step("state", () => quittingStore.flushPersistence()),
+      step("extensions", () => extensionViewOwner?.dispose()),
+      step("shells", () => shellsEnd),
+    ]);
+  };
+  // Never let a hung flush block quit forever — quit after a bounded wait.
+  if (!(await within(QUIT_FLUSH_TIMEOUT_MS, save())))
+    console.warn("pi-gui: persistence flush timed out during quit; quitting anyway.");
+  await step("leases", () => quittingStore.releaseSessionLeases(), QUIT_LEASE_TIMEOUT_MS);
+  const missing = notDone(SAVING_STEPS);
+  isEverythingSaved = missing.length === 0;
+  // Before the log, which can be on the disk that does not answer.
+  endQuitSoon?.(isEverythingSaved);
+  const ms = Math.round(performance.now() - from);
+  if (isEverythingSaved) writeLog("app.quit-saved", { ms });
+  else writeLog("app.quit-incomplete", { ms, step: missing.join(",") });
+}
 
 function resolveInitialWorkspacePaths(): readonly string[] {
   const raw = process.env.PI_APP_INITIAL_WORKSPACES;

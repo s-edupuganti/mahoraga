@@ -1,12 +1,19 @@
 import { isCardEntryItem, sessionKey } from "@pi-gui/session-driver";
-import type { SessionTranscriptItem, SessionTranscriptPin } from "@pi-gui/session-driver";
+import type {
+  ModelFailure,
+  SessionTranscriptItem,
+  SessionTranscriptPin,
+} from "@pi-gui/session-driver";
 import type { SessionDriverEvent, SessionQueuedMessage, SessionRef } from "@pi-gui/session-driver";
 import type { TranscriptMessage } from "../../contracts/desktop-state";
 import { wasHeldBack } from "../../contracts/held-step";
+import { builtInScreenTool } from "../../contracts/screen-driver-tools";
 import { isFastScreenTool, SCREEN_TASK, screenToolName } from "../../contracts/screen-tools";
-import type { TimelineToolCall } from "../../contracts/timeline-types";
+import { surfaceOf } from "../../contracts/tool-surface";
+import type { TimelineActivity, TimelineToolCall } from "../../contracts/timeline-types";
 import {
   extensionToolRowLabel,
+  isUnreported,
   toolInputSummary,
   truncate,
   type ExtensionToolLabels,
@@ -33,6 +40,7 @@ export interface RunMetrics {
   /** The run these counts belong to; a Stop settles a run without runCompleted. */
   readonly runId?: string;
   toolCount: number;
+  screenCount?: number;
   searchCount: number;
   fileCount: number;
 }
@@ -44,6 +52,8 @@ interface TimelineRuntimeState {
   readonly pendingAssistantMessageBySession: Map<string, string>;
   /** Labels of the tools the session's folder extensions registered. */
   readonly extensionToolLabels: (sessionRef: SessionRef) => ExtensionToolLabels;
+  /** Rows of messages that the thread may not have yet. */
+  readonly rowsOnTheirWay?: ReadonlySet<string>;
 }
 
 export function timelineFromDriverTranscript(
@@ -56,6 +66,10 @@ export function timelineFromDriverTranscript(
     ),
   );
   return items.flatMap((item): TranscriptMessage[] => {
+    if (item.kind === "failure") {
+      const { id, createdAt, message, reason, provider } = item;
+      return [{ ...failureRow(message, { reason, provider }), id, createdAt }];
+    }
     if (item.kind !== "tool") {
       return [item];
     }
@@ -66,7 +80,7 @@ export function timelineFromDriverTranscript(
     ) {
       return [];
     }
-    const detail = detailFromOutput(item.output);
+    const detail = detailFromOutput(item.output, item.toolName);
     const extensionLabel = extensionToolLabels.get(item.toolName);
     const row = {
       ...makeToolItem(
@@ -74,7 +88,7 @@ export function timelineFromDriverTranscript(
         item.toolName,
         item.status,
         extensionLabel === undefined
-          ? toolLabel(item.toolName, item.input, !wasHeldBack(item.output))
+          ? toolLabel(item.toolName, item.input, item.status !== "running" && ran(item.output))
           : extensionToolRowLabel(extensionLabel, item.input),
         {
           ...(item.parentCallId !== undefined ? { parentCallId: item.parentCallId } : {}),
@@ -83,6 +97,7 @@ export function timelineFromDriverTranscript(
           ...(item.output !== undefined ? { output: item.output } : {}),
         },
       ),
+      id: item.id,
       createdAt: item.createdAt,
     };
     return [row];
@@ -162,11 +177,25 @@ export function appendAssistantDelta(
     }
   } else {
     const message = makeTranscriptMessage("assistant", text);
+    endRetrying(transcript);
     transcript.push(message);
     activeAssistantMessageBySession.set(key, message.id);
   }
 
   transcriptCache.set(key, transcript);
+}
+
+const RETRYING_ROW = "retrying";
+
+/** Why no answer came. The window has the words for it, and the label is what came back. */
+function failureRow(said: string, { reason, provider }: ModelFailure): TimelineActivity {
+  return makeActivityItem(said, { tone: "error", detail: reason, metadata: provider });
+}
+
+/** Takes away the line that says that the model is asked again. */
+function endRetrying(transcript: TranscriptMessage[]): void {
+  const index = transcript.findIndex(({ id }) => id === RETRYING_ROW);
+  if (index >= 0) transcript.splice(index, 1);
 }
 
 export function clearActiveAssistantMessage(
@@ -207,13 +236,36 @@ export function applyTimelineEvent(
       transcript[index] = { ...ended, sourceMessageId: event.sourceMessageId };
       break;
     }
+    case "transcriptReplaced": {
+      state.pendingAssistantMessageBySession.delete(key);
+      clearActiveAssistantMessage(state.activeAssistantMessageBySession, event.sessionRef);
+      const onTheirWay = transcript.filter(({ id }) => state.rowsOnTheirWay?.has(id));
+      const now = timelineFromDriverTranscript(
+        event.transcript,
+        state.extensionToolLabels(event.sessionRef),
+      );
+      transcriptCache.set(key, [...now, ...onTheirWay]);
+      return;
+    }
     case "sessionOpened":
       state.pendingAssistantMessageBySession.delete(key);
       transcript.push(
         makeActivityItem("Resumed session", { metadata: relativeDetail(event.timestamp) }),
       );
       break;
+    case "runRetrying": {
+      const { message, modelFailure } = event.error;
+      endRetrying(transcript);
+      if (modelFailure)
+        transcript.push({
+          ...failureRow(message, modelFailure),
+          id: RETRYING_ROW,
+          tone: "neutral",
+        });
+      break;
+    }
     case "sessionUpdated":
+      if (event.snapshot.status !== "running") endRetrying(transcript);
       // A Stop publishes only idle, so a new run id (not a missing start) begins a new run.
       if (
         event.snapshot.status === "running" &&
@@ -237,8 +289,14 @@ export function applyTimelineEvent(
       clearActiveAssistantMessage(state.activeAssistantMessageBySession, event.sessionRef);
       appendQueuedUserMessage(transcriptCache, event.sessionRef, event.message);
       return;
+    case "queuedMessageReturned": {
+      const index = transcript.findIndex((item) => item.id === event.message.id);
+      if (index >= 0) transcript.splice(index, 1);
+      break;
+    }
     case "toolStarted": {
       if (isTaskCheck(transcript, event.callId, event.toolName)) return;
+      endRetrying(transcript);
       clearActiveAssistantMessage(state.activeAssistantMessageBySession, event.sessionRef);
       const metrics = currentMetrics ?? {
         startedAt: event.timestamp,
@@ -248,9 +306,11 @@ export function applyTimelineEvent(
       };
       metrics.toolCount += 1;
       const extensionLabel = state.extensionToolLabels(event.sessionRef).get(event.toolName);
-      // Extension and thread tools count as tools: their names say nothing about files or searches.
+      const screen = surfaceOf(event.toolName) === "screen";
+      if (screen) metrics.screenCount = (metrics.screenCount ?? 0) + 1;
+      // Screen, extension and thread tools can have names like "list_windows" and "read_thread".
       const nameHeuristics =
-        extensionLabel === undefined && !orchestrationToolNames.has(event.toolName);
+        !screen && extensionLabel === undefined && !orchestrationToolNames.has(event.toolName);
       if (nameHeuristics && looksLikeSearch(event.toolName, event.input)) {
         metrics.searchCount += 1;
       }
@@ -294,14 +354,15 @@ export function applyTimelineEvent(
         event.callId,
         undefined,
         event.success ? "success" : "error",
-        hasOwnWords ? undefined : toolLabel(row.toolName, row.input, !wasHeldBack(event.output)),
-        detailFromOutput(event.output),
+        hasOwnWords ? undefined : toolLabel(row.toolName, row.input, ran(event.output)),
+        detailFromOutput(event.output, row?.toolName),
         undefined,
         event.success && isFastToolLook(transcript, event.callId) ? undefined : event.output,
       );
       break;
     }
     case "runCompleted": {
+      endRetrying(transcript);
       const metrics = currentMetrics;
       clearRunState(key, event.sessionRef, state);
       if (metrics) {
@@ -322,18 +383,28 @@ export function applyTimelineEvent(
       break;
     }
     case "runFailed": {
+      endRetrying(transcript);
+      const { code, details, message, modelFailure, refusedModel } = event.error;
+      if (modelFailure) {
+        clearRunState(key, event.sessionRef, state);
+        // One that was not sent is in the box again, and that is where this is told.
+        if (code === "SEND_FAILED") break;
+        const said = refusedModel && typeof details === "string" ? details : message;
+        const row = failureRow(said, modelFailure);
+        transcript.push({ ...row, id: event.failureId ?? row.id });
+        break;
+      }
       const metrics = currentMetrics;
       const latestToolError = metrics
         ? latestErrorToolDetail(transcript, metrics.startedAt)
         : undefined;
-      const failureLabel = clearerRunFailureLabel(event.error.message, latestToolError);
-      const failureDetail = event.error.refusedModel ? undefined : event.error.code;
+      const failureLabel = clearerRunFailureLabel(message, latestToolError);
       clearRunState(key, event.sessionRef, state);
       transcript.push(
         makeActivityItem(failureLabel, {
           tone: "error",
           metadata: metrics ? workedForLabel(metrics.startedAt, event.timestamp) : undefined,
-          detail: failureDetail,
+          detail: code,
         }),
       );
       break;
@@ -506,6 +577,11 @@ function clearRunState(key: string, sessionRef: SessionRef, state: TimelineRunti
   state.runMetricsBySession.delete(key);
 }
 
+/** Whether a finished step certainly ran: it was not held back, and it reported back. */
+function ran(output: unknown): boolean {
+  return !wasHeldBack(output) && !isUnreported(output);
+}
+
 /** A row's words, in the past tense only for a step that ran. "Read" is the same in both. */
 function toolLabel(toolName: string, input: unknown, ran: boolean): string {
   const detail = toolInputSummary(input);
@@ -551,7 +627,7 @@ function progressLabel(progress: number | undefined): string | undefined {
   return String(progress);
 }
 
-function detailFromOutput(output: unknown): string | undefined {
+function detailFromOutput(output: unknown, toolName: string | undefined): string | undefined {
   if (isRecord(output)) {
     const directError =
       stringProperty(output, "error") ??
@@ -562,12 +638,14 @@ function detailFromOutput(output: unknown): string | undefined {
     }
   }
   if (isRecord(output) && Array.isArray(output.content)) {
-    const text = output.content
-      .map((part) =>
-        isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : "",
-      )
-      .join("\n")
-      .trim();
+    const texts = output.content.flatMap((part) =>
+      isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : [],
+    );
+    // The driver speaks first. Later text is for the model and stays in the full result.
+    if (toolName && builtInScreenTool(toolName) !== undefined && texts[0] !== undefined) {
+      return summarizeToolDetail(texts[0]);
+    }
+    const text = texts.join("\n").trim();
     if (text) {
       return summarizeToolDetail(text);
     }
@@ -605,6 +683,9 @@ function looksLikeFileExplore(toolName: string, input: unknown): boolean {
 }
 
 function summaryLabel(metrics: RunMetrics): string | undefined {
+  if (metrics.screenCount && metrics.screenCount === metrics.toolCount) {
+    return `${metrics.screenCount} screen step${metrics.screenCount === 1 ? "" : "s"}`;
+  }
   const parts: string[] = [];
   if (metrics.fileCount > 0) {
     parts.push(`Explored ${metrics.fileCount} file${metrics.fileCount === 1 ? "" : "s"}`);

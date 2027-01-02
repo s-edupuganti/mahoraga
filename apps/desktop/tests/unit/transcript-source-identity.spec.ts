@@ -83,11 +83,12 @@ test("Stop preserves the live identity while already-enqueued host events are de
   // Only the cancellation path is exercised; the event queue intentionally has not drained.
   const owner = createConversationOwner({
     initialize: async () => undefined,
-    driver: { cancelCurrentRun: async () => undefined },
+    driver: { cancelCurrentRun: async () => true },
     conversationState: {
       activeAssistantMessageBySession: h.state.activeAssistantMessageBySession,
       sessionErrorsBySession: new Map(),
     },
+    isSelectedSession: () => true,
     clearConversationError: () => undefined,
     schedulePersistUiState: () => undefined,
     emit: () => ({}),

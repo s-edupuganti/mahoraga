@@ -25,6 +25,7 @@ import type {
   SetChildSupervisionLoopInput,
   TimelineToolCall,
   TranscriptMessage,
+  SubmittedState,
 } from "../../contracts/desktop-state";
 import {
   formatCrossProjectMessage,
@@ -32,6 +33,7 @@ import {
 } from "../../contracts/thread-message";
 import { latestSessionActivityAt, previewFromTranscript } from "../application/app-store-utils";
 import type { RefreshStateOptions } from "../application/refresh-state-options";
+import type { ThreadSubmitOptions } from "../conversation/app-store-composer";
 import {
   archiveChildThreadsAction,
   createChildThreadAction,
@@ -126,8 +128,8 @@ interface OrchestrationOwnerHost {
     sessionRef: SessionRef,
     text: string,
     attachments: readonly import("../../contracts/desktop-state").ComposerAttachment[],
-    options?: { readonly deliverAs?: "steer" | "followUp"; readonly allowCommands?: boolean },
-  ): Promise<DesktopAppState>;
+    options?: ThreadSubmitOptions,
+  ): Promise<SubmittedState>;
   /** Sends or queues text without touching the receiving thread's draft or queue edit. */
   deliverBackgroundInstruction(
     sessionRef: SessionRef,
@@ -468,10 +470,12 @@ async function sendChildThreadFollowUp(
     return store.withError("Child thread session is no longer available.");
   }
 
-  await store.submitComposerToSession(childRef, text, [], {
+  const state = await store.submitComposerToSession(childRef, text, [], {
     deliverAs: "followUp",
     allowCommands: false,
+    leaveBox: true,
   });
+  if (state.notSent) return state;
   updateChildSupervisionLoop(
     store,
     child.id,
@@ -865,10 +869,18 @@ async function sendMessageToThreadToolResult(
       return sendMessageToThreadErrorResult(input.threadId, input.message, errorMessage(error));
     }
   } else {
-    await store.submitComposerToSession(target.sessionRef, input.message, [], {
+    const { notSent } = await store.submitComposerToSession(target.sessionRef, input.message, [], {
       deliverAs: "followUp",
       allowCommands: false,
+      leaveBox: true,
     });
+    if (notSent) {
+      return sendMessageToThreadErrorResult(
+        input.threadId,
+        input.message,
+        store.getSessionError(target.sessionRef) ?? "The message was not sent.",
+      );
+    }
   }
   if (target.child) {
     updateChildSupervisionLoop(
@@ -880,7 +892,7 @@ async function sendMessageToThreadToolResult(
     await store.persistUiState();
   }
 
-  const queuedMessages = store.getQueuedComposerMessages(target.sessionRef);
+  const queuedMessages = messagesThatGoOn(store, target.sessionRef);
   const status = queuedMessages.length > 0 ? "queued" : "sent";
   const details: SendMessageToThreadToolDetails = {
     action: sendMessageToThreadAction,
@@ -2355,12 +2367,17 @@ function isTimelineToolCall(value: TranscriptMessage): value is TimelineToolCall
   );
 }
 
+/** What waits and is sent by itself. For the rest a thread waits for nothing but a person. */
+function messagesThatGoOn(store: OrchestrationOwnerHost, sessionRef: SessionRef) {
+  return store.getQueuedComposerMessages(sessionRef).filter(({ leftOver }) => !leftOver);
+}
+
 function toOrchestrationStatus(
   status: string,
   sessionRef: SessionRef,
   store: OrchestrationOwnerHost,
 ): OrchestrationChildThreadStatus {
-  if (store.getQueuedComposerMessages(sessionRef).length > 0) {
+  if (messagesThatGoOn(store, sessionRef).length > 0) {
     return "waiting";
   }
   if (status === "failed") {

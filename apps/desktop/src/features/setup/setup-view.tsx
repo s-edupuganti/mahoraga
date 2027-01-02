@@ -23,7 +23,13 @@ import { PermissionLevelPicker } from "../settings/permission-level-picker";
 import { ScreenModelRow } from "../settings/screen-model-row";
 
 /** The providers most people have a key for; every other one is in full settings. */
-const PROVIDER_IDS = ["openai", "google", "openrouter", "anthropic"];
+const KEY_PAGES: Readonly<Record<string, string>> = {
+  openai: "https://platform.openai.com/api-keys",
+  google: "https://aistudio.google.com/apikey",
+  openrouter: "https://openrouter.ai/settings/keys",
+  anthropic: "https://platform.claude.com/keys/api-keys",
+};
+const PROVIDER_IDS = Object.keys(KEY_PAGES);
 
 /** What a person reads for each mode in which Freefall does more than practise. */
 const MODES: Readonly<Record<string, { readonly name: MessageKey; readonly why: MessageKey }>> = {
@@ -42,12 +48,14 @@ interface SetupViewProps {
   readonly api: PiDesktopApi;
   readonly state: DesktopAppState;
   readonly screen: ScreenSetup | null;
+  /** In place of Freefall's step, when the driver inside Mahoraga uses the screen. */
+  readonly builtInStep: ReactNode;
   readonly onState: (state: DesktopAppState) => void;
   /** Leaves setup for a view of the app, or for the one underneath. */
   readonly onClose: (view?: "new-thread" | "settings") => void;
 }
 
-export function SetupView({ api, state, screen, onState, onClose }: SetupViewProps) {
+export function SetupView({ api, state, screen, builtInStep, onState, onClose }: SetupViewProps) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDivElement>(null);
   // Kept here because the screen step goes away when a restart outlasts its deadline.
@@ -128,7 +136,7 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
             number={2}
             required
             title={t("setup.model.title")}
-            body={t("setup.model.body")}
+            body={connected ? undefined : t("setup.model.body")}
             done={connected}
           >
             {connected ? (
@@ -151,7 +159,9 @@ export function SetupView({ api, state, screen, onState, onClose }: SetupViewPro
             )}
           </Step>
 
-          {screen ? (
+          {builtInStep ? (
+            builtInStep
+          ) : screen ? (
             <ScreenStep api={api} screen={screen} error={screenError} onError={setScreenError} />
           ) : (
             <Step number={3} title={t("setup.screen.title")}>
@@ -223,7 +233,7 @@ function isUnused(state: DesktopAppState, workspaceId: string): boolean {
   );
 }
 
-function Step(props: {
+export function Step(props: {
   readonly number: number;
   /** Someone who only wants to chat needs this one, so it stands out until it is done. */
   readonly required?: boolean;
@@ -252,11 +262,36 @@ function Step(props: {
   );
 }
 
-function Tick() {
+export function Tick() {
   return (
     <span aria-hidden="true" className="setup__tick">
       ✓
     </span>
+  );
+}
+
+function KeyLink({ api, name, url }: { api: PiDesktopApi; name: string; url: string }) {
+  const { t } = useTranslation();
+  const [failed, setFailed] = useState(false);
+  return (
+    <>
+      <a
+        className="setup__link"
+        href={url}
+        onClick={(event) => {
+          event.preventDefault();
+          setFailed(false);
+          api.openExternal(url).catch(() => setFailed(true));
+        }}
+      >
+        {t("setup.model.getKey", { name })}
+      </a>
+      {failed ? (
+        <p className="setup__error" role="alert">
+          {t("setup.model.openKeyPageFailed", { url })}
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -281,6 +316,7 @@ function ConnectModel(props: {
   );
   const provider = providers.find((entry) => entry.id === providerId);
   const name = provider?.name ?? "";
+  const keyPage = provider && KEY_PAGES[provider.id];
   const keyLabel = provider ? t("setup.model.key", { name }) : t("setup.model.anyKey");
 
   const run = (kind: "key" | "sign-in", action: () => Promise<DesktopAppState>) => {
@@ -349,6 +385,7 @@ function ConnectModel(props: {
       >
         {pending === "key" ? t("setup.model.connecting") : t("setup.model.connect")}
       </button>
+      {keyPage ? <KeyLink key={keyPage} api={api} name={name} url={keyPage} /> : null}
       {provider?.oauthSupported ? (
         <button className="setup__link" disabled={disabled} type="button" onClick={signIn}>
           {pending === "sign-in" ? t("setup.model.signingIn") : t("setup.model.signIn", { name })}
@@ -431,6 +468,8 @@ function ScreenStep(props: {
   const practising = screen.mode === "dry-run";
   // Connected, but the setup gate's early looks brought no mode: it may refuse every step.
   const unconfirmed = status === "ready" && screen.mode === undefined;
+  // Connected, but neither its own word nor a picture says whether it has its permissions.
+  const unproven = status === "needs-permission" && screen.message !== undefined;
   const usable = status === "ready" && !practising && !unconfirmed;
   const canOpen = status === "stopped" || status === "failed";
   const modes = (
@@ -481,7 +520,9 @@ function ScreenStep(props: {
               ? t("setup.screen.practising")
               : unconfirmed
                 ? t("setup.screen.unconfirmed")
-                : t(`setup.screen.status.${screen.status}`)}
+                : unproven
+                  ? t("setup.screen.unproven")
+                  : t(`setup.screen.status.${screen.status}`)}
         </span>
         {canOpen ? (
           <button
@@ -556,7 +597,7 @@ function RecoverPermissions({ allowed }: Pick<ScreenSetup, "allowed">) {
 }
 
 /** What the main process said, without the words Electron puts before it. */
-function ipcErrorText(cause: unknown): string {
+export function ipcErrorText(cause: unknown): string {
   const text = cause instanceof Error ? cause.message : String(cause);
   return text.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "");
 }

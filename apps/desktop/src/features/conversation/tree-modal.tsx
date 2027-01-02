@@ -12,13 +12,17 @@ import type {
   SessionTreeNodeSnapshot,
   SessionTreeSnapshot,
 } from "@pi-gui/session-driver/types";
-import { trapDialogFocus } from "../../ui/dialog-focus";
+import { useTranslation } from "../../i18n";
+import { APP_WINDOW, trapDialogFocus } from "../../ui/dialog-focus";
 import { ChevronDownIcon, ChevronRightIcon } from "../../ui/icons";
+import { useWaits } from "../../ui/waiting-window";
 
 interface TreeModalProps {
   readonly tree?: SessionTreeSnapshot;
   readonly loading: boolean;
   readonly submitting: boolean;
+  /** Whether somebody tried to close it when the switch could no longer be taken back. */
+  readonly hasBegun: boolean;
   readonly error?: string;
   readonly onClose: () => void;
   readonly onNavigate: (targetId: string, options?: NavigateSessionTreeOptions) => void;
@@ -62,14 +66,16 @@ export function TreeModal({
   tree,
   loading,
   submitting,
+  hasBegun,
   error,
   onClose,
   onNavigate,
 }: TreeModalProps) {
+  const { t } = useTranslation();
   const [step, setStep] = useState<"select" | "summary">("select");
   const [search, setSearch] = useState("");
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [selectedId, setSelectedId] = useState<string>("");
+  const [chosenId, setChosenId] = useState<string>();
   const [summaryMode, setSummaryMode] = useState<TreeSummaryMode>("none");
   const [customInstructions, setCustomInstructions] = useState("");
   const [autoScrollRequest, setAutoScrollRequest] = useState(0);
@@ -77,6 +83,7 @@ export function TreeModal({
   const listRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const customInstructionsRef = useRef<HTMLTextAreaElement | null>(null);
+  const waits = useWaits(submitting, dialogRef);
 
   useEffect(() => {
     if (!tree) {
@@ -85,7 +92,7 @@ export function TreeModal({
     setStep("select");
     setSearch("");
     setExpandedIds(createInitialExpandedState(tree.nodes));
-    setSelectedId(tree.leafId ?? tree.nodes[0]?.id ?? "");
+    setChosenId(undefined);
     setSummaryMode("none");
     setCustomInstructions("");
     setAutoScrollRequest((value) => value + 1);
@@ -115,6 +122,8 @@ export function TreeModal({
       if (!dialog || !(target instanceof Node) || dialog.contains(target)) {
         return;
       }
+      // The question that this window waits under.
+      if (waits && target instanceof Element && target.closest(APP_WINDOW)) return;
 
       // Tab handling keeps keyboard navigation inside; this also contains delayed programmatic focus.
       if (step === "select" && !loading && tree && searchRef.current) {
@@ -135,32 +144,33 @@ export function TreeModal({
     return () => {
       document.removeEventListener("focusin", handleFocusIn);
     };
-  }, [loading, step, summaryMode, tree]);
+  }, [loading, step, summaryMode, tree, waits]);
 
-  const displayRows = useMemo(
-    () => (tree ? buildVisibleRows(tree.nodes, expandedIds, search, tree.leafId) : []),
-    [expandedIds, search, tree],
+  const currentId = useMemo(() => (tree ? currentNodeId(tree) : null), [tree]);
+  const searchTokens = useMemo(
+    () => search.trim().toLowerCase().split(/\s+/).filter(Boolean),
+    [search],
   );
-  const selectedRow = displayRows.find((row) => row.node.id === selectedId);
-  const currentLeafId = tree?.leafId ?? null;
-  const currentLeafSelected = selectedId !== "" && selectedId === currentLeafId;
-  const searching = search.trim().length > 0;
+  const searching = searchTokens.length > 0;
+  const displayRows = useMemo(
+    () => (tree ? buildVisibleRows(tree.nodes, expandedIds, searchTokens, currentId) : []),
+    [currentId, expandedIds, searchTokens, tree],
+  );
+  // Until a person chooses, it is where the thread is now, or what was searched for. Never just the
+  // first row: that is the very start, or only on the way to what was searched for.
+  const selectedRow =
+    displayRows.find((row) => row.node.id === chosenId) ??
+    displayRows.find((row) =>
+      searching ? matchesTreeSearch(row.node, searchTokens) : row.node.id === currentId,
+    );
+  const selectedId = selectedRow?.node.id ?? "";
+  const currentSelected = selectedId !== "" && selectedId === currentId;
 
   const cancelAutoScroll = () => {
     if (autoScrollRequest !== 0) {
       setAutoScrollRequest(0);
     }
   };
-
-  useEffect(() => {
-    if (displayRows.length === 0) {
-      setSelectedId("");
-      return;
-    }
-    if (!displayRows.some((row) => row.node.id === selectedId)) {
-      setSelectedId(displayRows[0]?.node.id ?? "");
-    }
-  }, [displayRows, selectedId]);
 
   useLayoutEffect(() => {
     if (autoScrollRequest === 0 || step !== "select") {
@@ -195,6 +205,11 @@ export function TreeModal({
     };
   }, [autoScrollRequest, displayRows, step]);
 
+  const goBackOrClose = () => {
+    if (step === "summary" && !submitting) setStep("select");
+    else onClose();
+  };
+
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Tab") {
       trapDialogFocus(event, dialogRef.current);
@@ -203,14 +218,7 @@ export function TreeModal({
 
     if (event.key === "Escape") {
       event.preventDefault();
-      if (submitting) {
-        return;
-      }
-      if (step === "summary") {
-        setStep("select");
-        return;
-      }
-      onClose();
+      goBackOrClose();
       return;
     }
 
@@ -218,14 +226,11 @@ export function TreeModal({
       return;
     }
 
-    const currentIndex = Math.max(
-      0,
-      displayRows.findIndex((row) => row.node.id === selectedId),
-    );
+    const currentIndex = displayRows.findIndex((row) => row.node.id === selectedId);
     if (event.key === "ArrowDown") {
       event.preventDefault();
       cancelAutoScroll();
-      setSelectedId(
+      setChosenId(
         displayRows[Math.min(displayRows.length - 1, currentIndex + 1)]?.node.id ?? selectedId,
       );
       return;
@@ -233,7 +238,7 @@ export function TreeModal({
     if (event.key === "ArrowUp") {
       event.preventDefault();
       cancelAutoScroll();
-      setSelectedId(displayRows[Math.max(0, currentIndex - 1)]?.node.id ?? selectedId);
+      setChosenId(displayRows[Math.max(0, currentIndex - 1)]?.node.id ?? selectedId);
       return;
     }
     if (
@@ -260,7 +265,7 @@ export function TreeModal({
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      if (!currentLeafSelected && selectedId) {
+      if (!currentSelected && selectedId) {
         setStep("summary");
       }
     }
@@ -297,7 +302,7 @@ export function TreeModal({
     <div
       className="tree-modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target !== event.currentTarget || step !== "select" || submitting) {
+        if (event.target !== event.currentTarget || (step !== "select" && !submitting)) {
           return;
         }
         onClose();
@@ -306,6 +311,7 @@ export function TreeModal({
       <div
         aria-modal="true"
         className="tree-modal"
+        data-waits={waits}
         data-testid="tree-modal"
         ref={dialogRef}
         role="dialog"
@@ -322,15 +328,8 @@ export function TreeModal({
           <button
             aria-label="Close tree modal"
             className="tree-modal__close"
-            disabled={submitting}
             type="button"
-            onClick={() => {
-              if (step === "summary") {
-                setStep("select");
-                return;
-              }
-              onClose();
-            }}
+            onClick={goBackOrClose}
           >
             ×
           </button>
@@ -362,12 +361,14 @@ export function TreeModal({
                 onChange={(event) => {
                   cancelAutoScroll();
                   setSearch(event.target.value);
+                  // It was chosen among other rows.
+                  setChosenId(undefined);
                 }}
               />
               <div className="tree-modal__meta">
                 {searching
                   ? "Search expands matching branches."
-                  : currentLeafId
+                  : currentId
                     ? "Tree opens at the most recent entries."
                     : "Select a node to branch from it."}
               </div>
@@ -379,10 +380,10 @@ export function TreeModal({
               ) : (
                 displayRows.map((row) => {
                   const isSelected = row.node.id === selectedId;
-                  const isCurrentLeaf = row.node.id === currentLeafId;
+                  const isCurrent = row.node.id === currentId;
                   return (
                     <div
-                      className={`tree-row ${isSelected ? "tree-row--selected" : ""} ${isCurrentLeaf ? "tree-row--active" : ""}`}
+                      className={`tree-row ${isSelected ? "tree-row--selected" : ""} ${isCurrent ? "tree-row--active" : ""}`}
                       key={row.node.id}
                     >
                       <button
@@ -405,23 +406,21 @@ export function TreeModal({
                         className="tree-row__content"
                         data-tree-selected={isSelected ? "true" : undefined}
                         data-testid={`tree-row-${row.node.id}`}
-                        title={buildTreeRowLine(row, currentLeafId)}
+                        title={buildTreeRowLine(row, currentId)}
                         type="button"
                         onClick={() => {
                           cancelAutoScroll();
-                          setSelectedId(row.node.id);
+                          setChosenId(row.node.id);
                         }}
                         onDoubleClick={() => {
                           cancelAutoScroll();
-                          setSelectedId(row.node.id);
-                          if (row.node.id !== currentLeafId) {
+                          setChosenId(row.node.id);
+                          if (row.node.id !== currentId) {
                             setStep("summary");
                           }
                         }}
                       >
-                        <span className="tree-row__line">
-                          {buildTreeRowLine(row, currentLeafId)}
-                        </span>
+                        <span className="tree-row__line">{buildTreeRowLine(row, currentId)}</span>
                       </button>
                     </div>
                   );
@@ -440,11 +439,11 @@ export function TreeModal({
                 </button>
                 <button
                   className="button button--primary"
-                  disabled={!selectedId || currentLeafSelected}
+                  disabled={!selectedId || currentSelected}
                   type="button"
                   onClick={() => setStep("summary")}
                 >
-                  {currentLeafSelected ? "Already here" : "Continue"}
+                  {currentSelected ? "Already here" : "Continue"}
                 </button>
               </div>
             </div>
@@ -504,20 +503,18 @@ export function TreeModal({
 
             <div className="tree-modal__footer">
               <div className="tree-modal__hint">
-                {submitting
-                  ? "Switching branches…"
-                  : summaryMode === "none"
-                    ? "The current branch will be left as-is."
-                    : "The summary will be attached to the branch you switch to."}
+                <span role="status">{hasBegun ? t("historyWindow.begun") : null}</span>
+                {hasBegun
+                  ? null
+                  : submitting
+                    ? "Switching branches…"
+                    : summaryMode === "none"
+                      ? "The current branch will be left as-is."
+                      : "The summary will be attached to the branch you switch to."}
               </div>
               <div className="tree-modal__actions">
-                <button
-                  className="button button--secondary"
-                  disabled={submitting}
-                  type="button"
-                  onClick={() => setStep("select")}
-                >
-                  Back
+                <button className="button button--secondary" type="button" onClick={goBackOrClose}>
+                  {submitting ? t("settings.common.cancel") : "Back"}
                 </button>
                 <button
                   className="button button--primary"
@@ -556,12 +553,25 @@ function createInitialExpandedState(
 function buildVisibleRows(
   nodes: readonly SessionTreeNodeSnapshot[],
   expandedIds: Readonly<Record<string, boolean>>,
-  search: string,
-  currentLeafId: string | null,
+  searchTokens: readonly string[],
+  currentId: string | null,
 ): readonly TreeRow[] {
-  const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const { roots, activePathIds } = buildDisplayTree(nodes, currentLeafId, tokens);
-  return flattenTreeRows(roots, currentLeafId, activePathIds, expandedIds, tokens.length > 0);
+  const { roots, activePathIds } = buildDisplayTree(nodes, currentId, searchTokens);
+  return flattenTreeRows(roots, activePathIds, expandedIds, searchTokens.length > 0);
+}
+
+/**
+ * Where the thread is now, as the window can show it. The thread's last entry can be one that is not
+ * shown, such as a title. Going to what is shown before it would change nothing but lose that.
+ */
+function currentNodeId({ nodes, leafId }: SessionTreeSnapshot): string | null {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  let node = leafId === null ? undefined : byId.get(leafId);
+  while (node && DEFAULT_HIDDEN_KINDS.has(node.kind)) {
+    const { id, parentId }: SessionTreeNodeSnapshot = node;
+    node = parentId === null || parentId === id ? undefined : byId.get(parentId);
+  }
+  return node?.id ?? null;
 }
 
 /**
@@ -572,7 +582,7 @@ function buildVisibleRows(
  */
 function buildDisplayTree(
   nodes: readonly SessionTreeNodeSnapshot[],
-  currentLeafId: string | null,
+  currentId: string | null,
   searchTokens: readonly string[],
 ): { readonly roots: readonly TreeNode[]; readonly activePathIds: ReadonlySet<string> } {
   const ids = new Set(nodes.map((node) => node.id));
@@ -590,8 +600,8 @@ function buildDisplayTree(
 
     let shown: readonly TreeNode[] = children;
     const matches = searchTokens.length === 0 || matchesTreeSearch(node, searchTokens);
-    if (shouldShowNodeInView(node) && (matches || children.length > 0)) {
-      if (node.id === currentLeafId || children.some(leadsToLeaf)) {
+    if ((node.id === currentId || shouldShowNodeInView(node)) && (matches || children.length > 0)) {
+      if (node.id === currentId || children.some(leadsToLeaf)) {
         activePathIds.add(node.id);
       }
       shown = [{ ...node, children }];
@@ -634,7 +644,6 @@ function matchesTreeSearch(node: SessionTreeNodeSnapshot, tokens: readonly strin
 
 function flattenTreeRows(
   roots: readonly TreeNode[],
-  currentLeafId: string | null,
   activePathIds: ReadonlySet<string>,
   expandedIds: Readonly<Record<string, boolean>>,
   expandAll: boolean,
@@ -729,11 +738,11 @@ function flattenTreeRows(
   return rows;
 }
 
-function buildTreeRowLine(row: TreeRow, currentLeafId: string | null): string {
+function buildTreeRowLine(row: TreeRow, currentId: string | null): string {
   const prefix = buildTreePrefix(row);
-  const pathMarker = row.node.id === currentLeafId ? "• " : row.isOnActivePath ? "· " : "  ";
+  const pathMarker = row.node.id === currentId ? "• " : row.isOnActivePath ? "· " : "  ";
   const label = row.node.label ? `[${row.node.label}] ` : "";
-  const current = row.node.id === currentLeafId ? "  ← current" : "";
+  const current = row.node.id === currentId ? "  ← current" : "";
   return `${prefix}${pathMarker}${label}${formatTreeNodeDisplayText(row.node)}${current}`;
 }
 

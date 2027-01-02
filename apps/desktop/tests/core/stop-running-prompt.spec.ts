@@ -107,6 +107,7 @@ for (const { finish, prompt } of pendingPrompts) {
             }
             await emit(ref, "idle");
             release?.();
+            return true;
           };
         },
         {
@@ -147,7 +148,7 @@ for (const { finish, prompt } of pendingPrompts) {
       await clickSession(page, "Pending prompt");
       await expect(page.getByRole("button", { name: "Stop run", exact: true })).toBeVisible();
       await page.getByRole("button", { name: "Stop run", exact: true }).click();
-      await expect(page.getByTestId("send")).toHaveAttribute("aria-label", "Send message", {
+      await expect(page.getByTestId("stop")).toHaveCount(0, {
         timeout: 5_000,
       });
       await expect(

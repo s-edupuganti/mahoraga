@@ -3,7 +3,9 @@ import type {
   ExtensionContext,
   ExtensionFactory,
   ToolCallEvent,
+  ToolInfo,
 } from "@earendil-works/pi-coding-agent";
+import type { ConfirmDialogOptions } from "@pi-gui/pi-sdk-driver";
 import type { NestedOutput } from "@pi-gui/session-driver";
 import {
   levelTooLowReason,
@@ -19,6 +21,13 @@ import type {
   Surface,
 } from "../../contracts/mahoraga";
 import {
+  type AskedStep,
+  quoted,
+  type ScreenElementsDetails,
+  type ScreenNames,
+} from "../../contracts/built-in-screen-words";
+import { builtInScreenPictures, builtInScreenTool } from "../../contracts/screen-driver-tools";
+import {
   FREEFALL_STOPPED_NOTE,
   foundFreefallStopped,
   screenOutcomeOf,
@@ -32,14 +41,24 @@ import {
 import { screenRequestWords } from "../../contracts/screen-words";
 import { dropScreenPictures, isScreenCapture, saveCapture, shortenOlderCaptures } from "./captures";
 import { everyTimeReason } from "./every-time";
+import { fileChange } from "./file-change";
 import { innerStepOutput, takeNestedOutputs } from "./inner-steps";
 import { decide, requiredLevel } from "./levels";
-import { ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
-import { inputBatchRefusal, RETURN_UNCONFIRMED, returnGuard, screenReply } from "./return-guard";
+import { ownFolderHit, ownSettingsHit, type OwnFolders, type OwnSettingsHit } from "./own-settings";
+import {
+  inputBatchRefusal,
+  needsOwnReply,
+  RETURN_UNCONFIRMED,
+  returnGuard,
+  screenReply,
+} from "./return-guard";
 import { batchRefusal, fastScreenTools } from "./screen-fast-tools";
-import { handOverGuide, screenGuide } from "./screen-guide";
+import { handOverGuide, screenGuide, wholeGuideWithTools } from "./screen-guide";
 import { checkReplay, type Transition } from "./screen-replay";
 import { createScreenWork, type ScreenModel } from "./screen-work";
+import { screenHelperServers } from "./screen-helper-servers";
+import { createScreenHold, usesScreen } from "./screen-hold";
+import { createScreenNames, stepElements } from "./screen-names";
 import type { StoppedScreen } from "./stopped-screen";
 import {
   changesScreenMode,
@@ -82,25 +101,64 @@ function actRefusal({ toolName, input }: ToolCallEvent): string | undefined {
   return undefined;
 }
 
-function describeCall(toolName: string, input: Readonly<Record<string, unknown>>): string {
+interface Question {
+  readonly title: string;
+  readonly message: string;
+  /** Exactly what a yes is for, shown apart from the message. */
+  readonly step?: string;
+}
+
+function describeCall(
+  toolName: string,
+  input: Readonly<Record<string, unknown>>,
+  names: ScreenNames,
+  cwd: string,
+): Partial<AskedStep> {
   if (toolName === "bash" && typeof input.command === "string") {
-    return input.command;
+    return { step: input.command };
   }
   return (
-    screenRequestWords(toolName, input) ??
-    (typeof input.path === "string" ? `${toolName} ${input.path}` : toolName)
+    screenRequestWords(toolName, input, names) ??
+    fileChange(toolName, input, cwd) ?? {
+      step: typeof input.path === "string" ? `${toolName} ${input.path}` : toolName,
+    }
   );
+}
+
+function keeperOf(owner: OwnSettingsHit["owner"]): string {
+  return owner === "Pi" ? "Pi, the agent inside Mahoraga," : "Mahoraga";
+}
+
+function pictureRefusal(
+  { toolName, input }: ToolCallEvent,
+  cwd: string,
+  folders: OwnFolders,
+): string | undefined {
+  if (builtInScreenTool(toolName) === undefined) return undefined;
+  for (const path of builtInScreenPictures(input)) {
+    const hit = ownFolderHit(path, cwd, folders);
+    if (hit) {
+      return notRunReason(
+        "screen",
+        `it would save a picture in the folder where ${keeperOf(hit.owner)} keeps its own settings. Choose another folder for the picture.`,
+      );
+    }
+  }
+  return undefined;
 }
 
 function ownSettingsQuestion(
   { owner, path }: OwnSettingsHit,
-  { command }: Readonly<Record<string, unknown>>,
-): readonly [title: string, message: string] {
-  const keeper = owner === "Pi" ? "Pi, the agent inside Mahoraga," : "Mahoraga";
-  return [
-    `Allow a change to ${owner}'s own settings?`,
-    `This step may change ${path}. It is in the folder where ${keeper} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.${typeof command === "string" ? ` The command is “${command}”.` : ""}`,
-  ];
+  { toolName, input }: ToolCallEvent,
+  cwd: string,
+): Question {
+  const change = fileChange(toolName, input, cwd);
+  const said = change ? `${change.words} ` : "";
+  return {
+    title: `Allow a change to ${owner}'s own settings?`,
+    message: `${said}This step may change ${quoted(path)}. It is in the folder where ${keeperOf(owner)} keeps its own settings, including what the agent is allowed to do. You are asked every time, at every level, and a yes covers this one step only.`,
+    step: "command" in input && typeof input.command === "string" ? input.command : change?.step,
+  };
 }
 
 function stepQuestion(
@@ -109,20 +167,26 @@ function stepQuestion(
   needed: PermissionLevel,
   level: PermissionLevel,
   everyTime: string | undefined,
-): readonly [title: string, message: string] {
-  const words = `“${describeCall(toolName, input)}”`;
-  const covers =
-    screenToolName(toolName) === "run_task" ? "One yes covers this whole job, and" : "A yes covers";
+  names: ScreenNames,
+  cwd: string,
+): Question {
+  const { words, step } = describeCall(toolName, input, names, cwd);
+  const job = screenToolName(toolName) === "run_task";
+  const said = words === undefined ? "" : `${words} `;
+  const called = toolName === "bash" ? "command" : job ? "job" : "step";
+  const subject = words === undefined ? `The ${called} below` : `${said}This`;
+  const covers = job ? "One yes covers this whole job, and" : "A yes covers";
   const steps =
     surface === "screen"
       ? `screen steps up to the ${needed} level`
       : `${surface} steps of this kind`;
-  return [
-    `Allow this ${surface} step?`,
-    everyTime
-      ? `This ${everyTime}, and Mahoraga cannot undo it: ${words}. You are asked every time, and a yes covers this one step.`
-      : `${words} needs the ${needed} level and you are at ${level}. ${covers} ${steps} until your next message.`,
-  ];
+  return {
+    title: `Allow this ${surface} step?`,
+    message: everyTime
+      ? `${said}This ${everyTime}, and Mahoraga cannot undo it. You are asked every time, and a yes covers this one step.`
+      : `${subject} needs the ${needed} level and you are at ${level}. ${covers} ${steps} until your next message.`,
+    step,
+  };
 }
 
 export function createMahoragaExtension(options: {
@@ -131,24 +195,38 @@ export function createMahoragaExtension(options: {
   readonly settings: () => MahoragaSettings;
   readonly ownFolders: OwnFolders;
   readonly screen: Pick<ScreenCompanion, "subscribe">;
+  /** Asked after any question, right before a step is noted and runs, with what Pi lists for its tool. A reason keeps it from both. */
+  readonly lastCheck?: (event: ToolCallEvent, tool: ToolInfo | undefined) => string | undefined;
   /** How long a question may wait in this thread now; without one it waits for the person. */
   readonly answerLimitMs?: (sessionId: string) => number | undefined;
   /** Lets the person give the screen to another model than the chat's. */
   readonly screenModel?: ScreenModel;
+  /** Mahoraga's own screen helper, which no server in `mcp.json` may start. */
+  readonly screenHelper?: string;
 }): ExtensionFactory {
   // Unknown from the moment it may have changed until Freefall next reports one.
   let screenMode: ScreenMode | undefined;
   // Order looks, mode changes and inputs so evidence cannot outlive a later screen step.
   let clock = 0;
   let modeSetAt = 0;
+  // Input, and a known mode that ended. A look alone changes nothing, whoever took it.
+  let changes = 0;
   const setMode = (mode: ScreenMode | undefined, at = ++clock) => {
+    if (screenMode !== undefined && mode !== screenMode) changes++;
     screenMode = mode;
     modeSetAt = at;
   };
+  const screenHold = createScreenHold();
   // Freefall starts again in a mode of its own choosing.
-  options.screen.subscribe(() => setMode(undefined));
+  options.screen.subscribe(() => {
+    setMode(undefined);
+    screenHold.forgetJob();
+  });
   return (pi) => {
+    const hold = screenHold.forThread(pi);
     const fast = fastScreenTools(pi);
+    const seenNames = createScreenNames();
+    const helperServers = screenHelperServers(options.screenHelper);
     let returns = returnGuard();
     const screenWork =
       options.screenModel &&
@@ -166,12 +244,13 @@ export function createMahoragaExtension(options: {
     /** Offers the screen tools for whoever works the screen now, and says who that is. */
     const offerTools = (ctx: ExtensionContext) => {
       const reachable = pi.getAllTools().filter(({ exposure }) => exposure !== "hidden");
-      const hasScreen = reachable.some(({ name }) => screenToolName(name) !== undefined);
-      const otherModel = hasScreen ? screenWork?.other(ctx) : undefined;
-      fast.offer(hasScreen && otherModel === undefined);
+      const hasFreefall = reachable.some(({ name }) => screenToolName(name) !== undefined);
+      const hasBuiltIn = reachable.some(({ name }) => builtInScreenTool(name) !== undefined);
+      const otherModel = hasFreefall || hasBuiltIn ? screenWork?.other(ctx) : undefined;
+      fast.offer(hasFreefall && otherModel === undefined);
       screenWork?.offer(otherModel !== undefined);
       offeredFor = otherModel;
-      return { names: reachable.map(({ name }) => name), otherModel };
+      return { names: reachable.map(({ name }) => name), hasBuiltIn, otherModel };
     };
     // The level each yes was for. One for the screen covers its lesser steps too. Elsewhere it covers
     // its own kind only: a yes to a command that clicks says nothing about changing files.
@@ -182,6 +261,7 @@ export function createMahoragaExtension(options: {
     // takes up the new message. Keep the hold local to this thread and request.
     let screenRequest = new AbortController();
     let pendingSteers = 0;
+    pi.on("session_start", (_event, ctx) => helperServers.read(options.ownFolders.agent, ctx));
     pi.on("input", ({ streamingBehavior }, ctx) => {
       // The desktop serializes inputs and clears Pi's queue before rebuilding
       // it after edits. This event precedes insertion, including for follow-ups.
@@ -194,16 +274,27 @@ export function createMahoragaExtension(options: {
     let lastQuestion: Promise<unknown> = Promise.resolve();
     // Nobody is there, so the rest of the run is not asked about: each question would wait again.
     let unanswered = false;
+    const endedQuestions = new Map<string, string>();
     const stepModes = new Map<string, ScreenMode>();
     const lookStarts = new Map<string, number>();
     const innerOutputs = new Map<string, NestedOutput>();
+    const elementsOf = new Map<string, ScreenElementsDetails>();
     let reply = screenReply();
     const letRun = (event: ToolCallEvent, step: ToolCallClass, next?: Transition) => {
+      const reason = options.lastCheck?.(
+        event,
+        pi.getAllTools().find(({ name }) => name === event.toolName),
+      );
+      if (reason !== undefined) return reason;
       const { toolCallId, toolName, input } = event;
+      const elements = stepElements(toolName, input, seenNames.followed);
+      if (elements) elementsOf.set(toolCallId, elements);
       reply.script.dispatched(event, step);
       returns.dispatched(event, screenMode);
       // Even a lost reply can follow a completed action. Reserve the risk before dispatch.
       if (next) transition = next;
+      hold.dispatched(event, step);
+      if (usesScreen(step)) changes++;
       const screenTool = screenToolName(toolName);
       if (changesScreenMode(screenTool, input)) {
         setMode(undefined);
@@ -213,9 +304,12 @@ export function createMahoragaExtension(options: {
         ++clock;
         if (screenMode) stepModes.set(toolCallId, screenMode);
       }
+      return undefined;
     };
     pi.on("tool_result", (event, ctx) => {
       reply.script.received(event.toolCallId);
+      seenNames.received(event);
+      const heldByAnother = hold.received(event);
       const screenTool = screenToolName(event.toolName);
       const startMode = stepModes.get(event.toolCallId);
       stepModes.delete(event.toolCallId);
@@ -250,18 +344,25 @@ export function createMahoragaExtension(options: {
         const reported = screenOutcomeOf({ ...step, input: undefined });
         if (reported !== "unclear" && !receipt?.refused) notes.push(RETURN_UNCONFIRMED);
       }
+      const said = heldByAnother ? [] : event.content;
+      if (heldByAnother) notes.push(heldByAnother);
       const content = notes.length
-        ? [...event.content, ...notes.map((text) => ({ type: "text" as const, text }))]
+        ? [...said, ...notes.map((text) => ({ type: "text" as const, text }))]
         : event.content;
       let details = stepMode ? withScreenMode(event.details, stepMode) : undefined;
+      const elements = elementsOf.get(event.toolCallId);
+      elementsOf.delete(event.toolCallId);
       if (event.parentToolCallId !== undefined) {
-        const output = innerStepOutput({ ...event, content }, stepMode);
+        const output = innerStepOutput({ ...event, content }, stepMode, elements);
         if (output) innerOutputs.set(event.toolCallId, output);
       } else {
         const nestedOutputs = takeNestedOutputs(event.toolCallId, innerOutputs);
         if (nestedOutputs) {
           details = { ...(details ?? (event.details as object | undefined)), nestedOutputs };
         }
+      }
+      if (elements) {
+        details = { ...(details ?? (event.details as object | undefined)), ...elements };
       }
       if (!details && !notes.length) return undefined;
       return {
@@ -277,6 +378,16 @@ export function createMahoragaExtension(options: {
       if (sessionFile && isScreenCapture(message)) {
         await saveCapture(sessionFile, message);
       }
+      if (message.role !== "toolResult") return undefined;
+      const text = endedQuestions.get(message.toolCallId);
+      endedQuestions.delete(message.toolCallId);
+      const [part, ...others] = message.content;
+      return text !== undefined &&
+        others.length === 0 &&
+        part?.type === "text" &&
+        part.text === "Operation aborted"
+        ? { message: { ...message, content: [{ type: "text", text }] } }
+        : undefined;
     });
     pi.on("context", async ({ messages }, ctx) => {
       if (screenWork?.other(ctx)) return { messages: dropScreenPictures(messages) };
@@ -286,14 +397,15 @@ export function createMahoragaExtension(options: {
         : undefined;
     });
     pi.on("before_agent_start", ({ systemPromptOptions }, ctx) => {
-      const { names, otherModel } = offerTools(ctx);
+      const { names, hasBuiltIn, otherModel } = offerTools(ctx);
       const level = options.settings().defaultLevel;
       const guide =
         otherModel !== undefined && level !== "talk"
-          ? handOverGuide(otherModel)
+          ? handOverGuide(otherModel, hasBuiltIn)
           : screenGuide(level, names);
       if (guide) systemPromptOptions.sections.screen = guide;
     });
+    pi.on("context_with_system", ({ messages }) => ({ messages: wholeGuideWithTools(messages) }));
     // A changed choice counts from the very next request.
     if (screenWork) {
       pi.on("turn_end", (_event, ctx) => {
@@ -315,11 +427,15 @@ export function createMahoragaExtension(options: {
       unanswered = false;
     });
     pi.on("agent_start", () => {
+      endedQuestions.clear();
       stepModes.clear();
       innerOutputs.clear();
+      elementsOf.clear();
     });
     pi.on("tool_call", async (event, ctx) => {
-      const refusal = screenWork?.refusal(event, ctx);
+      const refusal =
+        helperServers.refusal(event.toolName, () => pi.getAllTools()) ??
+        screenWork?.refusal(event, ctx);
       if (refusal) return { block: true, reason: refusal };
       const work = screenWork?.of(event);
       const { surface, kind } = classifyToolCall(event.toolName, event.input, screenMode);
@@ -330,6 +446,8 @@ export function createMahoragaExtension(options: {
           : undefined;
       if (steer?.aborted) return { block: true, reason: SUPERSEDED_STEP };
       const yesFor = surface === "screen" ? surface : `${surface} ${kind}`;
+      const picture = pictureRefusal(event, ctx.cwd, options.ownFolders);
+      if (picture) return { block: true, reason: picture };
       const ownSettings =
         surface === "screen" || kind === "read"
           ? undefined
@@ -337,8 +455,7 @@ export function createMahoragaExtension(options: {
       const askedFor = request;
       const previous = transition;
       const check = checkReplay(previous, event, screenMode);
-      const askedAfter = clock;
-      const lastMode = modeSetAt;
+      const askedAfter = changes;
       const everyTime =
         everyTimeReason(event.toolName, event.input, () => pi.getAllTools()) ?? check?.reason;
       // Never remembered: a yes to one settings change or delete must not open the next.
@@ -368,7 +485,8 @@ export function createMahoragaExtension(options: {
       };
       const first = judge();
       if (first.decision !== "block") {
-        const reason = first.returnHold ?? actRefusal(event);
+        const reason =
+          hold.refusal(event.toolName, first.step) ?? first.returnHold ?? actRefusal(event);
         if (reason) return { block: true, reason };
         // Nested actions (including screen_do) pass this hook at execution.
         if (
@@ -379,15 +497,14 @@ export function createMahoragaExtension(options: {
         ) {
           return {
             block: true,
-            reason: notRunReason(
-              "screen",
-              "this Freefall action needs its own reply. Other steps may have run. Do not replay them. Take a fresh look and follow the latest request with one tool call at a time.",
-            ),
+            reason: needsOwnReply(event.toolName),
           };
         }
       }
       if (first.decision === "allow") {
-        letRun(event, first.step, check?.next);
+        const reason = letRun(event, first.step, check?.next);
+        if (reason !== undefined) return { block: true, reason };
+        hold.take(first.step);
         return undefined;
       }
       if (check?.reason && !ctx.hasUI && first.decision !== "block") {
@@ -416,9 +533,13 @@ export function createMahoragaExtension(options: {
         (entry): entry is AbortSignal => entry !== undefined,
       );
       const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
-      const confirm = async (title: string, message: string): Promise<boolean> => {
+      const confirm = async ({ title, message, step }: Question): Promise<boolean> => {
         const limitMs = options.answerLimitMs?.(ctx.sessionManager.getSessionId());
-        if (limitMs === undefined) return ctx.ui.confirm(title, message, { signal });
+        const dialog = (until: AbortSignal | undefined): ConfirmDialogOptions => ({
+          signal: until,
+          step,
+        });
+        if (limitMs === undefined) return ctx.ui.confirm(title, message, dialog(signal));
         // Pi's own timeout answers with a no, which would look like the person's.
         const limit = new AbortController();
         const timer = setTimeout(() => {
@@ -427,7 +548,7 @@ export function createMahoragaExtension(options: {
         }, limitMs);
         const either = signal ? AbortSignal.any([signal, limit.signal]) : limit.signal;
         try {
-          return await ctx.ui.confirm(title, message, { signal: either });
+          return await ctx.ui.confirm(title, message, dialog(either));
         } finally {
           clearTimeout(timer);
         }
@@ -445,8 +566,7 @@ export function createMahoragaExtension(options: {
         if (
           (check && askedFor !== request) ||
           current?.reason !== check?.reason ||
-          (check?.reason &&
-            (previous !== transition || askedAfter !== clock || lastMode !== modeSetAt))
+          (check?.reason && (previous !== transition || askedAfter !== changes))
         ) {
           return notRunReason(
             "screen",
@@ -454,17 +574,14 @@ export function createMahoragaExtension(options: {
           );
         }
         if (agreed && remembered) granted.set(yesFor, agreed);
-        if (decision === "allow") {
-          letRun(event, step, current?.next);
-          return undefined;
-        }
+        if (decision === "allow") return letRun(event, step, current?.next);
         if (unanswered) return nobodyAnsweredReason(surface);
-        const [title, message] = ownSettings
-          ? ownSettingsQuestion(ownSettings, event.input)
-          : stepQuestion(event, surface, needed, level, everyTime);
+        const question = ownSettings
+          ? ownSettingsQuestion(ownSettings, event, ctx.cwd)
+          : stepQuestion(event, surface, needed, level, everyTime, seenNames, ctx.cwd);
         let approved: boolean;
         try {
-          approved = await confirm(title, message);
+          approved = await confirm(question);
         } catch {
           if (steer?.aborted) return SUPERSEDED_STEP;
           // A failed dialog must return an explicit block to Pi, just like a refusal.
@@ -474,11 +591,16 @@ export function createMahoragaExtension(options: {
           );
         }
         if (steer?.aborted) return SUPERSEDED_STEP;
-        if (approved !== true || signal?.aborted || unanswered) {
-          return unanswered ? nobodyAnsweredReason(surface) : userSaidNoReason(surface);
+        if (unanswered) return nobodyAnsweredReason(surface);
+        if (signal?.aborted) {
+          const ended = notRunReason(surface, "the run ended before the question was answered.");
+          endedQuestions.set(event.toolCallId, ended);
+          return ended;
         }
+        if (approved !== true) return userSaidNoReason(surface);
         return askUntilCovered(needed);
       };
+      hold.take(first.step);
       // One question at a time, so a yes also answers a step of its kind that a script asked with it.
       const answer = lastQuestion.then(() => askUntilCovered());
       lastQuestion = answer.catch(() => undefined);

@@ -18,6 +18,7 @@ export type {
   RunCompletedEvent,
   RunFailedEvent,
   RunId,
+  RunRetryingEvent,
   SessionAttachment,
   SessionClosedEvent,
   SessionConfig,
@@ -79,6 +80,7 @@ export type {
   NestedOutputs,
   SessionTranscriptCard,
   SessionTranscriptCustomMessage,
+  SessionTranscriptFailure,
   SessionTranscriptImageAttachment,
   SessionTranscriptFileAttachment,
   SessionTranscriptAttachment,
@@ -93,10 +95,18 @@ export {
   EXTENSION_CARD_CUSTOM_TYPE,
   EXTENSION_PIN_CUSTOM_TYPE,
   isCardEntryItem,
+  STOPPED_ANSWER,
 } from "./transcript.js";
 export type { ExtensionAction, ExtensionActionType } from "./extension-actions.js";
 export { parseExtensionAction, parseExtensionUrl } from "./extension-actions.js";
 export { sessionKey } from "./identity.js";
+export { isMessageSent, MessageSentError } from "./sent-message.js";
+export type { ModelFailure, ModelFailureReason } from "./model-failure.js";
+export {
+  isModelFailureReason,
+  MODEL_FAILURE_WORDS,
+  modelFailureSentence,
+} from "./model-failure.js";
 export type {
   TurnCaptureOpening,
   TurnCaptureClosing,

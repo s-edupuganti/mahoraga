@@ -132,8 +132,7 @@ export const en = {
     "No providers connected yet. Sign in or add an API key below.",
   "ui.available": "Available",
   "ui.searchProviders": "Search providers",
-  "ui.signInWithOAuthOrSaveAnAPIKeyToConnectA":
-    "Sign in with OAuth or save an API key to connect a provider.",
+  "ui.signInWithOAuthOrSaveAnAPIKeyToConnectA": "Sign in or save an API key to connect a provider.",
   "ui.noProvidersMatchValue": "No providers match “{value}”.",
   "ui.everyProviderIsConnected": "Every provider is connected.",
   "ui.showValueMore2": "Show {hiddenAvailableCount} more",
@@ -146,9 +145,92 @@ export const en = {
   "windowControls.minimize": "Minimize window",
   "windowControls.maximize": "Maximize or restore window",
   "windowControls.close": "Close window",
+  "newThread.label": "New thread",
+  "newThread.title": "What would you like to do?",
+  "newThread.placeholder": "Ask a question or describe a task. Type / for commands",
+  "newThread.examples": "Things to try",
+  "newThread.example.ask": "Help me plan my week",
+  "newThread.example.files": "Tell me what is in this folder",
+  "newThread.example.command": "Check how much disk space is free",
+  "newThread.example.screen": "Work out 18% of 240 in Calculator",
+  "composer.diskFull":
+    "There is no room left on the disk, so the end of this chat may not be saved yet. Make some room, then send your next message.",
+  "timeline.unreportedStep":
+    "No result was saved for this step, so it is not known whether it ran. Check before doing it again.",
+  "palette.placeholder": "Search chat titles, workspaces and actions",
+  "sidebar.search": "Search",
+  "timeline.held.said-no": "You said no",
+  "timeline.held.level": "Not allowed at {level}",
+  "timeline.held.nobody-to-ask": "Nobody to ask",
+  "timeline.held.nobody-answered": "Nobody answered",
+  "timeline.held.not-run": "Not run",
+  "timeline.unanswered": "No answer was saved for this message.",
+  "timeline.stoppedAnswer": "The answer was stopped here.",
+  "queued.notSent": "Not sent, because Mahoraga closed before.",
+  "queued.unsure":
+    "Mahoraga closed while this was being sent, so it is not known whether it was. Check before you send it again.",
+  "queued.send": "Send",
+  "forkWindow.notDone": "Nothing was forked.",
+  "forkWindow.unsure":
+    "Nothing was forked, because it is not certain which saved message this is. Restart Mahoraga and try again.",
+  "forkWindow.begun": "The new thread is already being made. It opens when it is ready.",
+  "historyWindow.notDone": "The branch was not switched.",
+  "historyWindow.begun":
+    "The branch is already being switched. This window closes when that is done.",
+  "taskEditor.notDone": "The task was not saved.",
+  "taskEditor.begun": "The task is already being saved. This window closes when that is done.",
+  "taskEditor.create": "Set up scheduled task",
+  "taskEditor.edit": "Edit scheduled task",
+  "taskEditor.close": "Close",
+  "taskEditor.kept": "You wrote this last time. It is not saved yet.",
+  "taskEditor.notStored":
+    "What you write here could not be stored. Save the task before you close this window of Mahoraga, or it is lost.",
+  "taskEditor.startOver": "Start over",
+  "taskEditor.keptChanges": "You changed this last time. The changes are not saved yet.",
+  "taskEditor.undoChanges": "Undo the changes",
+  "taskEditor.title": "Title",
+  "taskEditor.titleExample": "Weekly status",
+  "taskEditor.instruction": "Instructions",
+  "taskEditor.instructionExample": "What should Mahoraga do when this runs?",
+  "taskEditor.workspace": "Workspace",
+  "taskEditor.selectWorkspace": "Select a workspace",
+  "taskEditor.runsIn": "Runs in",
+  "taskEditor.newThread": "New thread for this task",
+  "taskEditor.existingThread": "Existing thread",
+  "taskEditor.selectThread": "Select a thread",
+  "taskEditor.frequency": "Frequency",
+  "taskEditor.daily": "Daily",
+  "taskEditor.weekly": "Weekly",
+  "taskEditor.interval": "Interval",
+  "taskEditor.once": "Once",
+  "taskEditor.onceAt": "Run at",
+  "taskEditor.time": "Time",
+  "taskEditor.days": "Days",
+  "taskEditor.minutes": "Every (minutes)",
+  "taskEditor.openChat": "Open chat",
+  "taskEditor.cancel": "Cancel",
+  "taskEditor.save": "Save",
+  "taskEditor.createIt": "Create",
+  "taskEditor.need.title": "Give the task a title.",
+  "taskEditor.need.instruction": "Write what Mahoraga should do.",
+  "taskEditor.need.workspace": "Choose a workspace.",
+  "taskEditor.need.anyWorkspace": "Open a folder in Mahoraga first. A task needs one to run in.",
+  "taskEditor.need.thread": "Choose a thread.",
+  "taskEditor.need.otherThread": "This thread already has a scheduled task. Choose another one.",
+  "taskEditor.need.dateTime": "Enter a full date and time.",
+  "taskEditor.need.laterTime": "This time has passed. Choose a later one.",
+  "taskEditor.need.time": "Enter a full time, hours and minutes.",
+  "taskEditor.need.day": "Choose at least one day.",
+  "taskEditor.need.minutes": "Enter a whole number of minutes, from 1 to {max} (one week).",
+  "scheduledTasks.whenTheyRun":
+    "Tasks run only while Mahoraga is open, not after you quit it. If a task was due meanwhile, it runs once, as soon as you open Mahoraga again.",
+  "endpointWindow.notDone": "The endpoint was not saved.",
+  "endpointWindow.begun":
+    "The endpoint is already being saved. This window closes when that is done.",
   "screenBar.working": "Using the screen…",
   "screenBar.open": "Show Mahoraga",
   "screenBar.stop": "Stop",
+  "screenBar.missedStop": "Not stopped. Press Stop again.",
   "stoppedScreen.why":
     "Freefall is not taking steps. Most likely someone stopped it, with Esc twice or its Stop button.",
   "stoppedScreen.reopen": "Reopen Freefall to continue",
@@ -156,10 +238,15 @@ export const en = {
   "stoppedScreen.open": "Freefall is open again. Tell the agent to go on.",
   "stoppedScreen.failed": "Freefall could not be reopened from here. Setup shows what it needs.",
   "stoppedScreen.setup": "Open setup",
+  "crashNotice.text":
+    "This window crashed and is back. What you had not sent may be missing: your last words, comments, or a message for a new thread.",
+  "crashNotice.dismiss": "Dismiss",
   "lostScreen.failed": "Freefall is not connected, so the agent cannot use your screen.",
   "lostScreen.stopped": "Freefall is closed, so the agent cannot use your screen.",
   "lostScreen.needs-permission":
     "Freefall is waiting for a permission from macOS, so the agent cannot use your screen.",
+  "lostScreen.unproven":
+    "Freefall is connected, but has not shown yet that it may use your screen, so the agent cannot use it.",
   "lostScreen.dismiss": "Dismiss",
   "secondarySurface.backToApp": "Back to app",
   "secondarySurface.sectionsLabel": "{title} sections",
@@ -188,7 +275,8 @@ export const en = {
     "Choose light, dark or system mode and a color preset.",
   "settings.section.notifications.description": "Choose which background events alert you.",
   "settings.section.shortcuts.description": "Shortcuts available across the app.",
-  "settings.section.providers.description": "Connect providers and manage auth for {workspace}.",
+  "settings.section.providers.description":
+    "Connect providers and manage sign-ins and API keys for {workspace}.",
   "settings.section.models.description":
     "Choose the default model and which models appear in pickers.",
   "settings.section.mcp.description":
@@ -251,22 +339,29 @@ export const en = {
   "settings.notifications.access.turnedOff": "Turned off",
   "settings.notifications.access.notEnabled": "Not enabled yet",
   "settings.notifications.access.unavailable": "Unavailable",
+  "settings.notifications.access.notKnown": "Not known",
   "settings.notifications.access.checking": "Checking…",
   "settings.notifications.access.descriptionGranted":
     "macOS will allow Mahoraga to show desktop notifications for background thread updates.",
   "settings.notifications.access.descriptionDenied":
     "macOS notifications are turned off for Mahoraga. Enable them in System Settings to receive background completion alerts.",
-  "settings.notifications.access.descriptionDefault":
-    "Mahoraga has not asked macOS for desktop notification access yet.",
+  "settings.notifications.access.descriptionDefault": "macOS has no answer from you yet.",
   "settings.notifications.access.descriptionUnsupported":
     "Desktop notifications are unavailable on this system.",
+  "settings.notifications.access.descriptionUnknown":
+    "Mahoraga could not find out from macOS whether it may show notifications.",
   "settings.notifications.access.descriptionChecking":
     "Checking whether macOS notifications are available for Mahoraga.",
   "settings.notifications.turnOn.title": "Turn on notifications",
   "settings.notifications.turnOn.descriptionAsk":
-    "Mahoraga asks macOS when active work first moves into the background. You can also ask now.",
+    "Mahoraga asks when work first goes on in the background. You can also ask now, and then answer in System Settings too.",
+  "settings.notifications.turnOn.descriptionAsked":
+    "Mahoraga has asked macOS and cannot ask again right now. If the question is gone, turn notifications on in System Settings.",
   "settings.notifications.turnOn.descriptionOpen":
     "macOS notifications are already turned off for Mahoraga. Open System Settings to enable them again.",
+  "settings.notifications.turnOn.descriptionUnknown":
+    "Check again, or see in System Settings whether they are on.",
+  "settings.notifications.turnOn.check": "Check again",
   "settings.notifications.turnOn.ask": "Ask macOS",
   "settings.notifications.turnOn.openSettings": "Open System Settings",
   "settings.notifications.groupInApp": "In-app alerts",
@@ -295,6 +390,7 @@ export const en = {
   "settings.shortcuts.send": "Send message, or queue it during a run",
   "settings.shortcuts.steer": "Steer the running agent",
   "settings.shortcuts.newLine": "New line",
+  "settings.shortcuts.stop": "Stop the running agent",
   "settings.shortcuts.toggleTerminal": "Toggle terminal",
   "settings.shortcuts.newTerminalTab": "New terminal tab",
   "settings.shortcuts.toggleReview": "Toggle review",
@@ -308,13 +404,13 @@ export const en = {
   "settings.thinking.high": "High",
   "settings.thinking.xhigh": "Extra High",
   "settings.thinking.max": "Max",
-  "settings.provider.status.oauth": "OAuth · connected",
+  "settings.provider.status.oauth": "Sign-in · connected",
   "settings.provider.status.authFile": "API key · connected",
   "settings.provider.status.env": "Environment variable · connected",
   "settings.provider.status.externalConnected": "Configured externally · connected",
   "settings.provider.status.configureExternally": "Configure externally",
-  "settings.provider.status.oauthOrApiKey": "OAuth or API key",
-  "settings.provider.status.oauthOnly": "OAuth",
+  "settings.provider.status.oauthOrApiKey": "Sign-in or API key",
+  "settings.provider.status.oauthOnly": "Sign-in",
   "settings.provider.status.apiKey": "API key",
   "settings.provider.status.builtIn": "Built in",
   "settings.provider.action.logout": "Logout",
@@ -334,7 +430,10 @@ export const en = {
   "setup.folder.choose": "Choose folder",
   "setup.folder.change": "Choose a different folder",
   "setup.model.title": "Connect a model",
-  "setup.model.body": "Paste a key from your AI provider. We try it before saving it.",
+  "setup.model.body":
+    "An API key is a secret code that lets Mahoraga use your AI account. Your provider may charge for usage. Paste your key below. We test it before saving it.",
+  "setup.model.getKey": "Get a key from {name}",
+  "setup.model.openKeyPageFailed": "Couldn’t open your browser. Try opening {url} yourself.",
   "setup.model.needsFolder": "Choose a folder in step 1 first.",
   "setup.model.provider": "Provider",
   "setup.model.key": "{name} API key",
@@ -391,6 +490,8 @@ export const en = {
     "Freefall is in practice mode: it shows what it would do, but never clicks or types. To let it act, pick a mode below.",
   "setup.screen.unconfirmed":
     "Freefall is connected, but has not said which mode it is in, so your chats may not be able to use the screen. If this stays, pick a mode below.",
+  "setup.screen.unproven":
+    "Freefall is connected, but has not shown yet that it may use your screen. Check that it is on for Screen Recording and Accessibility.",
   "setup.screen.mode": "Freefall’s mode",
   "setup.screen.mode.why":
     "Drive (recommended) uses your real mouse and keyboard; Esc twice stops it. Background leaves them to you, but does not work in every app.",
@@ -407,6 +508,33 @@ export const en = {
   "setup.screen.mode.drive": "Drive is on",
   "setup.screen.mode.background": "Background is on",
   "setup.screen.mode.guide": "Guide is on",
+  "setup.builtIn.body":
+    "Optional: you can chat without them. You turn each one on in System Settings, under the name in its row.",
+  "setup.builtIn.screenRecording": "Screen Recording",
+  "setup.builtIn.screenRecording.why": "See what is on your screen",
+  "setup.builtIn.appControl": "App control",
+  "setup.builtIn.appControl.why": "Click and type for you",
+  "setup.builtIn.state.on": "Allowed",
+  "setup.builtIn.state.all_apps": "Allowed",
+  "setup.builtIn.state.off": "Off",
+  "setup.builtIn.state.none": "Off",
+  "setup.builtIn.state.per_app": "Only some apps",
+  "setup.builtIn.state.unknown": "Not known",
+  "setup.builtIn.listedAs": "Listed as “{listedAs}”",
+  "setup.builtIn.commands":
+    "With this on, commands that run in Mahoraga can take pictures of your screen too, without asking.",
+  "setup.builtIn.how": "On macOS 27, press the button, and then:",
+  "setup.builtIn.how.find":
+    "In “System & App Protection Override”, press + and look under “Recently Requested”.",
+  "setup.builtIn.how.pick": "Pick “{listedAs}”.",
+  "setup.builtIn.how.choose":
+    "Choose “Bypass System Protections”, not “Choose Apps”: with a list, the windows for opening and saving files stay out of reach.",
+  "setup.builtIn.perApp":
+    "With “Choose Apps”, macOS lets it use only the apps on your list. Other apps refuse, and saving or opening files through a window will not work. To change that, choose “Bypass System Protections” for “{listedAs}” in System Settings.",
+  "setup.builtIn.refused":
+    "The screen driver did not start: it cannot confirm that Mahoraga is unchanged. Quit and reopen Mahoraga. If that does not help, install it again.",
+  "setup.builtIn.ask": "Allow {name}",
+  "setup.builtIn.settings": "Open {name} settings",
   "setup.level.drive":
     "Drive lets the agent run commands, edit files and control the screen. Mahoraga checks commands and tool names. It asks each time it recognises risks like deleting, publishing or sending, but can miss actions inside scripts. Pick a lower level for more checks.",
   "setup.level.apart":
@@ -445,12 +573,51 @@ export const en = {
   "permissionLevel.drive": "Drive",
   "permissionLevel.drive.description":
     "Also takes over your mouse and keyboard. Asks each time it recognises risky actions or changes to its own settings. It can miss actions inside scripts.",
+  "permissionLevel.drive.whole":
+    "Changes files, runs commands, and uses your apps, mouse and keyboard on its own. Still asks when it recognises risky actions, but can miss some inside scripts.",
+  "permissionLevel.now": "Permission level, {level}",
+  "permissionLevel.applies": "A change counts from the agent’s next step, in every chat.",
+  "permissionLevel.more": "More levels…",
+  "permissionLevel.toDrive.title": "Let the agent act on its own?",
+  "permissionLevel.toDrive.keep": "Keep {level}",
+  "permissionLevel.toDrive.confirm": "Turn on Drive",
   "modelRefused.signIn": "{provider} says your sign-in cannot use {model}.",
   "modelRefused.chatGptSignIn": "{provider} says your ChatGPT sign-in cannot use {model}.",
   "modelRefused.apiKey": "{provider} says your API key cannot use {model}.",
   "modelRefused.pickAnother": "Choose another model below.",
   "modelRefused.switch": "Switch to {model}",
   "modelRefused.switchAndResend": "Switch to {model} and send again",
+  "modelFailure.noKey": "{provider} has no key or sign-in here yet. Add one in Providers.",
+  "modelFailure.keyRefused":
+    "{provider} did not accept your key or sign-in. Check it in Providers.",
+  "modelFailure.signInFailed":
+    "{provider} could not renew your sign-in. Sign in again in Providers.",
+  "modelFailure.notAllowed": "{provider} did not allow this request. Check your account there.",
+  "modelFailure.noCredit":
+    "{provider} says your credit or spending limit is used up. Check your account there.",
+  "modelFailure.limitReached":
+    "{provider} says you have reached your usage limit for now. Wait until it resets, or choose another model.",
+  "modelFailure.tooManyRequests":
+    "{provider} got too many requests in a short time and needs a moment.",
+  "modelFailure.serverFailed": "{provider} has a problem right now and could not answer.",
+  "modelFailure.notReached": "{provider} could not be reached. Check your internet connection.",
+  "modelFailure.timedOut": "{provider} did not answer in time.",
+  "modelFailure.brokeOff": "{provider} was cut off before the answer was complete.",
+  "modelFailure.modelMissing":
+    "{provider} says your account cannot use this model. Choose another one.",
+  "modelFailure.tooLarge":
+    "{provider} says this thread is too large for the model. Start a new one, or choose another model.",
+  "modelFailure.declined": "{provider} declined to answer this message. Say it in other words.",
+  "modelFailure.unknown": "No answer came, for a reason that Mahoraga does not recognize.",
+  "modelFailure.retrying": "Mahoraga is trying again by itself…",
+  "modelFailure.stepsDone":
+    "The agent had already begun steps for your message, so it is not sent again. Write what should happen next.",
+  "modelFailure.writeAgain": "To try again, write your message once more.",
+  "modelFailure.openProviders": "Open Providers",
+  "modelFailure.details": "Details",
+  "waitingAttachments.noRoom":
+    "No room in this message for these pictures. They join when it is sent or when you remove others.",
+  "waitingAttachments.remove": "Remove {name}",
   "models.notOffered.title": "Not available to you",
   "models.notOffered.description":
     "The provider does not let your current sign-in or key use these. Connect it again to check afresh.",

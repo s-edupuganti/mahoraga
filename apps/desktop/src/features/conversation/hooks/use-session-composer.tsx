@@ -5,16 +5,20 @@ import {
   type KeyboardEvent,
   type MutableRefObject,
   type SetStateAction,
+  useRef,
   useState,
 } from "react";
 import {
   type ComposerImageAttachment,
   type DesktopAppState,
   type SessionRecord,
+  type WorkspaceRecord,
+  type WorkspaceSessionTarget,
 } from "../../../../contracts/desktop-state";
 import type { ClipboardImageRead } from "../../../../contracts/composer-attachments";
 import { updateSnapshot } from "../../../app/desktop-app-state";
 import {
+  ADDED_TOO_LATE,
   extractFilesFromDataTransfer,
   extractImageFilesFromClipboardData,
   handleClipboardImageShortcut,
@@ -23,20 +27,24 @@ import {
 import { parseTreeComposerCommand } from "../composer-commands";
 import { formatAnnotatedPrompt } from "../annotations/annotation-prompt";
 import type { TranscriptAnnotations } from "../annotations/use-transcript-annotations";
-import type { PiDesktopApi } from "../../../../contracts/ipc";
+import type { PiDesktopApi, RunTarget } from "../../../../contracts/ipc";
 
 interface UseSessionComposerParams {
   readonly api: PiDesktopApi | undefined;
   readonly snapshot: DesktopAppState | null;
   readonly setSnapshot: Dispatch<SetStateAction<DesktopAppState | null>>;
+  readonly selectedWorkspace: WorkspaceRecord | undefined;
   readonly selectedSession: SessionRecord | undefined;
   readonly composerDraft: string;
   readonly setComposerDraft: Dispatch<SetStateAction<string>>;
   readonly composerDraftRef: MutableRefObject<string>;
+  /** What to show in the box, by the text that was sent, if that comes back. */
+  readonly sentAsRef: MutableRefObject<Map<string, () => string>>;
   /** Sends a debounced draft write now, so it cannot land after a host action that replaces the draft. */
   readonly flushComposerDraft: () => void;
   readonly composerRef: MutableRefObject<HTMLTextAreaElement | null>;
   readonly requiresModelSelection: boolean;
+  readonly jumpToLatest: () => void;
   readonly openTreeModal: () => void;
   readonly handleMentionKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   readonly handleSlashKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
@@ -53,13 +61,16 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     api,
     snapshot,
     setSnapshot,
+    selectedWorkspace,
     selectedSession,
     composerDraft,
     setComposerDraft,
     composerDraftRef,
+    sentAsRef,
     flushComposerDraft,
     composerRef,
     requiresModelSelection,
+    jumpToLatest,
     openTreeModal,
     handleMentionKeyDown,
     handleSlashKeyDown,
@@ -74,6 +85,8 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   // whole agent turn finishes; a blanket flag hid every attachment added mid-run.
   const [submittedAttachmentIds, setSubmittedAttachmentIds] =
     useState<ReadonlySet<string>>(EMPTY_ID_SET);
+  const shownSessionIdRef = useRef(selectedSession?.id);
+  shownSessionIdRef.current = selectedSession?.id;
   const snapshotAttachments = snapshot?.composerAttachments ?? [];
   const composerAttachments =
     submittedAttachmentIds.size === 0
@@ -85,15 +98,33 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     setSubmittedAttachmentIds((current) => (current === submittedIds ? EMPTY_ID_SET : current));
   };
 
+  /** The thread that this page shows. Main may have moved the window to another one already. */
+  const shown: WorkspaceSessionTarget | null =
+    selectedWorkspace && selectedSession
+      ? { workspaceId: selectedWorkspace.id, sessionId: selectedSession.id }
+      : null;
+  const stopTarget: RunTarget | null =
+    shown && selectedSession?.status === "running"
+      ? { ...shown, runId: selectedSession.runId }
+      : null;
   const stopCurrentRun = () => {
-    if (!api || selectedSession?.status !== "running") return;
-    void updateSnapshot(setSnapshot, () => api.cancelCurrentRun()).catch((error: unknown) => {
-      console.error("[renderer] cancelCurrentRun failed", error);
-    });
+    if (!api || !stopTarget) return;
+    void updateSnapshot(setSnapshot, () => api.cancelCurrentRun(stopTarget)).catch(
+      (error: unknown) => {
+        console.error("[renderer] cancelCurrentRun failed", error);
+      },
+    );
   };
 
+  // Counted, as a picture can be sent without a word: then the text in the box stays the same.
+  const [sentCount, setSentCount] = useState(0);
+  const boxMessage = `${snapshot?.editingQueuedMessageId ?? ""}:${sentCount}`;
+
+  // The waiting message whose change was just sent. What is sent before the answer is a new one.
+  const changedMessageIdRef = useRef<string | undefined>(undefined);
+
   const submitComposerDraft = (options: { readonly deliverAs?: "steer" | "followUp" } = {}) => {
-    if (!api || !selectedSession) {
+    if (!api || !shown || !selectedSession) {
       return;
     }
 
@@ -101,11 +132,6 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       composerDraft.trim().length > 0 ||
       composerAttachments.length > 0 ||
       annotations.list.length > 0;
-    if (selectedSession.status === "running" && !hasComposerInput) {
-      stopCurrentRun();
-      return;
-    }
-
     if (!hasComposerInput) {
       return;
     }
@@ -137,43 +163,52 @@ export function useSessionComposer(params: UseSessionComposerParams) {
       ? formatAnnotatedPrompt(sentAnnotations.taken, previousDraft)
       : previousDraft;
     setComposerDraft("");
+    setSentCount((count) => count + 1);
+    // Who sends wants to see it arrive, also when they have read further up.
+    jumpToLatest();
+    if (text !== previousDraft) {
+      // If it comes back, its annotations do so as such, and not as a part of the text.
+      sentAsRef.current.set(text, () => {
+        sentAnnotations?.undo();
+        return previousDraft;
+      });
+    }
     const submittedIds = new Set(composerAttachments.map((attachment) => attachment.id));
     if (submittedIds.size > 0) {
       setSubmittedAttachmentIds(submittedIds);
     }
-    void (async () => {
-      const nextState = await updateSnapshot(setSnapshot, () =>
-        api.submitComposer(
-          text,
-          selectedSession.status === "running"
-            ? { deliverAs: options.deliverAs ?? "followUp" }
-            : undefined,
-        ),
-      );
-      // A failed send hands the text back as the draft; give back the annotations and the
-      // typed text rather than their formatted blocks.
-      const returnedToComposer = sentAnnotations?.taken.length && nextState.composerDraft === text;
-      if (returnedToComposer) sentAnnotations.undo();
-      // Only apply the resolved draft if the user hasn't typed into the composer during the
-      // in-flight submit; otherwise their new input would be clobbered.
-      if (composerDraftRef.current === "") {
-        setComposerDraft(returnedToComposer ? previousDraft : nextState.composerDraft);
-      }
+    const shownEdit = snapshot?.editingQueuedMessageId;
+    const editing = shownEdit === changedMessageIdRef.current ? undefined : shownEdit;
+    if (editing) changedMessageIdRef.current = editing;
+    const answered = () => {
+      if (editing) changedMessageIdRef.current = undefined;
       clearSubmittedAttachmentIds(submittedIds);
+    };
+    void (async () => {
+      const { notSent } = await updateSnapshot(setSnapshot, () =>
+        api.submitComposer(shown, text, {
+          editing,
+          ...(selectedSession.status === "running"
+            ? { deliverAs: options.deliverAs ?? "followUp" }
+            : {}),
+        }),
+      );
+      if (!notSent) sentAsRef.current.delete(text);
+      answered();
     })().catch(() => {
       if (composerDraftRef.current === "") {
         setComposerDraft(previousDraft);
       }
       sentAnnotations?.undo();
-      clearSubmittedAttachmentIds(submittedIds);
+      answered();
     });
   };
 
   const handlePickAttachments = () => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
-    void updateSnapshot(setSnapshot, () => api.pickComposerAttachments()).catch(
+    void updateSnapshot(setSnapshot, () => api.pickComposerAttachments(shown)).catch(
       (error: unknown) => {
         console.error("[renderer] pickComposerAttachments failed", error);
       },
@@ -181,10 +216,10 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   const handleRemoveAttachment = (attachmentId: string) => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
-    void updateSnapshot(setSnapshot, () => api.removeComposerAttachment(attachmentId)).catch(
+    void updateSnapshot(setSnapshot, () => api.removeComposerAttachment(shown, attachmentId)).catch(
       (error: unknown) => {
         console.error("[renderer] removeComposerAttachment failed", error);
       },
@@ -192,11 +227,11 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   const handleEditQueuedMessage = (messageId: string) => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
     flushComposerDraft();
-    void updateSnapshot(setSnapshot, () => api.editQueuedComposerMessage(messageId, composerDraft))
+    void updateSnapshot(setSnapshot, () => api.editQueuedComposerMessage(shown, messageId))
       .then(() => {
         composerRef.current?.focus();
       })
@@ -206,11 +241,11 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   const handleCancelQueuedEdit = () => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
     flushComposerDraft();
-    void updateSnapshot(setSnapshot, () => api.cancelQueuedComposerEdit())
+    void updateSnapshot(setSnapshot, () => api.cancelQueuedComposerEdit(shown))
       .then(() => {
         composerRef.current?.focus();
       })
@@ -220,11 +255,11 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   const handleRemoveQueuedMessage = (messageId: string) => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
     flushComposerDraft();
-    void updateSnapshot(setSnapshot, () => api.removeQueuedComposerMessage(messageId)).catch(
+    void updateSnapshot(setSnapshot, () => api.removeQueuedComposerMessage(shown, messageId)).catch(
       (error: unknown) => {
         console.error("[renderer] removeQueuedComposerMessage failed", error);
       },
@@ -232,10 +267,10 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   const handleSteerQueuedMessage = (messageId: string) => {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
-    void updateSnapshot(setSnapshot, () => api.steerQueuedComposerMessage(messageId)).catch(
+    void updateSnapshot(setSnapshot, () => api.steerQueuedComposerMessage(shown, messageId)).catch(
       (error: unknown) => {
         console.error("[renderer] steerQueuedComposerMessage failed", error);
       },
@@ -267,7 +302,7 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   async function addAttachmentsToSessionComposer(files: File[]) {
-    if (!api) {
+    if (!api || !shown) {
       return;
     }
     const valid = await readComposerAttachmentsFromFiles(
@@ -277,7 +312,9 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     if (valid.length === 0) {
       return;
     }
-    void updateSnapshot(setSnapshot, () => api.addComposerAttachments(valid)).catch(
+    // Nobody would see them land in a thread that is not shown any more.
+    if (shownSessionIdRef.current !== shown.sessionId) throw new Error(ADDED_TOO_LATE);
+    void updateSnapshot(setSnapshot, () => api.addComposerAttachments(shown, valid)).catch(
       (error: unknown) => {
         console.error("[renderer] addComposerAttachments failed", error);
       },
@@ -321,11 +358,11 @@ export function useSessionComposer(params: UseSessionComposerParams) {
     }
     const activeElement = document.activeElement;
     if (activeElement === composerRef.current) {
-      if (!api) {
+      if (!api || !shown) {
         return;
       }
       void updateSnapshot(setSnapshot, () =>
-        api.addComposerAttachments([clipboardImage.attachment]),
+        api.addComposerAttachments(shown, [clipboardImage.attachment]),
       ).catch((error: unknown) => {
         console.error("[renderer] addComposerAttachments failed", error);
       });
@@ -343,11 +380,11 @@ export function useSessionComposer(params: UseSessionComposerParams) {
         event,
         api?.readClipboardImage,
         (clipboardImage) => {
-          if (!api) {
+          if (!api || !shown) {
             return;
           }
           void updateSnapshot(setSnapshot, () =>
-            api.addComposerAttachments([clipboardImage]),
+            api.addComposerAttachments(shown, [clipboardImage]),
           ).catch((error: unknown) => {
             console.error("[renderer] addComposerAttachments failed", error);
           });
@@ -397,8 +434,10 @@ export function useSessionComposer(params: UseSessionComposerParams) {
   };
 
   return {
+    boxMessage,
     composerAttachments,
     submitComposerDraft,
+    stopTarget,
     stopCurrentRun,
     handlePickAttachments,
     handleRemoveAttachment,

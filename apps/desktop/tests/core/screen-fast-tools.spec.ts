@@ -360,7 +360,11 @@ test("stopping the run stops the screen task it was waiting for", async () => {
     await createNamedThread(window, "Stopped thread");
     await send(window, "Wait");
     await expect.poll(app.log).toMatch(/ step\.finished .*freefall_task_status/);
-    await window.getByTestId("screen-bar").getByRole("button", { name: "Stop" }).click();
+    // Exact, as the bar also names the thread.
+    await window
+      .getByTestId("screen-bar")
+      .getByRole("button", { name: "Stop", exact: true })
+      .click();
     await expect.poll(() => existsSync(join(app.markers, "stopped.txt"))).toBe(true);
     await expect(window.getByTestId("screen-bar")).toHaveCount(0);
     await expect(labels(window).first().locator(".timeline-tool__meta-inline")).toHaveText(
@@ -391,8 +395,8 @@ test("at the look level a refused inner step reads as not done, and is not looke
     await expect(window.getByTestId("extension-dialog")).toHaveCount(0);
     await expectRows(window, [
       ["Looked at the screen", "done"],
-      ["Not done: click 10 20; click 30 40; click 50 60", "stopped"],
-      ["Screen step: click 10 20; click 30 40; click 50 60", "failed"],
+      ["Not done: click 10 20; click 30 40; click 50 60", "You said no"],
+      ["Screen step: click 10 20; click 30 40; click 50 60", "You said no"],
     ]);
     await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 1");
     await window.screenshot({ path: join(ARTIFACTS, "refused.png") });
@@ -419,7 +423,10 @@ test("at the point level pointing asks nothing in drive mode, and the click afte
     await send(window, "Show me");
     const dialog = window.getByTestId("extension-dialog");
     await expect(window.getByRole("dialog", { name: "Allow this screen step?" })).toBeVisible();
-    await expect(dialog).toContainText("“click 10 20” needs the drive level and you are at point.");
+    await expect(dialog).toContainText(
+      "The step below needs the drive level and you are at point.",
+    );
+    await expect(dialog.locator(".extension-dialog__step code")).toHaveText("click 10 20");
     const pointed = `Pointed: ${show.join("; ")}`;
     await expect(labels(window).locator(".timeline-tool__label")).toHaveText([
       "Looked at the screen",
@@ -438,7 +445,7 @@ test("at the point level pointing asks nothing in drive mode, and the click afte
       [pointed, "done"],
       [pointed, "done"],
       ["Looked at the screen", "done"],
-      ["Screen step: click 10 20", "failed"],
+      ["Screen step: click 10 20", "You said no"],
     ]);
     await expect(labels(window).locator("[data-undo-mark]")).toHaveCount(0);
     await expect(window.getByTestId("thread-surface-counts")).toHaveText("screen 3");
@@ -450,7 +457,7 @@ test("at the point level pointing asks nothing in drive mode, and the click afte
   }
 });
 
-test("an oversized screen_do shows one stopped row and returns the reason without sending input", async () => {
+test("an oversized screen_do shows one row that was not run and returns the reason without sending input", async () => {
   const lines = [
     'type "a"',
     "press tab",
@@ -470,7 +477,10 @@ test("an oversized screen_do shows one stopped row and returns the reason withou
     await expect(labels(window)).toHaveCount(1);
     await expect(window.getByTestId("thread-surface-counts")).toHaveCount(0);
     await expect(labels(window).locator(".timeline-tool__label")).toContainText("Not done");
-    await expect(labels(window).locator(".timeline-tool__meta-inline")).toContainText("stopped");
+    await expect(labels(window).locator(".timeline-tool__meta-inline")).toContainText("Not run");
+    await expect(labels(window).locator(".timeline-tool__detail")).toHaveText(
+      /^The batch has \d+ lines including waits\.$/,
+    );
     const last = app.requestsFor("Check batch size").at(-1);
     expect(last && newestTurn(last).results.at(-1)?.content).toContain("none ran");
     expect(await app.log()).not.toMatch(/ step\.finished .*freefall_(act|observe) /);

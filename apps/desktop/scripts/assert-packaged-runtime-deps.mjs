@@ -7,6 +7,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
+import { driverArchive } from "./build-screen-helper.mjs";
+import { assertFuses } from "./electron-fuses.mjs";
+import { assertPackedScreenHelper } from "./packed-screen-helper.mjs";
 
 const requiredPackages = [
   // Keep packaging-sensitive runtime transitive deps explicit; electron-builder
@@ -178,6 +181,21 @@ if (notificationHelperPath && !existsSync(notificationHelperPath)) {
   throw new Error(`Packaged app is missing notification helper: ${notificationHelperPath}`);
 }
 
+if (packagePlatform === "darwin") {
+  await assertPackedScreenHelper(
+    path.join(
+      releaseDir,
+      "mac-arm64",
+      "Mahoraga.app",
+      "Contents",
+      "Helpers",
+      "Mahoraga Screen.app",
+    ),
+    await driverArchive(),
+  );
+}
+await assertFuses(resolveAppPath(asarPath, packagePlatform), packagePlatform);
+
 const extractedDir = mkdtempSync(path.join(tmpdir(), "pi-gui-packaged-runtime-"));
 let cleanupError;
 try {
@@ -246,6 +264,12 @@ function resolveAsarPath(releaseDir, packagePlatform) {
   }
 
   throw new Error(`Unsupported packaged runtime dependency target: ${packagePlatform}`);
+}
+
+function resolveAppPath(asarPath, packagePlatform) {
+  const appDir = path.resolve(asarPath, "..", "..");
+  if (packagePlatform === "darwin") return path.dirname(appDir);
+  return path.join(appDir, packagePlatform === "win32" ? "pi-gui.exe" : "pi-gui");
 }
 
 function verifyRequiredPackages(extractedDir) {

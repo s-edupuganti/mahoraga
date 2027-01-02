@@ -8,7 +8,7 @@ export function extensionSourceSummary(extension: RuntimeExtensionRecord): strin
 }
 
 export const PI_GUI_TOOLS_LABEL = "Mahoraga tools";
-export const PI_ADDONS_LABEL = "Built into pi";
+export const PI_ADDONS_LABEL = "Built in";
 
 /** Extensions pi-gui itself adds to every session; switched on and off app-wide. */
 export function isPiGuiBuiltinExtension(extension: RuntimeExtensionRecord): boolean {

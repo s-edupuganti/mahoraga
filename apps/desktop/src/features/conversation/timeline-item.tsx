@@ -1,7 +1,8 @@
 import { useMemo, useRef } from "react";
-import type {
-  SessionTranscriptCustomMessage,
-  SessionTranscriptMessage,
+import {
+  STOPPED_ANSWER,
+  type SessionTranscriptCustomMessage,
+  type SessionTranscriptMessage,
 } from "@pi-gui/session-driver";
 import type {
   DisplayTimelineItem,
@@ -13,11 +14,17 @@ import type {
 } from "../../../contracts/timeline-types";
 import type { ScheduledTaskOrigin } from "../../../contracts/scheduled-tasks";
 import { parseCrossProjectMessage } from "../../../contracts/thread-message";
-import { foundFreefallStopped, screenOutcomeOf } from "../../../contracts/screen-outcome";
+import { type HeldStep, heldStepOf } from "../../../contracts/held-step";
+import {
+  foundFreefallStopped,
+  freefallStepOf,
+  screenOutcomeOf,
+} from "../../../contracts/screen-outcome";
 import { screenRefusalWords, screenRowWords } from "../../../contracts/screen-words";
-import { extensionToolRowLabel } from "../../../contracts/tool-labels";
+import { extensionToolRowLabel, isUnreported } from "../../../contracts/tool-labels";
 import { surfaceOf } from "../../../contracts/tool-surface";
 import { undoMarkOf } from "../../../contracts/undo-mark";
+import { type Translate, useTranslation } from "../../i18n";
 import { useExtensionToolLabel } from "../extensions/extension-tool-labels";
 import { LoadingWheel } from "../../ui/loading-wheel";
 import {
@@ -30,6 +37,7 @@ import { SentAnnotations } from "./annotations/sent-annotations";
 import { ExtensionCardItem, type RunExtensionAction } from "./extension-card";
 import { ImageAttachmentThumb } from "./image-attachment-thumb";
 import { MessageMarkdown } from "./message-markdown";
+import { failureReason, ModelFailureRow } from "./model-failure";
 import { RunningLabel } from "./running-label";
 import { StoppedScreenNotice } from "./stopped-screen-notice";
 import { stringifyToolValue, toolOutputImages } from "./tool-output-images";
@@ -53,7 +61,6 @@ export function TimelineItem({
   expandedToolCallIds,
   onToggleToolCall,
   onViewFileInDiff,
-  sourceMessageIndex,
   onForkFromMessage,
   onOpenTurnChange,
   scheduledOrigin,
@@ -67,8 +74,7 @@ export function TimelineItem({
   readonly expandedToolCallIds?: ReadonlySet<string>;
   readonly onToggleToolCall?: (callId: string) => void;
   readonly onViewFileInDiff?: (path: string) => void;
-  readonly sourceMessageIndex?: number;
-  readonly onForkFromMessage?: (messageIndex: number, preview?: string) => void;
+  readonly onForkFromMessage?: (messageId: string | undefined, preview: string) => void;
   readonly onOpenTurnChange?: OpenTurnChange;
   readonly scheduledOrigin?: ScheduledTaskOrigin;
   readonly workspacePath?: string;
@@ -88,7 +94,6 @@ export function TimelineItem({
       return (
         <TimelineMessage
           item={item}
-          sourceMessageIndex={sourceMessageIndex}
           onForkFromMessage={onForkFromMessage}
           onOpenWorkspaceFileLine={onOpenWorkspaceFileLine}
           scheduledOrigin={scheduledOrigin}
@@ -97,8 +102,14 @@ export function TimelineItem({
           onOpenAnnotation={onOpenAnnotation}
         />
       );
-    case "activity":
-      return <TimelineActivityItem item={item} />;
+    case "activity": {
+      const reason = failureReason(item);
+      return reason ? (
+        <ModelFailureRow item={item} reason={reason} />
+      ) : (
+        <TimelineActivityItem item={item} />
+      );
+    }
     case "tool":
       return (
         <TimelineToolCallItem
@@ -111,7 +122,11 @@ export function TimelineItem({
     case "summary":
       return <TimelineSummaryItem item={item} />;
     case "custom":
-      return <TimelineCustomMessage item={item} />;
+      return item.customType === STOPPED_ANSWER ? (
+        <StoppedAnswer />
+      ) : (
+        <TimelineCustomMessage item={item} />
+      );
     case "card":
       return <ExtensionCardItem card={item.card} onAction={onExtensionAction} />;
     default:
@@ -122,6 +137,15 @@ export function TimelineItem({
 function unhandledTimelineItem(item: never): null {
   console.warn("[timeline] unhandled item kind", item);
   return null;
+}
+
+function StoppedAnswer() {
+  const { t } = useTranslation();
+  return (
+    <p className="timeline-stopped-answer" data-testid="timeline-stopped-answer">
+      {t("timeline.stoppedAnswer")}
+    </p>
+  );
 }
 
 /** An extension message, drawn like terminal pi: its customType labels the markdown. */
@@ -136,7 +160,6 @@ function TimelineCustomMessage({ item }: { readonly item: SessionTranscriptCusto
 
 function TimelineMessage({
   item,
-  sourceMessageIndex,
   onForkFromMessage,
   scheduledOrigin,
   workspacePath,
@@ -145,8 +168,7 @@ function TimelineMessage({
   onOpenAnnotation,
 }: {
   readonly item: SessionTranscriptMessage;
-  readonly sourceMessageIndex?: number;
-  readonly onForkFromMessage?: (messageIndex: number, preview?: string) => void;
+  readonly onForkFromMessage?: (messageId: string | undefined, preview: string) => void;
   readonly scheduledOrigin?: ScheduledTaskOrigin;
   readonly workspacePath?: string;
   readonly onOpenWorkspaceFileLine?: (target: WorkspaceFileLine) => void;
@@ -235,7 +257,6 @@ function TimelineMessage({
 
   // The row stays while a run streams (Fork is disabled then), so the transcript never
   // shifts by the row's height when a run starts or ends.
-  const forkable = sourceMessageIndex !== undefined;
   return (
     <article className="timeline-item timeline-item--assistant" ref={articleRef}>
       <MessageMarkdown
@@ -244,26 +265,24 @@ function TimelineMessage({
         text={item.text}
         workspacePath={workspacePath}
       />
-      {forkable ? (
-        <div className="timeline-item__actions">
-          <button
-            type="button"
-            className="timeline-item__action"
-            title={
-              onForkFromMessage
-                ? "Fork conversation from this point"
-                : "Fork is available when the run finishes"
-            }
-            aria-label="Fork conversation from this point"
-            data-testid="fork-from-message"
-            disabled={!onForkFromMessage}
-            onClick={() => onForkFromMessage?.(sourceMessageIndex, item.text)}
-          >
-            <ForkIcon />
-            <span className="timeline-item__action-label">Fork</span>
-          </button>
-        </div>
-      ) : null}
+      <div className="timeline-item__actions">
+        <button
+          type="button"
+          className="timeline-item__action"
+          title={
+            onForkFromMessage
+              ? "Fork conversation from this point"
+              : "Fork is available when the run finishes"
+          }
+          aria-label="Fork conversation from this point"
+          data-testid="fork-from-message"
+          disabled={!onForkFromMessage}
+          onClick={() => onForkFromMessage?.(item.sourceMessageId, item.text)}
+        >
+          <ForkIcon />
+          <span className="timeline-item__action-label">Fork</span>
+        </button>
+      </div>
       {markers}
     </article>
   );
@@ -300,8 +319,17 @@ function TimelineToolCallItem({
   const screenOutcome = screenOutcomeOf(item);
   const status = screenOutcome === "failed" ? "error" : item.status;
   const stoppedShort = screenOutcome === "stopped" || screenOutcome === "partly";
-  const screenStatus =
-    screenOutcome === "unclear" ? "unclear" : stoppedShort ? "stopped" : undefined;
+  const { t } = useTranslation();
+  const unreported = isUnreported(item.output);
+  const step = freefallStepOf(item);
+  const held = step.status === "error" ? heldStepOf(step.output) : undefined;
+  const otherStatus = held
+    ? heldLabel(t, held)
+    : unreported || screenOutcome === "unclear"
+      ? "unclear"
+      : stoppedShort
+        ? "stopped"
+        : undefined;
   const compactLabel =
     screenWords ??
     (extensionLabel === undefined
@@ -310,10 +338,13 @@ function TimelineToolCallItem({
   const filePath = writeTool ? extractFilename(item.input) || undefined : undefined;
   const diffLanguage = diffText && filePath ? extensionToLanguage(filePath) : undefined;
   const practised = screenOutcome === "practised";
-  const inlineDetail =
-    status === "error"
-      ? (screenRefusalWords(item) ?? (item.status === "error" ? item.detail : undefined))
-      : undefined;
+  const inlineDetail = unreported
+    ? t("timeline.unreportedStep")
+    : held
+      ? held.kind === "not-run" && upperFirst(held.because)
+      : status === "error"
+        ? (screenRefusalWords(item) ?? (item.status === "error" ? item.detail : undefined))
+        : undefined;
   const images = toolOutputImages(item.output);
   const surface = surfaceOf(item.toolName);
   const undoMark = useMemo(() => undoMarkOf(item), [item]);
@@ -326,7 +357,10 @@ function TimelineToolCallItem({
   };
 
   return (
-    <article className={`timeline-tool timeline-tool--${status}`} data-surface={surface}>
+    <article
+      className={`timeline-tool timeline-tool--${held ? "held" : otherStatus === "unclear" ? "unclear" : status}`}
+      data-surface={surface}
+    >
       <div className="timeline-tool__header-row">
         <span className="timeline-tool__glyph" aria-hidden="true">
           {extensionLabel === undefined || diffText ? toolGlyph(item.toolName) : <SparkIcon />}
@@ -360,12 +394,12 @@ function TimelineToolCallItem({
                 cannot be undone<span className="sr-only">({undoMark})</span>
               </span>
             ) : null}
-            {screenStatus !== undefined || practised ? null : (
+            {otherStatus !== undefined || practised ? null : (
               <span className="timeline-tool__status-pip" aria-hidden="true" />
             )}
             {practised
               ? null
-              : `${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${screenStatus ?? statusLabel(status)}`}
+              : `${screenWords === undefined ? `${item.toolName} \u00b7 ` : ""}${otherStatus ?? statusLabel(status)}`}
           </span>
         </button>
         {filePath && onViewFileInDiff ? (
@@ -480,6 +514,14 @@ function formatToolContent(input: unknown, output: unknown): string {
   }
   return parts.join("\n\n");
 }
+
+function heldLabel(t: Translate, held: HeldStep): string {
+  return held.kind === "level"
+    ? t("timeline.held.level", { level: t(`permissionLevel.${held.level}`) })
+    : t(`timeline.held.${held.kind}`);
+}
+
+const upperFirst = (words: string) => words.charAt(0).toUpperCase() + words.slice(1);
 
 function statusLabel(status: "running" | "success" | "error") {
   if (status === "running") return "running";

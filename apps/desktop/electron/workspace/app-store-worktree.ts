@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import type { WorktreeCatalogEntry } from "@pi-gui/catalogs";
-import type { WorkspaceRef } from "@pi-gui/session-driver";
+import { isMessageSent, type WorkspaceRef } from "@pi-gui/session-driver";
 import type {
   CreateWorktreeInput,
   DesktopAppState,
@@ -12,6 +12,7 @@ import type {
 } from "../../contracts/desktop-state";
 import type { CreateWorktreeOptions } from "../platform/worktrees/worktree-manager";
 import type { WorkspaceOwnerHost } from "./app-store-workspace";
+import { toSessionAttachments } from "../application/app-store-utils";
 import { NEW_THREAD_PLACEHOLDER_TITLE } from "../conversation/thread-title-constants";
 
 /* ── Public methods ─────────────────────────────────────── */
@@ -87,9 +88,9 @@ export async function removeWorktree(
     return store.refreshState({
       selectedWorkspaceId,
       selectedSessionId,
-      composerDraft: "",
       clearLastError: true,
       refreshWorktrees: false,
+      deletedWorkspaceId: worktree?.path,
     });
   });
 }
@@ -191,14 +192,27 @@ export async function startThread(
     // Fire message in background — assistantDelta events flow through
     // handleSessionEvent → emit() and update React while on the thread view
     if (prompt || attachments.length > 0) {
+      const sendIsOver = input.draftId
+        ? store.markNewThreadSent(input.draftId, session.ref, {
+            text: prompt,
+            attachments: toSessionAttachments(attachments),
+          })
+        : undefined;
       void store
-        .sendMessageToSession(session.ref, prompt, attachments, {
-          rollbackOptimisticMessageOnError: false,
+        .sendMessageToSession(session.ref, prompt, attachments)
+        .finally(sendIsOver)
+        .catch(async (error: unknown) => {
+          if (isMessageSent(error)) await store.withError(error);
+          else
+            await store.returnFirstMessage(
+              session.ref,
+              { text: prompt, attachments },
+              input.draftId,
+              error,
+            );
         })
-        .catch((error) => {
-          void store.withError(error).catch((error: unknown) => {
-            console.error("[app-store-worktree] withError failed", error);
-          });
+        .catch((error: unknown) => {
+          console.error("[app-store-worktree] telling of a failed first message failed", error);
         });
     }
     if (prompt) {
@@ -239,10 +253,21 @@ export async function forkThread(
       ...(input.userMessageIndex !== undefined ? { userMessageIndex: input.userMessageIndex } : {}),
       ...(input.position ? { position: input.position } : {}),
     };
-    await store.driver.validateForkSession(sourceRef, {
-      targetWorkspace: sourceWorkspace,
-      ...forkOptions,
-    });
+    try {
+      await store.driver.validateForkSession(sourceRef, {
+        targetWorkspace: sourceWorkspace,
+        ...forkOptions,
+      });
+    } catch (error) {
+      // The window can still show the chat as it was before another program changed it. It is read
+      // anew, so that a person can choose again. A run that began meanwhile shows what it does itself.
+      if (store.sessionFromState(sourceRef)?.status !== "running") {
+        await store.reloadTranscriptFromDriver(sourceRef).catch((reloadError: unknown) => {
+          console.error("[app-store-worktree] the chat could not be read anew", reloadError);
+        });
+      }
+      throw error;
+    }
 
     let targetWorkspace = sourceWorkspace;
     let rollbackWorktree: (() => Promise<void>) | undefined;

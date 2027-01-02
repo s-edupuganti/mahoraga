@@ -11,6 +11,7 @@ import type {
 import { RefreshIcon, SearchIcon } from "../../ui/icons";
 import { extensionScopeLabel } from "./extension-display";
 import { ExtensionsTab } from "./extensions-view";
+import { ResourceEmptyState } from "./resource-list";
 import { SkillsTab } from "./skills-view";
 
 export type CustomizeTab = "skills" | "extensions";
@@ -104,7 +105,7 @@ export function CustomizePage({
           <div>
             <h1 className="view-header__title">Skills and extensions</h1>
             <p className="view-header__body">
-              Reusable workflows and runtime add-ons pi loads for{" "}
+              Reusable workflows and add-ons Mahoraga loads for{" "}
               {workspace?.name ?? "this workspace"}.
             </p>
           </div>
@@ -177,12 +178,10 @@ export function CustomizePage({
           role="tabpanel"
         >
           {!workspace ? (
-            <div className="settings-group resource-empty">
-              <div className="resource-empty__title">Open a folder first</div>
-              <p className="resource-empty__body">
-                Skills and extensions are discovered per workspace, plus your user folders.
-              </p>
-            </div>
+            <ResourceEmptyState
+              body="Skills and extensions are discovered per workspace, plus your user folders."
+              title="Open a folder first"
+            />
           ) : tab === "skills" ? (
             <SkillsTab
               searching={normalizedQuery.length > 0}

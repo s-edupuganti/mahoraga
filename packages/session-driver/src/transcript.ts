@@ -1,4 +1,5 @@
 import type { ExtensionAction } from "./extension-actions.js";
+import type { ModelFailure } from "./model-failure.js";
 
 export interface SessionTranscriptImageAttachment {
   readonly kind: "image";
@@ -38,8 +39,8 @@ export interface SessionTranscriptToolCall {
   /** The call whose tool made this one, as a codemode script does. */
   readonly parentCallId?: string;
   readonly toolName: string;
-  /** "error" also covers calls whose result never arrived (interrupted runs). */
-  readonly status: "success" | "error";
+  /** "error" also covers calls whose result never arrived; those say so in their output. */
+  readonly status: "running" | "success" | "error";
   readonly input?: unknown;
   readonly output?: unknown;
   readonly createdAt: string;
@@ -69,6 +70,9 @@ export interface SessionTranscriptCustomMessage {
   /** Markdown from the message's text parts. */
   readonly text: string;
 }
+
+/** The `customType` of the row that says where an answer was stopped. The app has its own words for it. */
+export const STOPPED_ANSWER = "pi-gui-answer-stopped";
 
 /** The custom entry type an extension writes with `pi.appendEntry` to show a card in pi-gui. */
 export const EXTENSION_CARD_CUSTOM_TYPE = "pi-gui.card";
@@ -129,8 +133,19 @@ export interface SessionTranscriptPin {
   readonly card: ExtensionCard | null;
 }
 
+/** A reply that ended without an answer, once nothing tries it again by itself. */
+export interface SessionTranscriptFailure extends ModelFailure {
+  readonly kind: "failure";
+  /** Made of the pi session entry id of the failed reply. */
+  readonly id: string;
+  readonly createdAt: string;
+  /** What came back, without keys. */
+  readonly message: string;
+}
+
 export type SessionTranscriptItem =
   | SessionTranscriptMessage
+  | SessionTranscriptFailure
   | SessionTranscriptToolCall
   | SessionTranscriptCustomMessage
   | SessionTranscriptCard

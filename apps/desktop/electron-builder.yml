@@ -26,6 +26,11 @@ files:
 extraResources:
   - from: resources/icon.png
     to: icon.png
+  # "normal" or "test", for scripts. Only a test build can be worked from outside (#513).
+  - from: out/main/build-kind.txt
+    to: build-kind.txt
+
+beforePack: ./scripts/build-kind.mjs
 
 asar: true
 asarUnpack:
@@ -34,6 +39,15 @@ asarUnpack:
   - "**/node_modules/node-pty/**/*"
   - "**/node_modules/.pnpm/node-pty*/node_modules/node-pty/**/*"
 
+# Without these, any script can run as Mahoraga. scripts/electron-fuses.mjs checks the finished
+# package. Windows packages keep runAsNode, see scripts/package-windows.mjs.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+
 artifactName: ${productName}-${version}-${arch}.${ext}
 
 mac:
@@ -41,6 +55,8 @@ mac:
   hardenedRuntime: true
   entitlements: resources/entitlements.mac.plist
   entitlementsInherit: resources/entitlements.mac.inherit.plist
+  # Signs as usual, except that the screen helper and its driver get none of the entitlements above.
+  sign: ./scripts/sign-mac.mjs
   notarize: true
   target:
     - target: dmg
@@ -51,6 +67,8 @@ mac:
   extraFiles:
     - from: build/native/pi-gui-notification-status-helper
       to: MacOS/pi-gui-notification-status-helper
+    - from: build/native/Mahoraga Screen.app
+      to: Helpers/Mahoraga Screen.app
 
 linux:
   category: Development

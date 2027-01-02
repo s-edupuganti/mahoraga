@@ -14,4 +14,6 @@ export interface RefreshStateOptions {
   readonly emitState?: boolean;
   readonly persistState?: boolean;
   readonly publishSelectedTranscript?: boolean;
+  /** Its folder is deleted, and what was written in its threads goes too. */
+  readonly deletedWorkspaceId?: string | undefined;
 }

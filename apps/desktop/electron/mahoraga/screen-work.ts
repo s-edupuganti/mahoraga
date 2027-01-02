@@ -1,3 +1,4 @@
+import { gotNoAnswer } from "../../contracts/built-in-screen-reply";
 import { parseScreenCommandLine } from "../../contracts/screen-command";
 import type {
   AgentSession,
@@ -11,8 +12,14 @@ import type {
 import type { StartSideSession } from "@pi-gui/pi-sdk-driver";
 import type { SessionModelSelection } from "@pi-gui/session-driver";
 import { Type } from "typebox";
-import { notRunReason } from "../../contracts/held-step";
+import { notRunReason, wasHeldBack } from "../../contracts/held-step";
 import type { PermissionLevel } from "../../contracts/mahoraga";
+import {
+  builtInScreenPictures,
+  builtInScreenStepKind,
+  builtInScreenTool,
+  builtInScreenToolName,
+} from "../../contracts/screen-driver-tools";
 import {
   foundFreefallStopped,
   FREEFALL_STOPPED_NOTE,
@@ -29,14 +36,17 @@ import {
 } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
 import { redact } from "../platform/run-log";
+import { failedMidway } from "../screen-driver/extension";
 import { keepNewestPicture, type Message, readsCapture, saveCapture } from "./captures";
-import { RETURN_UNCONFIRMED, screenReply } from "./return-guard";
+import { needsOwnReply, RETURN_UNCONFIRMED, screenReply } from "./return-guard";
 import type { fastScreenTools } from "./screen-fast-tools";
 import { screenWorkerPrompt } from "./screen-guide";
+import { shortenScreenTools } from "./screen-tool-fields";
 
 /** What one piece of screen work may take. Time spent waiting for the person does not count. */
 const LIMITS = { steps: 40, minutes: 10, dollars: 2 } as const;
 const MODEL_RETRIES = 2;
+const START_DRIVER = builtInScreenToolName("start_session");
 
 const TASK = Type.Object({
   task: Type.String({
@@ -66,6 +76,8 @@ interface Work {
 interface Count {
   readonly outcomes: Map<ScreenOutcome, number>;
   steps: number;
+  unanswered: boolean;
+  failedMidway: boolean;
   freefallStopped: boolean;
 }
 
@@ -83,8 +95,16 @@ const ENDED: Readonly<Record<EndReason, string>> = {
   changed: "It was ended before it was finished, because the person changed the screen model.",
   limit: "Mahoraga ended it before it was finished.",
 };
+const NO_DRIVER =
+  "No picture went to another model. Tell the person this. Do not use the screen another way.";
 const OTHER_CHOICES =
   'No picture went to another model. Tell the person this, and that under Settings > Models they can connect it again, pick another screen model, or choose "Same as chat". Do not use the screen another way.';
+
+const MAY_BE_DONE =
+  "Mahoraga got no answer to a step that acts, so some of the job may have been done. Have the screen checked before you hand the job over again.";
+
+const MAY_BE_DONE_DESPITE_ERROR =
+  "A step that acts ended with an error but may have acted, so some of the job may have been done. Have the screen checked before you hand the job over again.";
 
 const textPart = (text: string) => ({ type: "text" as const, text });
 
@@ -97,6 +117,7 @@ function sameModel(
 
 /** Freefall hands these to a model of its own, which would get the picture too. */
 function needsFreefallModel(toolName: string, input: Readonly<Record<string, unknown>>): boolean {
+  if (builtInScreenTool(toolName) !== undefined) return false;
   const tool = screenToolName(toolName);
   if (tool !== "observe" && tool !== "act") return true;
   return (
@@ -119,9 +140,10 @@ function countWords({ outcomes, steps }: Count): string {
 }
 
 /** How the work ended. The model's word counts only as far as the steps bear it out. */
-function claimedOutcome(report: string, { outcomes, steps }: Count): ScreenOutcome {
+function claimedOutcome(report: string, count: Count): ScreenOutcome {
+  const { outcomes, steps } = count;
   const claim = /^\W*(done|partly done|not done)\b/i.exec(report)?.[1]?.toLowerCase();
-  if (claim === "not done") return "stopped";
+  if (claim === "not done") return count.unanswered || count.failedMidway ? "unclear" : "stopped";
   if (claim === "partly done") return "partly";
   if (claim === undefined || steps === 0 || outcomes.has("unclear")) return "unclear";
   if (outcomes.size === 0) return "ran"; // Only looked.
@@ -131,7 +153,8 @@ function claimedOutcome(report: string, { outcomes, steps }: Count): ScreenOutco
 }
 
 function cutOutcome({ outcomes }: Count): ScreenOutcome {
-  return outcomes.has("ran") || outcomes.has("partly") ? "partly" : "stopped";
+  if (outcomes.has("ran") || outcomes.has("partly")) return "partly";
+  return outcomes.has("unclear") ? "unclear" : "stopped";
 }
 
 function lastReply(session: AgentSession): { readonly text: string; readonly error?: string } {
@@ -161,14 +184,15 @@ function beforeEachRequest(session: AgentSession, check: () => void): void {
   const before = agent.transformContext;
   agent.transformContext = async (messages, signal) => {
     check();
-    return keepNewestPicture((before ? await before(messages, signal) : messages) as Message[]);
+    const sent = (before ? await before(messages, signal) : messages) as Message[];
+    return shortenScreenTools(keepNewestPicture(sent));
   };
 }
 
 /**
  * Lets another model than the chat's work the screen. That model runs in a small Pi session of its
- * own, and its one tool makes every step with the thread's `executeTool`. So each step is a step of
- * the thread: the same check, questions, rows, marks and log as any other.
+ * own, and its tools make every step with the thread's `executeTool`. So each step is a step of the
+ * thread: the same check, questions, rows, marks and log as any other.
  */
 export function createScreenWork(
   pi: ExtensionAPI,
@@ -249,14 +273,21 @@ export function createScreenWork(
         session?.abort().catch(() => undefined);
       },
     };
-    const count: Count = { outcomes: new Map(), steps: 0, freefallStopped: false };
+    const count: Count = {
+      outcomes: new Map(),
+      steps: 0,
+      unanswered: false,
+      failedMidway: false,
+      freefallStopped: false,
+    };
 
     /** Also catches an end that came before the model's session had begun, where Pi stops nothing. */
     const checkGoesOn = () => {
       if (!sameModel(options.choice(), choice)) work.end("changed");
       if (endedBy) session?.agent.abort();
     };
-    const step: typeof screenDo.execute = async (_id, params, stepSignal) => {
+    /** Counts a step the worker is about to make, and returns the reply that asked for it. */
+    const beginStep = () => {
       checkGoesOn();
       if (endedBy || !session) throw new Error(ENDED[endedBy ?? "stopped"]);
       if (limit) work.end("limit");
@@ -265,8 +296,21 @@ export function createScreenWork(
       count.steps += 1;
       // The worker has a separate assistant reply. Its sequential calls are still
       // chosen together, before the model sees the first receipt.
-      const reply = session.messages.filter((message) => message.role === "assistant").at(-1);
-      work.parallelRefusal = screenReply(reply).refusal(SCREEN_DO, params);
+      return screenReply(session.messages.filter((message) => message.role === "assistant").at(-1));
+    };
+    const countOutcome = (outcome: ScreenOutcome | undefined) => {
+      if (outcome) count.outcomes.set(outcome, (count.outcomes.get(outcome) ?? 0) + 1);
+    };
+    const keepPictures = async (content: Awaited<ReturnType<typeof runLines>>["content"]) => {
+      const file = ctx.sessionManager.getSessionFile();
+      if (file) {
+        await saveCapture(file, { content, timestamp: Date.now() }).catch((error: unknown) =>
+          console.error("[screen-work] a picture was not saved", error),
+        );
+      }
+    };
+    const step: typeof screenDo.execute = async (_id, params, stepSignal) => {
+      work.parallelRefusal = beginStep().refusal(SCREEN_DO, params);
       // The side session's screen_do ID does not appear in the person's thread.
       // Record the actual nested call IDs at this boundary, without copying their results.
       const ids: string[] = [];
@@ -290,40 +334,103 @@ export function createScreenWork(
       // Keep explicit refusals and partial results as the controller reported them.
       const held = ids.some(options.heldReturn);
       unconfirmedReturn ||= held;
-      const outcome = held && reported === "ran" ? "unclear" : reported;
-      if (outcome) count.outcomes.set(outcome, (count.outcomes.get(outcome) ?? 0) + 1);
+      const { status } = done.details.step;
+      const unanswered = params.lines.length > 0 && status === "error" && gotNoAnswer(done);
+      count.unanswered ||= unanswered;
+      const outcome = unanswered || (held && reported === "ran") ? "unclear" : reported;
+      countOutcome(outcome);
       // A look or a wait works in a stopped Freefall too, so it does not tell.
       count.freefallStopped = foundFreefallStopped(freefallStepOf(made)) ?? count.freefallStopped;
-      const file = ctx.sessionManager.getSessionFile();
-      if (file) {
-        await saveCapture(file, { content: done.content, timestamp: Date.now() }).catch(
-          (error: unknown) => console.error("[screen-work] a picture was not saved", error),
-        );
-      }
+      await keepPictures(done.content);
       return done;
     };
+    /** Read when the work begins: the driver may show its other tools only once it has started. */
+    const builtInTools = () =>
+      ctx.tools.flatMap(({ name: toolName, label, description, parameters }): ToolDefinition[] => {
+        const tool = builtInScreenTool(toolName);
+        if (tool === undefined) return [];
+        return [
+          {
+            name: toolName,
+            label,
+            description,
+            parameters,
+            executionMode: "sequential",
+            execute: async (_id, params, stepSignal) => {
+              const { multipleCalls } = beginStep();
+              work.parallelRefusal =
+                multipleCalls && builtInScreenStepKind(tool, params) !== "observe"
+                  ? needsOwnReply(toolName)
+                  : undefined;
+              const call = await ctx.executeTool(
+                toolName,
+                params,
+                stepSignal ? { signal: stepSignal } : {},
+              );
+              const { isError, result: output } = call;
+              const kind = builtInScreenStepKind(tool, params);
+              const held =
+                isError && kind !== "observe" && kind !== "capture" && wasHeldBack(output);
+              const status = isError ? "error" : "success";
+              const outcome = held
+                ? "stopped"
+                : screenOutcomeOf({ toolName, input: params, output, status });
+              countOutcome(outcome);
+              const unanswered = gotNoAnswer(output);
+              count.unanswered ||= isError && outcome === "unclear" && unanswered;
+              count.failedMidway ||= isError && !unanswered && failedMidway(tool, params, output);
+              await keepPictures(call.result.content);
+              return { ...call.result, isError: call.isError };
+            },
+          },
+        ];
+      });
 
     const stop = () => work.end("stopped");
     signal?.addEventListener("abort", stop, { once: true });
     running.set(callId, work);
     try {
+      const names = ctx.tools.map(({ name }) => name).filter((name) => builtInScreenTool(name));
+      if (names.length === 1 && names[0] === START_DRIVER) {
+        const { isError, result: reply } = await ctx.executeTool(
+          START_DRIVER,
+          {},
+          signal ? { signal } : {},
+        );
+        if (isError && !endedBy) {
+          const why = reply.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+          return {
+            ...result(
+              "failed",
+              `Mahoraga's screen driver did not start: ${redact(why.join("\n"))}`,
+              NO_DRIVER,
+            ),
+            isError: true,
+          };
+        }
+      }
+      const driverTools = builtInTools();
       const lines = pi.getAllTools().find((tool) => tool.name === freefallToolName("act"));
       session = await options.start({
         cwd: ctx.cwd,
         agentDir: options.agentDir,
-        systemPrompt: screenWorkerPrompt(options.level()),
+        systemPrompt: screenWorkerPrompt(options.level(), driverTools.length > 0),
         model: choice,
         ...(ctx.thinkingLevel ? { thinkingLevel: ctx.thinkingLevel } : {}),
         registry: ctx.modelRegistry,
         maxRetries: MODEL_RETRIES,
-        tools: [
-          {
-            ...screenDo,
-            description: [screenDo.description, lines?.description].filter(Boolean).join("\n\n"),
-            executionMode: "sequential",
-            execute: step,
-          } as ToolDefinition,
-        ],
+        tools: driverTools.length
+          ? driverTools
+          : [
+              {
+                ...screenDo,
+                description: [screenDo.description, lines?.description]
+                  .filter(Boolean)
+                  .join("\n\n"),
+                executionMode: "sequential",
+                execute: step,
+              } as ToolDefinition,
+            ],
       });
       if (!session?.model || !session.modelRuntime.hasConfiguredAuth(choice.provider)) {
         return cannot("is not connected");
@@ -337,6 +444,8 @@ export function createScreenWork(
       const usage = usageOf(session);
       const seen = [
         countWords(count),
+        ...(count.unanswered ? [MAY_BE_DONE] : []),
+        ...(count.failedMidway ? [MAY_BE_DONE_DESPITE_ERROR] : []),
         ...(unconfirmedReturn ? [RETURN_UNCONFIRMED] : []),
         ...(count.freefallStopped ? [FREEFALL_STOPPED_NOTE] : []),
       ];
@@ -409,6 +518,12 @@ export function createScreenWork(
       const work = running.get(parentToolCallId);
       if (work) {
         if (work.parallelRefusal) return work.parallelRefusal;
+        if (builtInScreenTool(toolName) !== undefined && builtInScreenPictures(input).length > 0) {
+          return notRunReason(
+            surface,
+            "it would save a picture of the screen in a file, where the chat's model could read it. Look without a file: you get the picture either way.",
+          );
+        }
         return needsFreefallModel(toolName, input)
           ? notRunReason(
               surface,

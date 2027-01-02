@@ -15,6 +15,7 @@ const ownerFiles = [
 
 const reviewedStore = "apps/desktop/electron/workbench/reviewed-store.ts";
 const checkpointStore = "apps/desktop/electron/workbench/checkpoint-store.ts";
+const newThreadDrafts = "apps/desktop/electron/persistence/new-thread-drafts.ts";
 // Durable files and the atomic writer may appear only in the modules that own them.
 const durableStateOwners = [
   { token: /reviewed-files\.json/, name: "reviewed-files.json", owners: [reviewedStore] },
@@ -23,6 +24,7 @@ const durableStateOwners = [
     name: "the checkpoint store paths",
     owners: [checkpointStore],
   },
+  { token: /"new-thread-drafts"/, name: "the new-thread drafts folder", owners: [newThreadDrafts] },
   {
     token: /\bwriteFileAtomicQueued\b/,
     name: "writeFileAtomicQueued",
@@ -30,6 +32,7 @@ const durableStateOwners = [
       "apps/desktop/electron/persistence/atomic-file-write.ts",
       "apps/desktop/electron/persistence/app-store-persistence.ts",
       "apps/desktop/electron/persistence/attachment-store.ts",
+      newThreadDrafts,
       "apps/desktop/electron/scheduled-tasks/scheduled-task-store.ts",
       reviewedStore,
       checkpointStore,

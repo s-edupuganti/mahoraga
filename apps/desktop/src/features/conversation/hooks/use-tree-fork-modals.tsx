@@ -5,17 +5,25 @@ import {
   type DesktopAppState,
   type ForkThreadInput,
   type NewThreadEnvironment,
+  type SessionExtensionNoticeRecord,
   type SessionRecord,
   type WorkspaceRecord,
 } from "../../../../contracts/desktop-state";
 import { applySnapshotIfNewer } from "../../../app/desktop-app-state";
 import type { PiDesktopApi } from "../../../../contracts/ipc";
 import { resolveRepoWorkspaceId } from "../../../../contracts/workspace-roots";
+import { useTranslation } from "../../../i18n";
+import { takeBackRequest } from "../../../ui/waiting-window";
+
+/** As long as the notices of extensions, which it stands among. */
+const NOTICE_MS = 6_000;
 
 interface TreeModalState {
   readonly open: boolean;
   readonly loading: boolean;
   readonly submitting: boolean;
+  /** Whether it was closed too late to take the switch back. */
+  readonly hasBegun?: boolean;
   readonly tree?: SessionTreeSnapshot;
   readonly error?: string;
 }
@@ -23,7 +31,10 @@ interface TreeModalState {
 interface ForkModalState {
   readonly open: boolean;
   readonly submitting: boolean;
-  readonly sourceMessageIndex: number;
+  /** Whether it was closed too late to take the fork back. */
+  readonly hasBegun?: boolean;
+  /** What was chosen, by its ID: its place can be another message's once the chat has changed. */
+  readonly sourceMessageId?: string;
   readonly messagePreview?: string;
   readonly error?: string;
 }
@@ -63,27 +74,38 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
   const [forkModalState, setForkModalState] = useState<ForkModalState>({
     open: false,
     submitting: false,
-    sourceMessageIndex: -1,
   });
 
-  const closeTreeModal = useCallback(() => {
-    setTreeModalState((current) =>
-      current.submitting
-        ? current
-        : {
-            open: false,
-            loading: false,
-            submitting: false,
-          },
-    );
+  const { t } = useTranslation();
+  /** Says of a window that was closed while it waited that nothing was done. */
+  const [notDone, setNotDone] = useState<SessionExtensionNoticeRecord>();
+  useEffect(() => {
+    if (!notDone) return undefined;
+    // Now that the window is off the page. Before, it would keep the keyboard.
     focusComposer();
-  }, [focusComposer]);
+    const timer = window.setTimeout(() => setNotDone(undefined), NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [notDone]);
+  const sayNotDone = useCallback((message: string) => {
+    const createdAt = new Date().toISOString();
+    setNotDone({ id: `not-done:${createdAt}`, level: "info", message, createdAt });
+  }, []);
+
+  const closeTreeModal = useCallback(() => {
+    if (treeModalState.submitting) {
+      takeBackRequest(api, () => setTreeModalState((current) => ({ ...current, hasBegun: true })));
+      return;
+    }
+    setTreeModalState({ open: false, loading: false, submitting: false });
+    focusComposer();
+  }, [api, focusComposer, treeModalState.submitting]);
 
   const openTreeModal = useCallback(() => {
     if (!api || !selectedWorkspace || !selectedSession) {
       return;
     }
 
+    setNotDone(undefined);
     setTreeModalState({
       open: true,
       loading: true,
@@ -123,7 +145,12 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
         return;
       }
 
-      setTreeModalState((current) => ({ ...current, submitting: true, error: undefined }));
+      setTreeModalState((current) => ({
+        ...current,
+        submitting: true,
+        hasBegun: false,
+        error: undefined,
+      }));
       void api
         .navigateSessionTree(
           {
@@ -133,13 +160,18 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
           targetId,
           options,
         )
-        .then(({ state, result }) => {
-          applySnapshotIfNewer(setSnapshot, state);
+        .then((done) => {
           setTreeModalState({
             open: false,
             loading: false,
             submitting: false,
           });
+          if (!done) {
+            sayNotDone(t("historyWindow.notDone"));
+            return;
+          }
+          const { state, result } = done;
+          applySnapshotIfNewer(setSnapshot, state);
           setComposerDraft((current) =>
             !current.trim() && result.editorText ? result.editorText : state.composerDraft,
           );
@@ -153,40 +185,51 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
           }));
         });
     },
-    [api, selectedSession, selectedWorkspace, setSnapshot, setComposerDraft, focusComposer],
+    [
+      api,
+      selectedSession,
+      selectedWorkspace,
+      setSnapshot,
+      setComposerDraft,
+      focusComposer,
+      sayNotDone,
+      t,
+    ],
   );
 
   const closeForkModal = useCallback(() => {
-    setForkModalState((current) =>
-      current.submitting
-        ? current
-        : {
-            open: false,
-            submitting: false,
-            sourceMessageIndex: -1,
-          },
-    );
-  }, []);
+    if (forkModalState.submitting) {
+      takeBackRequest(api, () => setForkModalState((current) => ({ ...current, hasBegun: true })));
+      return;
+    }
+    setForkModalState({ open: false, submitting: false });
+  }, [api, forkModalState.submitting]);
 
   const openForkModal = useCallback(
-    (sourceMessageIndex: number, preview?: string) => {
+    (sourceMessageId: string | undefined, preview: string) => {
       if (!api || !selectedWorkspace || !selectedSession) {
         return;
       }
-      const trimmed = preview?.trim();
+      if (sourceMessageId === undefined) {
+        sayNotDone(t("forkWindow.unsure"));
+        return;
+      }
+      setNotDone(undefined);
+      const trimmed = preview.trim();
       setForkModalState({
         open: true,
         submitting: false,
-        sourceMessageIndex,
+        sourceMessageId,
         messagePreview: trimmed ? trimmed.slice(0, 280) : undefined,
       });
     },
-    [api, selectedSession, selectedWorkspace],
+    [api, selectedSession, selectedWorkspace, sayNotDone, t],
   );
 
   const handleForkSubmit = useCallback(
     (environment: NewThreadEnvironment) => {
-      if (!api || !selectedWorkspace || !selectedSession) {
+      const { sourceMessageId } = forkModalState;
+      if (!api || !selectedWorkspace || !selectedSession || !sourceMessageId) {
         return;
       }
       const rootWorkspaceId =
@@ -198,18 +241,23 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
         sourceSessionId: selectedSession.id,
         rootWorkspaceId,
         environment,
-        sourceMessageIndex: forkModalState.sourceMessageIndex,
+        sourceMessageId,
         position: "after",
       };
-      setForkModalState((current) => ({ ...current, submitting: true, error: undefined }));
+      setForkModalState((current) => ({
+        ...current,
+        submitting: true,
+        hasBegun: false,
+        error: undefined,
+      }));
       void api
         .forkThread(input)
         .then((state) => {
-          applySnapshotIfNewer(setSnapshot, state);
+          if (state) applySnapshotIfNewer(setSnapshot, state);
+          else sayNotDone(t("forkWindow.notDone"));
           setForkModalState({
             open: false,
             submitting: false,
-            sourceMessageIndex: -1,
           });
           focusComposer();
         })
@@ -223,18 +271,21 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
     },
     [
       api,
-      forkModalState.sourceMessageIndex,
+      forkModalState.sourceMessageId,
       selectedSession,
       selectedWorkspace,
       snapshot,
       setSnapshot,
       focusComposer,
+      sayNotDone,
+      t,
     ],
   );
 
   useEffect(() => {
+    // While it waits, its answer closes it. Then it can also say that nothing was switched.
     setTreeModalState((current) =>
-      current.open
+      current.open && !current.submitting
         ? {
             open: false,
             loading: false,
@@ -242,11 +293,19 @@ export function useTreeForkModals(params: UseTreeForkModalsParams) {
           }
         : current,
     );
+    // What was chosen belongs to the thread that it was chosen in.
+    setForkModalState((current) =>
+      current.open && !current.submitting ? { open: false, submitting: false } : current,
+    );
   }, [selectedSessionKey, activeView]);
 
   return {
     treeModalState,
     forkModalState,
+    sayNotDone,
+    /** The notices of the thread, and after them that a window was closed and nothing done. */
+    withNotDone: (notices: readonly SessionExtensionNoticeRecord[] | undefined) =>
+      notDone ? [...(notices ?? []), notDone] : notices,
     closeTreeModal,
     openTreeModal,
     navigateTreeSelection,

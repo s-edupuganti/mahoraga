@@ -6,6 +6,7 @@ The primary product flow is to send a prompt, watch an assistant response grow, 
 
 - `conversation-send`: create a real thread by filling New thread prompt and clicking Start thread.
 - `conversation-stream`: observe at least two increasing assistant text lengths while the thread shows running.
+- `conversation-while-opening`: send in a thread whose extensions are still starting. The answer shows as it arrives, once, also after going to another thread and back and after a restart (core `thread-still-opening.spec.ts`).
 - `conversation-complete`: observe the final assistant marker and the running indicator clearing without an error.
 - `conversation-tool`: execute a real tool, inspect its output, and corroborate a file written in the scratch workspace.
 - `conversation-stop`: send a follow-up that starts a bounded shell tool, click Stop run while it is executing, and verify cancellation before its completion file can be written.
@@ -14,7 +15,8 @@ The primary product flow is to send a prompt, watch an assistant response grow, 
 
 - Sidebar New thread (or Cmd+N / Control+N) → enter a prompt → Start thread.
 - Existing thread → composer → Send message (the primary proof uses the button).
-- During a run, an empty composer shows Stop run. Stop also works while the run is still starting (driver test `packages/pi-sdk-driver/test/stop-before-run-start.test.mts` only; no Electron checkpoint). There is no running hint line under the composer. Instead, the last row of the transcript is the turning wheel and a shimmering "Adapting… 12s" line (`data-testid="timeline-working"`, view-only, not saved) that ticks each second (no time until the run start time is known; no shimmer or fade under reduced motion). Its word changes every 3.5 seconds while the agent thinks, and follows the step under way: Reading, Editing or Executing for files and commands; Observing, Guiding, Acting or Driving for the screen. The line goes away when the run completes or is stopped; the thread header shows the same words.
+- During a run, Stop run is beside the send button, whether or not something is typed, and Cmd+. (Control+. elsewhere) does the same (core `message-box.spec.ts`). Stop also works while the run is still starting (driver test `packages/pi-sdk-driver/test/stop-before-run-start.test.mts` only; no Electron checkpoint). There is no running hint line under the composer. Instead, the last row of the transcript is the turning wheel and a shimmering "Adapting… 12s" line (`data-testid="timeline-working"`, view-only, not saved) that ticks each second (no time until the run start time is known; no shimmer or fade under reduced motion). Its word changes every 3.5 seconds while the agent thinks, and follows the step under way: Reading, Editing or Executing for files and commands; Observing, Guiding, Acting or Driving for the screen. The line goes away when the run completes or is stopped; the thread header shows the same words.
+- Quitting stops every run in the way Stop does, also those of other threads, and then saves and quits. What was written stays, a command and a screen step end and say so, and what waits is not sent. Something that does not stop within two seconds ends with the app, and its step says that no result was saved (`quit-while-working.spec.ts`).
 - Click a tool header to expand/collapse its output (the header is disabled until the call has arguments or output). Images a tool returns show inside its expanded row (core `tool-output-images.spec.ts`). A tool an extension registered shows the extension's own label plus the call's main argument, e.g. "Look up ticket: T-42" (core `extension-tool-labels.spec.ts`).
 - Enter is a separate send entry point; queued Enter and steering shortcuts are mapped in `follow-ups.md`.
 
@@ -34,7 +36,8 @@ Preconditions: a built app, an explicitly selected working provider/model, and t
 - Missing/expired authentication is BLOCKED; do not replace the run with mocked responses or silently pass a skip.
 - A final answer alone does not prove streaming. Require observed growth while running.
 - The initial scratch folder is a fixture; native folder selection is a separate proof.
-- A run error with a huge unbroken token wraps inside the error banner and the failed-run row, and the banner scrolls past a capped height, so the composer stays on screen (core `timeline-overflow.spec.ts`; no `prove.sh` checkpoint).
+- A turn without an answer ends in one row (`data-testid="model-failure"`) that says why in a plain sentence, with Open Providers for a key or a sign-in, and what came back under Details, without keys. It is not in the error banner as well. It says to write the message once more, or what should happen next once the agent began a step for it. Only for a model that the account cannot use, Switch to … and send again puts the same message in its own place, also after a restart (core `model-refused.spec.ts`). While Pi tries again by itself, `data-testid="model-retrying"` says so (core `model-failure.spec.ts`, with a scripted model; no `prove.sh` checkpoint).
+- Any other run error with a huge unbroken token wraps inside the error banner and the failed-run row, and the banner scrolls past a capped height, so the composer stays on screen (core `timeline-overflow.spec.ts`; no `prove.sh` checkpoint).
 
 ## Streaming scroll diagnostic
 

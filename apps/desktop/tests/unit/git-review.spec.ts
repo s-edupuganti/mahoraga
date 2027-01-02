@@ -535,3 +535,41 @@ test("Uncommitted counts staged additions before the first commit", async () => 
     ["first.txt", { added: 3, removed: 0 }],
   ]);
 });
+
+test("a folder without Git says so in plain words, and git is not asked", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-gui-git-review-test-"));
+  const said: string[] = [];
+  const review = await createGitReview(cwd, { kind: "uncommitted" }, {}, (text) => said.push(text));
+  expect(review).toEqual({
+    state: "unavailable",
+    code: "without-git",
+    message: "Changes can be compared only in a folder with Git. This folder is without Git.",
+  });
+  expect(said).toEqual([]);
+});
+
+test("what git says about a problem goes to the log, and a person reads plain words", async () => {
+  const cwd = await repository();
+  await writeFile(join(cwd, "file.txt"), "changed\n");
+  const review = await uncommitted(cwd);
+  const said: string[] = [];
+  const log = (text: string) => said.push(text);
+  const id = review.files[0]!.id;
+  await writeFile(join(cwd, ".git", "index.lock"), "");
+  expect(await changeGitReviewFileStage(review, id, "stage", log)).toMatchObject({
+    state: "failed",
+    message: "Git could not stage this file. The log says why.",
+  });
+  expect(said.splice(0).join()).toContain("index.lock");
+  await unlink(join(cwd, ".git", "index.lock"));
+
+  await writeFile(join(cwd, ".git", "index"), "no index");
+  const words = { message: "Git could not check this file. The log says why." };
+  expect(await checkGitReviewFileCurrent(review, id, log)).toMatchObject(words);
+  expect(await readGitReviewFile(review, id, log)).toMatchObject(words);
+  expect(await createGitReview(cwd, { kind: "uncommitted" }, {}, log)).toMatchObject({
+    message: "Git could not show the changes in this folder. The log says why.",
+  });
+  expect(said).toHaveLength(3);
+  expect(said.join()).toMatch(/index/);
+});

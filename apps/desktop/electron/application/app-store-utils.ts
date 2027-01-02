@@ -13,6 +13,7 @@ import type {
 } from "@pi-gui/session-driver";
 import type {
   ComposerAttachment,
+  DesktopAppState,
   QueuedComposerMessage,
   SessionRecord,
   TranscriptMessage,
@@ -126,6 +127,7 @@ export function buildWorkspaceRecords(
   lastViewedAtBySession: Map<string, string>,
   lastInteractedAtBySession: Map<string, string>,
   pinnedAtBySession: Map<string, string>,
+  runMetricsBySession: ReadonlyMap<string, { readonly runId?: string }>,
 ): WorkspaceRecord[] {
   const workspaceRoots = resolveWorkspaceRoots(workspaces, worktrees);
 
@@ -155,6 +157,7 @@ export function buildWorkspaceRecords(
             lastViewedAtBySession,
             lastInteractedAtBySession,
             pinnedAtBySession,
+            runMetricsBySession,
           ),
         ),
     };
@@ -206,6 +209,21 @@ export function buildWorktreeRecords(
 }
 
 /**
+ * Gives each folder a list of worktrees, be it an empty one. Only a folder without Git gets none: no
+ * worktree can be made there, and New thread does not offer one.
+ */
+export function listWorktreesWhereGitIs(
+  worktreesByWorkspace: DesktopAppState["worktreesByWorkspace"],
+  workspaceIds: readonly string[],
+  withoutGit: ReadonlySet<string>,
+): DesktopAppState["worktreesByWorkspace"] {
+  return Object.fromEntries([
+    ...workspaceIds.filter((id) => !withoutGit.has(id)).map((id) => [id, []] as const),
+    ...Object.entries(worktreesByWorkspace).filter(([, worktrees]) => worktrees.length > 0),
+  ]);
+}
+
+/**
  * The folder that lists each app worktree. The worktree sync gives every app
  * worktree one owner; the first row wins if an older catalog still has two.
  */
@@ -253,6 +271,7 @@ function buildSessionRecord(
   lastViewedAtBySession: Map<string, string>,
   lastInteractedAtBySession: Map<string, string>,
   pinnedAtBySession: Map<string, string>,
+  runMetricsBySession: ReadonlyMap<string, { readonly runId?: string }>,
 ): SessionRecord {
   const key = sessionKey(session.sessionRef);
   const transcript = transcriptCache.get(key) ?? [];
@@ -271,6 +290,7 @@ function buildSessionRecord(
     preview,
     status: session.status,
     runningSince: runningSinceBySession.get(key),
+    runId: session.status === "running" ? runMetricsBySession.get(key)?.runId : undefined,
     hasUnseenUpdate: hasUnseenSessionUpdate(
       session.status,
       session.updatedAt,
@@ -418,6 +438,7 @@ export function mergeQueuedComposerMessages(
       ),
       createdAt: message.createdAt,
       updatedAt: message.updatedAt,
+      ...(message.leftOver ? { leftOver: message.leftOver } : {}),
     };
   });
 }
@@ -558,7 +579,7 @@ export function makeActivityItem(
     Extract<TranscriptMessage, { kind: "activity" }>,
     "detail" | "metadata" | "tone"
   > = {},
-): TranscriptMessage {
+): Extract<TranscriptMessage, { kind: "activity" }> {
   return {
     kind: "activity",
     id: randomUUID(),

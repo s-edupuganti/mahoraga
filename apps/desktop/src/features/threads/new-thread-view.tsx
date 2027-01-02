@@ -8,13 +8,16 @@ import {
 } from "react";
 import type { RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
 import type { ExtensionFlagValues } from "@pi-gui/session-driver";
-import type {
-  ComposerAttachment,
-  NewThreadEnvironment,
-  WorkspaceRecord,
+import {
+  effectivePermissionLevel,
+  type ComposerAttachment,
+  type DesktopAppState,
+  type NewThreadEnvironment,
+  type WorkspaceRecord,
 } from "../../../contracts/desktop-state";
 import type { MentionOption } from "../conversation/hooks/use-mention-menu";
 import appIconUrl from "../../../resources/icon.svg";
+import { useTranslation } from "../../i18n";
 import { ArrowUpIcon, PlusIcon } from "../../ui/icons";
 import {
   MODEL_OPTIONS_EMPTY_TITLE,
@@ -26,6 +29,7 @@ import {
 import { ComposerSurface } from "../conversation/composer-surface";
 import { LevelButton } from "../settings/level-button";
 import type { PermissionLevelState } from "../settings/permission-level-picker";
+import { levelNotSaved } from "../settings/permission-levels";
 import { ModelOnboardingNoticeBanner } from "../settings/model-onboarding-notice";
 import type {
   ModelOnboardingState,
@@ -33,13 +37,23 @@ import type {
 } from "../settings/model-onboarding";
 import { ModelSelector } from "../conversation/model-selector";
 import { ExtensionFlagsSelector } from "./extension-flags-selector";
+import { NewThreadExamples } from "./new-thread-examples";
+
+/**
+ * What is chosen. Undefined in a folder without Git, where there is nothing to choose, unless
+ * Worktree was chosen for it: then the person has to choose again.
+ */
+export type OfferedEnvironment = NewThreadEnvironment | "worktree-without-git" | undefined;
 
 interface NewThreadViewProps {
   readonly workspaces: readonly WorkspaceRecord[];
   readonly selectedWorkspaceId: string;
+  /** The folder this was written for is not open any more, and no other was picked yet. */
+  readonly folderGone: boolean;
   readonly runtime?: RuntimeSnapshot;
-  readonly environment: NewThreadEnvironment;
+  readonly environment: OfferedEnvironment;
   readonly prompt: string;
+  readonly boxMessage: unknown;
   readonly attachments: readonly ComposerAttachment[];
   readonly lastError?: string;
   readonly provider: string | undefined;
@@ -66,8 +80,9 @@ interface NewThreadViewProps {
   readonly onSetThinking: (level: string) => void;
   readonly extensionFlags: ExtensionFlagValues;
   readonly onSetExtensionFlag: (name: string, value: boolean | string) => void;
-  readonly levelState: PermissionLevelState;
-  readonly onOpenSettings: (section: ModelOnboardingSettingsSection | "general") => void;
+  /** All open folders with their threads, and the level. */
+  readonly state: PermissionLevelState & Pick<DesktopAppState, "workspaces">;
+  readonly onOpenSettings: (section: ModelOnboardingSettingsSection) => void;
   readonly onComposerKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onComposerPaste: (event: ClipboardEvent<HTMLDivElement>) => void;
   readonly onComposerDrop: (event: DragEvent<HTMLDivElement>) => void;
@@ -78,7 +93,8 @@ interface NewThreadViewProps {
   readonly onEnableMentionExtension: (
     option: Extract<MentionOption, { kind: "extension" }>,
   ) => void;
-  readonly onAddAttachments: (files: File[]) => void;
+  /** Called when files are asked for. What it returns takes them once they are picked. */
+  readonly onPickAttachments: () => (files: File[]) => void;
   readonly onRemoveAttachment: (attachmentId: string) => void;
   readonly onSubmit: () => void;
 }
@@ -86,9 +102,11 @@ interface NewThreadViewProps {
 export function NewThreadView({
   workspaces,
   selectedWorkspaceId,
+  folderGone,
   runtime,
   environment,
   prompt,
+  boxMessage,
   attachments,
   lastError,
   provider,
@@ -115,7 +133,7 @@ export function NewThreadView({
   onSetThinking,
   extensionFlags,
   onSetExtensionFlag,
-  levelState,
+  state,
   onOpenSettings,
   onComposerKeyDown,
   onComposerPaste,
@@ -125,11 +143,14 @@ export function NewThreadView({
   onSelectSlashOption,
   onSelectMention,
   onEnableMentionExtension,
-  onAddAttachments,
+  onPickAttachments,
   onRemoveAttachment,
   onSubmit,
 }: NewThreadViewProps) {
+  const { t } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Archived threads and those in worktrees are among them too.
+  const hasNoThread = state.workspaces.every(({ sessions }) => sessions.length === 0);
   const workspace = workspaces.find((entry) => entry.id === selectedWorkspaceId);
 
   useEffect(() => {
@@ -146,7 +167,7 @@ export function NewThreadView({
     composer.style.height = `${Math.min(composer.scrollHeight, 260)}px`;
   }, [composerRef, prompt]);
 
-  if (!workspace) {
+  if (!workspace && !folderGone) {
     return (
       <section className="canvas canvas--empty">
         <div className="empty-panel">
@@ -165,15 +186,20 @@ export function NewThreadView({
           <div className="new-thread__logo" data-testid="new-thread-logo">
             <img src={appIconUrl} alt="" />
           </div>
-          <div className="new-thread__eyebrow">New thread</div>
-          <h1 className="new-thread__title">Let&apos;s build</h1>
+          <div className="new-thread__eyebrow">{t("newThread.label")}</div>
+          <h1 className="new-thread__title">{t("newThread.title")}</h1>
           <label className="new-thread__workspace-picker">
             <span className="sr-only">Workspace</span>
             <select
               className="new-thread__workspace"
-              value={workspace.id}
+              value={workspace?.id ?? ""}
               onChange={(event) => onSelectWorkspace(event.target.value)}
             >
+              {folderGone ? (
+                <option value="" disabled>
+                  Choose a folder
+                </option>
+              ) : null}
               {workspaces.map((entry) => (
                 <option key={entry.id} value={entry.id}>
                   {entry.name}
@@ -186,7 +212,16 @@ export function NewThreadView({
         <div className="new-thread__composer composer">
           <div className="conversation conversation--composer">
             <ComposerSurface
-              lastError={lastError}
+              lastError={[
+                folderGone &&
+                  "The folder this was written for is no longer open here. Choose a folder to start the thread in.",
+                environment === "worktree-without-git" &&
+                  "No worktree can be made in this folder now, because it has no Git. Choose Local to work in the folder itself, or open New thread again once its Git is back.",
+                lastError,
+                levelNotSaved(state),
+              ]
+                .filter(Boolean)
+                .join(" ")}
               activeSlashCommand={activeSlashCommand}
               activeSlashCommandMeta={activeSlashCommandMeta}
               topNotice={
@@ -197,6 +232,7 @@ export function NewThreadView({
               }
               queuedMessages={[]}
               composerDraft={prompt}
+              boxMessage={boxMessage}
               setComposerDraft={onChangePrompt}
               composerRef={composerRef}
               attachments={attachments}
@@ -226,7 +262,7 @@ export function NewThreadView({
               textareaLabel="New thread prompt"
               textareaTestId="new-thread-composer"
               textareaClassName="new-thread__textarea"
-              textareaPlaceholder="Ask Mahoraga anything, use / for commands and skills"
+              textareaPlaceholder={t("newThread.placeholder")}
               footer={
                 <NewThreadComposerFooter
                   runtime={runtime}
@@ -235,22 +271,36 @@ export function NewThreadView({
                   modelId={modelId}
                   thinkingLevel={thinkingLevel}
                   modelOnboarding={modelOnboarding}
-                  levelState={levelState}
-                  onOpenLevel={() => onOpenSettings("general")}
-                  hasContent={Boolean(prompt.trim() || attachments.length > 0)}
+                  levelState={state}
+                  hasContent={
+                    !folderGone &&
+                    environment !== "worktree-without-git" &&
+                    Boolean(prompt.trim() || attachments.length > 0)
+                  }
                   fileInputRef={fileInputRef}
                   onSelectEnvironment={onSelectEnvironment}
                   onSetModel={onSetModel}
                   onSetThinking={onSetThinking}
                   extensionFlags={extensionFlags}
                   onSetExtensionFlag={onSetExtensionFlag}
-                  onAddAttachments={onAddAttachments}
+                  onPickAttachments={onPickAttachments}
                   onSubmit={onSubmit}
                 />
               }
             />
           </div>
         </div>
+
+        {hasNoThread ? (
+          <NewThreadExamples
+            level={effectivePermissionLevel(state)}
+            away={prompt !== "" || attachments.length > 0}
+            onPick={(text) => {
+              onChangePrompt(text);
+              composerRef.current?.focus();
+            }}
+          />
+        ) : null}
       </div>
     </section>
   );
@@ -258,13 +308,12 @@ export function NewThreadView({
 
 interface NewThreadComposerFooterProps {
   readonly runtime?: RuntimeSnapshot;
-  readonly environment: NewThreadEnvironment;
+  readonly environment: OfferedEnvironment;
   readonly provider: string | undefined;
   readonly modelId: string | undefined;
   readonly thinkingLevel: string | undefined;
   readonly modelOnboarding: ModelOnboardingState;
   readonly levelState: PermissionLevelState;
-  readonly onOpenLevel: () => void;
   readonly hasContent: boolean;
   readonly fileInputRef: RefObject<HTMLInputElement | null>;
   readonly onSelectEnvironment: (environment: NewThreadEnvironment) => void;
@@ -272,7 +321,7 @@ interface NewThreadComposerFooterProps {
   readonly onSetThinking: (level: string) => void;
   readonly extensionFlags: ExtensionFlagValues;
   readonly onSetExtensionFlag: (name: string, value: boolean | string) => void;
-  readonly onAddAttachments: (files: File[]) => void;
+  readonly onPickAttachments: () => (files: File[]) => void;
   readonly onSubmit: () => void;
 }
 
@@ -284,7 +333,6 @@ function NewThreadComposerFooter({
   thinkingLevel,
   modelOnboarding,
   levelState,
-  onOpenLevel,
   hasContent,
   fileInputRef,
   onSelectEnvironment,
@@ -292,31 +340,36 @@ function NewThreadComposerFooter({
   onSetThinking,
   extensionFlags,
   onSetExtensionFlag,
-  onAddAttachments,
+  onPickAttachments,
   onSubmit,
 }: NewThreadComposerFooterProps) {
+  const addPickedRef = useRef<((files: File[]) => void) | undefined>(undefined);
   return (
     <>
       <div className="composer__footer">
         <div className="composer__footer-row">
           <div className="composer__hint new-thread__hint">
-            <div className="new-thread__environment-group">
-              <button
-                className={`new-thread__environment ${environment === "local" ? "new-thread__environment--active" : ""}`}
-                type="button"
-                onClick={() => onSelectEnvironment("local")}
-              >
-                <span>Local</span>
-              </button>
-              <button
-                className={`new-thread__environment ${environment === "worktree" ? "new-thread__environment--active" : ""}`}
-                type="button"
-                onClick={() => onSelectEnvironment("worktree")}
-              >
-                <span>Worktree</span>
-              </button>
-            </div>
-            <span className="new-thread__hint-separator">·</span>
+            {environment ? (
+              <>
+                <div className="new-thread__environment-group">
+                  <button
+                    className={`new-thread__environment ${environment === "local" ? "new-thread__environment--active" : ""}`}
+                    type="button"
+                    onClick={() => onSelectEnvironment("local")}
+                  >
+                    <span>Local</span>
+                  </button>
+                  <button
+                    className={`new-thread__environment ${environment !== "local" ? "new-thread__environment--active" : ""}`}
+                    type="button"
+                    onClick={() => onSelectEnvironment("worktree")}
+                  >
+                    <span>Worktree</span>
+                  </button>
+                </div>
+                <span className="new-thread__hint-separator">·</span>
+              </>
+            ) : null}
             <ModelSelector
               runtime={runtime}
               provider={provider}
@@ -330,7 +383,7 @@ function NewThreadComposerFooter({
               onSetModel={onSetModel}
               onSetThinking={onSetThinking}
             />
-            <LevelButton state={levelState} onOpen={onOpenLevel} />
+            <LevelButton state={levelState} />
             <ExtensionFlagsSelector
               runtime={runtime}
               values={extensionFlags}
@@ -347,7 +400,7 @@ function NewThreadComposerFooter({
               onChange={(event) => {
                 const files = Array.from(event.target.files ?? []);
                 if (files.length > 0) {
-                  onAddAttachments(files);
+                  (addPickedRef.current ?? onPickAttachments())(files);
                 }
                 event.currentTarget.value = "";
               }}
@@ -356,7 +409,10 @@ function NewThreadComposerFooter({
               aria-label="Attach files"
               className="icon-button composer__attach"
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                addPickedRef.current = onPickAttachments();
+                fileInputRef.current?.click();
+              }}
             >
               <PlusIcon />
             </button>

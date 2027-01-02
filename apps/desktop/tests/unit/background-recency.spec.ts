@@ -14,22 +14,26 @@ function deliveryHost(status: "idle" | "running") {
       transcriptCache,
       activeAssistantMessageBySession: new Map<string, string>(),
       sessionErrorsBySession: new Map<string, string>(),
+      rowsOnTheirWay: new Set<string>(),
     },
     driver: {
       sendUserMessage: async (_ref: SessionRef, message: { text: string }) => {
         sent.push(message.text);
       },
-      replaceQueuedMessages: async (_ref: SessionRef, messages: readonly { text: string }[]) => {
-        queued.push(...messages.map((message) => message.text));
+      changeQueuedMessages: async (
+        _ref: SessionRef,
+        change: (waiting: readonly { text: string }[]) => readonly { text: string }[],
+      ) => {
+        queued.push(...change([]).map((message) => message.text));
       },
     },
     ensureSessionReady: async () => undefined,
+    newsShown: async () => undefined,
     sessionFromState: () => ({
       updatedAt: "2026-09-21T00:00:00.000Z",
       title: "Target",
       status,
     }),
-    getQueuedComposerMessages: () => [],
     recordUserMessageRecency: (ref: SessionRef) => {
       stamps.push(ref);
       return true;
