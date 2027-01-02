@@ -14,6 +14,7 @@ import type {
 } from "../../../contracts/ipc";
 import { appendTerminalReplay } from "../../../contracts/terminal-model";
 import { getActiveTheme, useActiveTheme } from "../../ui/active-theme";
+import { ipcErrorText } from "../setup/setup-view";
 import { terminalThemeFor } from "./terminal-theme";
 
 /** Terminals whose output was drawn in this window. What is saved of them is old when drawn again. */
@@ -56,24 +57,29 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     [panel],
   );
 
+  /** After a step that worked. What an earlier one said is over. */
+  const showPanel = useCallback((nextPanel: TerminalPanelSnapshot) => {
+    setPanel(nextPanel);
+    setError("");
+  }, []);
+
   const requestPanel = useCallback(async () => {
     if (!api) {
       return;
     }
     try {
       const nextPanel = await api.ensureTerminalPanel(workspace.id, sessionId, lastSizeRef.current);
-      setPanel(nextPanel);
-      setError("");
+      showPanel(nextPanel);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(ipcErrorText(err));
     }
-  }, [api, sessionId, workspace.id]);
+  }, [api, sessionId, showPanel, workspace.id]);
 
   useEffect(() => {
     setPanel(null);
     setError("");
     void requestPanel().catch((error: unknown) => {
-      setError(error instanceof Error ? error.message : String(error));
+      setError(ipcErrorText(error));
     });
   }, [requestPanel]);
 
@@ -82,8 +88,8 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       return;
     }
     const nextPanel = await api.createTerminalSession(workspace.id, sessionId, lastSizeRef.current);
-    setPanel(nextPanel);
-  }, [api, sessionId, workspace.id]);
+    showPanel(nextPanel);
+  }, [api, sessionId, showPanel, workspace.id]);
 
   const setActiveTerminal = useCallback(
     async (terminalId: string) => {
@@ -91,9 +97,9 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
         return;
       }
       const nextPanel = await api.setActiveTerminalSession(workspace.id, sessionId, terminalId);
-      setPanel(nextPanel);
+      showPanel(nextPanel);
     },
-    [api, sessionId, workspace.id],
+    [api, sessionId, showPanel, workspace.id],
   );
 
   const closeTerminal = useCallback(
@@ -104,7 +110,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       const nextPanel = await api.closeTerminalSession(terminalId);
       drawnTerminalIds.delete(terminalId);
       if (nextPanel) {
-        setPanel(nextPanel);
+        showPanel(nextPanel);
       } else {
         setPanel(null);
         // Closing a shell may finish after its task or tool view was left.
@@ -112,7 +118,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
         if (mountedRef.current) onHide();
       }
     },
-    [api, onHide],
+    [api, onHide, showPanel],
   );
 
   const restartTerminal = useCallback(async () => {
@@ -121,8 +127,8 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     }
     const nextPanel = await api.restartTerminalSession(activeSession.id, lastSizeRef.current);
     terminalRef.current?.reset();
-    setPanel(nextPanel);
-  }, [activeSession, api]);
+    showPanel(nextPanel);
+  }, [activeSession, api, showPanel]);
 
   const fitAndResize = useCallback(() => {
     const terminal = terminalRef.current;
@@ -144,7 +150,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     lastSizeRef.current = nextSize;
     lastSizedTerminalIdRef.current = terminalId;
     void api.resizeTerminal(terminalId, nextSize).catch((error: unknown) => {
-      setError(error instanceof Error ? error.message : String(error));
+      setError(ipcErrorText(error));
     });
   }, [api]);
 
@@ -155,7 +161,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     }
     const markFocused = () => {
       void api.setTerminalFocused(true).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
     };
     const markBlurred = (event: FocusEvent) => {
@@ -163,7 +169,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
         return;
       }
       void api.setTerminalFocused(false).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
     };
     panelElement.addEventListener("focusin", markFocused);
@@ -172,7 +178,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       panelElement.removeEventListener("focusin", markFocused);
       panelElement.removeEventListener("focusout", markBlurred);
       void api.setTerminalFocused(false).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
     };
   }, [api]);
@@ -238,7 +244,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     const clipboardAddon = new ClipboardAddon();
     const webLinksAddon = new WebLinksAddon((_event, uri) => {
       void api.openExternal(uri).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
     });
 
@@ -271,7 +277,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       const key = event.key.toLowerCase();
       if (commandModifier && !event.shiftKey && key === "t") {
         void createTerminal().catch((error: unknown) => {
-          setError(error instanceof Error ? error.message : String(error));
+          setError(ipcErrorText(error));
         });
         return false;
       }
@@ -289,7 +295,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
         const sequence = macTerminalSequenceForEvent(event);
         if (sequence) {
           void api.writeTerminal(activeSession.id, sequence).catch((error: unknown) => {
-            setError(error instanceof Error ? error.message : String(error));
+            setError(ipcErrorText(error));
           });
           return false;
         }
@@ -299,12 +305,12 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     terminal.onData((data) => {
       if (drawingAgain) return;
       void api.writeTerminal(activeSession.id, data).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
     });
     terminal.onTitleChange((title) => {
       void api.setTerminalTitle(activeSession.id, title).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
       setPanel((currentPanel) =>
         updateSession(currentPanel, activeSession.id, (session) => ({
@@ -362,7 +368,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
                 data-testid="terminal-tab"
                 onClick={() =>
                   void setActiveTerminal(session.id).catch((error: unknown) => {
-                    setError(error instanceof Error ? error.message : String(error));
+                    setError(ipcErrorText(error));
                   })
                 }
               >
@@ -378,7 +384,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
                 onClick={(event) => {
                   event.stopPropagation();
                   void closeTerminal(session.id).catch((error: unknown) => {
-                    setError(error instanceof Error ? error.message : String(error));
+                    setError(ipcErrorText(error));
                   });
                 }}
               >
@@ -395,7 +401,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
             aria-label="New terminal"
             onClick={() =>
               void createTerminal().catch((error: unknown) => {
-                setError(error instanceof Error ? error.message : String(error));
+                setError(ipcErrorText(error));
               })
             }
           >
@@ -408,7 +414,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
             aria-label="Restart terminal"
             onClick={() =>
               void restartTerminal().catch((error: unknown) => {
-                setError(error instanceof Error ? error.message : String(error));
+                setError(ipcErrorText(error));
               })
             }
           >
@@ -416,11 +422,8 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
           </button>
         </div>
       </div>
-      {error ? (
-        <div className="terminal-panel__error">{error}</div>
-      ) : (
-        <div className="terminal-panel__viewport" ref={containerRef} />
-      )}
+      {error ? <div className="terminal-panel__error">{error}</div> : null}
+      <div className="terminal-panel__viewport" ref={containerRef} />
     </section>
   );
 }

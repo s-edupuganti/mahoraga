@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
@@ -415,6 +415,69 @@ test("a terminal tab learns the size that the panel got while another tab was sh
     await tabs.first().click();
     await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
     await expectSize((size) => size === second);
+  } finally {
+    await harness.close();
+    await rm(userDataDir, { recursive: true, force: true });
+    await rm(dirname(workspacePath), { recursive: true, force: true });
+  }
+});
+
+test("an error in the terminal stands above it, and goes with the next step that works", async () => {
+  test.setTimeout(90_000);
+  const userDataDir = await makeUserDataDir();
+  const workspacePath = await makeWorkspace("terminal-errors");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+  });
+
+  try {
+    const window = await harness.firstWindow();
+    await waitForWorkspaceByPath(window, workspacePath);
+    await createNamedThread(window, "Terminal errors");
+    const terminal = window.getByTestId("integrated-terminal");
+    const error = terminal.locator(".terminal-panel__error");
+    const tabs = window.getByTestId("terminal-tab");
+    const rows = terminal.locator(".xterm-rows > div");
+
+    // A first start that fails has no terminal yet, and still says why.
+    await rename(workspacePath, `${workspacePath}-moved`);
+    await selectSidePanel(window, "Terminal");
+    await expect(error).toContainText("no such file or directory");
+    await expect(error).not.toContainText("remote method");
+    await rename(`${workspacePath}-moved`, workspacePath);
+
+    for (let count = 1; count <= 8; count += 1) {
+      await window.getByLabel("New terminal").click();
+      await expect(tabs).toHaveCount(count);
+      await expect(error).toHaveCount(0);
+    }
+    await expect(rows).not.toHaveCount(24);
+    const allRows = await rows.count();
+
+    const ninthFails = async () => {
+      await window.getByLabel("New terminal").click();
+      await expect(error).toHaveText(
+        "You can have up to 8 terminal tabs. Close one to open another.",
+      );
+      // The terminal stays, and is fitted to the room that is left.
+      await expect.poll(() => rows.count()).toBeLessThan(allRows);
+      await expect(tabs).toHaveCount(8);
+    };
+    const everythingIsBack = async () => {
+      await expect(error).toHaveCount(0);
+      await expect(rows).toHaveCount(allRows);
+    };
+    await ninthFails();
+    await tabs.first().click();
+    await everythingIsBack();
+    await ninthFails();
+    await window.getByLabel("Restart terminal").click();
+    await everythingIsBack();
+    await ninthFails();
+    await terminal.locator(".terminal-panel__tab-close").last().click();
+    await expect(tabs).toHaveCount(7);
+    await everythingIsBack();
   } finally {
     await harness.close();
     await rm(userDataDir, { recursive: true, force: true });

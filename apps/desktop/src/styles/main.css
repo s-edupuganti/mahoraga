@@ -650,8 +650,8 @@
 .terminal-panel {
   min-height: 0;
   min-width: 0;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   background: var(--main);
   color: var(--text);
   overflow: hidden;
@@ -780,6 +780,7 @@
 }
 
 .terminal-panel__viewport {
+  flex: 1 1 0;
   min-height: 0;
   padding: 8px 10px;
   overflow: hidden;
