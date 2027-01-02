@@ -189,6 +189,17 @@ const steps: ExtensionFactory = (pi) => {
     throw new Error("The step was stopped");
   });
   step("finishes", stopped);
+  step("deaf", () => new Promise<void>((resolve) => (goOn = resolve)));
+  pi.registerTool({
+    name: "outer",
+    label: "outer",
+    description: "outer",
+    parameters: { type: "object", properties: {} } as never,
+    execute: async (_id, _input, signal, _onUpdate, context) => {
+      const { result } = await context.executeTool("quick", {}, signal ? { signal } : {});
+      return { content: result.content, details: undefined };
+    },
+  });
   // Whatever Pi does before it asks the model, and after the answer.
   for (const moment of ["input", "before_agent_start", "agent_before_settle"] as const)
     (pi.on as (event: string, handler: () => Promise<void>) => void)(moment, async () => {
@@ -365,6 +376,43 @@ for (const [what, reply, begins, says] of [
     );
   });
 }
+
+for (const [what, reply, stops] of [
+  ["a no", { tool: "wrong", and: "deaf" }, false],
+  ["a Stop while it ran", { tool: "waits", and: "deaf" }, true],
+] as const) {
+  await test(`a step that ended with ${what} is told while another one of the reply still runs`, async (t) => {
+    begun = new Set();
+    const thread = await setUp(t, [reply, { text: "All of it" }], asksFirst);
+    const sent = thread.send("Begin");
+    await stepBegan("deaf")();
+    const stopped = stops ? thread.stop() : undefined;
+    const ended = () =>
+      thread.events.flatMap((event) => (event.type === "toolFinished" ? [event.callId] : []));
+    try {
+      await until(() => ended().length > 0);
+      assert.deepEqual(ended(), ["step-1"]);
+    } finally {
+      goOn();
+      await Promise.all([sent, stopped]);
+    }
+  });
+}
+
+await test("a step that another step made is told too when a Stop ends its question", async (t) => {
+  begun = new Set();
+  const thread = await setUp(t, [{ tool: "outer" }, { text: "Another answer" }], asksFirst);
+  const sent = thread.send("Begin");
+  await stepBegan("question")();
+  await thread.stop();
+  await sent;
+  await thread.send("Go on");
+  await has("runCompleted")(thread);
+  assert.deepEqual(
+    thread.events.flatMap((event) => (event.type === "toolFinished" ? [event.callId] : [])),
+    ["step-1/1", "step-1"],
+  );
+});
 
 await test("an app that is just gone leaves nothing that says it was stopped", async (t) => {
   for (const [replies, begins] of [
