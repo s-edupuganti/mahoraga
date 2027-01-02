@@ -28,7 +28,7 @@ Choose the level in setup or in **Settings > General**. A change applies from th
 | Act   | Clicking and typing in apps in the background                           |
 | Drive | Taking over your mouse and keyboard                                     |
 
-When a step needs more than your level, the agent stops and asks. The question names the step and the level it needs. For a change to a file, it shows the text that goes and the text that comes. Press **Confirm** for yes or **Cancel** for no. If the step is long, scroll to its end first. In the sidebar, a **?** stands beside a thread that waits for your answer.
+When a step needs more than your level, the agent stops and asks. The question names the step and the level it needs. For a change to a file, it shows the new text, and when only a part changes, also the text that goes. Press **Confirm** for yes or **Cancel** for no. If the step is long, scroll to its end first. In the sidebar, a **?** stands beside a thread that waits for your answer.
 
 - **Yes** covers steps of that kind until your next message, also one you queued or one from another thread. Files and commands are one kind of step; other tools need their own yes. A command that takes a picture of the screen, or clicks in another app, is a kind of its own.
 - **Yes to a screen step** also covers screen steps that need less: after a yes to a click, pointing does not ask. It covers no files, commands or other tools. When you hand Freefall a whole screen task, one yes covers the whole job.
@@ -94,7 +94,7 @@ If you once gave Freefall an AI company of its own in Freefall's settings, Freef
 
 - **chat, shell, screen** say what kind of step it was. The thread header counts the shell and screen steps.
 - **cannot be undone** marks steps such as deleting a file or clicking something live. It is a warning, not a promise that every other step can be reversed.
-- A step that was held back says why: **You said no**, **Not allowed at Look** (or the level you were at), **Nobody answered**, or **Not run** with the reason.
+- A step that was held back says why: **You said no**, **Not allowed at Talk**, **Nobody answered**, or **Not run** with the reason.
 - **No result was saved for this step** means that nobody knows whether it ran. Check before you have it done again.
 - A screen step that Freefall refused reads **Not done**.
 - **Reopen Freefall to continue** shows under a screen step when Freefall has been stopped. See [If something is wrong](#if-something-is-wrong).
