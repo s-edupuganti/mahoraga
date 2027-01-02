@@ -279,6 +279,23 @@ test("focus does not replace an answer that arrived during the transcript read",
   }
 });
 
+async function branchElsewhere(started: DesktopAppStore, thread: SessionRef) {
+  const file = await started.sessionFilePath(thread);
+  if (!file) throw new Error("No thread file");
+  const place = {
+    type: "custom",
+    id: "another",
+    parentId: null,
+    timestamp: new Date().toISOString(),
+    customType: "another",
+  };
+  await appendFile(file, `${JSON.stringify(place)}\n`);
+  await appendMessagesToSessionFile(file, [
+    { role: "user", text: "Question there" },
+    { role: "assistant", text: "Answer there" },
+  ]);
+}
+
 test("a branch read on focus but never shown still warns before sending", async () => {
   const server = await useScriptedModel();
   try {
@@ -286,20 +303,7 @@ test("a branch read on focus but never shown still warns before sending", async 
     const key = `${thread.workspaceId}:${thread.sessionId}`;
     const events = started["sessionEventQueues"];
     await events.get(key);
-    const file = await started.sessionFilePath(thread);
-    if (!file) throw new Error("No thread file");
-    const place = {
-      type: "custom",
-      id: "another",
-      parentId: null,
-      timestamp: new Date().toISOString(),
-      customType: "another",
-    };
-    await appendFile(file, `${JSON.stringify(place)}\n`);
-    await appendMessagesToSessionFile(file, [
-      { role: "user", text: "Question there" },
-      { role: "assistant", text: "Answer there" },
-    ]);
+    await branchElsewhere(started, thread);
 
     // The queued notice changes the shown rows after focus reads the other branch.
     let release = () => {};
@@ -331,6 +335,42 @@ test("a branch read on focus but never shown still warns before sending", async 
     expect(await shown()).toEqual(["Question there", "Answer there"]);
     await started.submitComposer(thread, "Next question");
     expect(server.requests).toHaveLength(1);
+  } finally {
+    await server.close();
+  }
+});
+
+test("focus tells the window about a new branch before the file check can hold it up", async () => {
+  const server = await useScriptedModel();
+  try {
+    const { started, thread } = await restore(AFTER_ITS_ANSWER);
+    await started["sessionEventQueues"].get(`${thread.workspaceId}:${thread.sessionId}`);
+    let shown: string[] = [];
+    await new Promise<void>((ready) => {
+      started.subscribeToSelectedTranscript((payload) => {
+        shown =
+          payload?.transcript.flatMap((row) => (row.kind === "message" ? [row.text] : [])) ?? [];
+        ready();
+      });
+    });
+    expect(shown).toEqual(["Question", "Answer"]);
+    await branchElsewhere(started, thread);
+
+    // A send can reach main while it is still looking up the file. Only the listener sees what
+    // was sent to the window. Reading the cache here would already give the other branch.
+    let beforeSend: string[] | undefined;
+    const record = started["recordSelectedTranscriptFileStat"].bind(started);
+    started["recordSelectedTranscriptFileStat"] = async (ref) => {
+      started["recordSelectedTranscriptFileStat"] = record;
+      beforeSend = shown;
+      await started.submitComposer(thread, "Next question");
+      await record(ref);
+    };
+    await started["reloadSelectedTranscriptIfChangedOnFocus"](thread.workspaceId);
+    expect({ beforeSend, requests: server.requests.length }).toEqual({
+      beforeSend: ["Question there", "Answer there"],
+      requests: 1,
+    });
   } finally {
     await server.close();
   }
