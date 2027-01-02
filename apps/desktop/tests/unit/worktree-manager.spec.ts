@@ -300,7 +300,7 @@ test("folders list only the app worktrees they own and never remove the user's o
     // Even a checkout no folder has opened, which the catalog does not know, is refused.
     const unopened = join(root, "elsewhere", "unopened");
     await git(repo, "worktree", "add", "-b", "feature/unopened", unopened, "HEAD");
-    await expect(manager.removeWorktree(main, unopened)).rejects.toThrow(
+    await expect(manager.removeWorktree(main, await realpath(unopened))).rejects.toThrow(
       "Only worktrees created by Mahoraga can be removed here.",
     );
     expect(await pathExists(unopened)).toBe(true);
@@ -321,7 +321,7 @@ test("a user's checkout inside the app worktree folder still cannot be removed",
     await mkdir(join(root, "worktrees", "repo"), { recursive: true });
     await git(repo, "worktree", "add", "-b", "feature/manual", manual, "HEAD");
 
-    await expect(manager.removeWorktree(main, manual)).rejects.toThrow(
+    await expect(manager.removeWorktree(main, await realpath(manual))).rejects.toThrow(
       "Only worktrees created by Mahoraga can be removed here.",
     );
     expect(await pathExists(manual)).toBe(true);
@@ -663,12 +663,13 @@ test("Remove worktree asks about the folder that Git would delete, also without 
     },
   } as never);
 
-  for (const worktreeId of [made.path, made.path.replace(root, `${root}-link`)]) {
-    expect(await owner.removeWorktree({ workspaceId: repo, worktreeId })).toContain(
-      "A thread is still working in this worktree. Stop it first.",
-    );
-  }
-  expect(asked).toEqual([made.path, made.path]);
+  const remove = (worktreeId: string) => owner.removeWorktree({ workspaceId: repo, worktreeId });
+  expect(await remove(made.path)).toContain(
+    "A thread is still working in this worktree. Stop it first.",
+  );
+  // The app names a worktree by where it really is, and only by that.
+  expect(await remove(made.path.replace(root, `${root}-link`))).toContain("nothing was removed");
+  expect(asked).toEqual([made.path]);
   expect(await pathExists(made.path)).toBe(true);
   await rm(`${root}-link`);
   await rm(root, { recursive: true, force: true });
@@ -701,12 +702,16 @@ test("a worktree whose place leads to another one now takes nothing from that on
   const moved = "its old place leads to another one";
   await expect(remove(asked.worktreeId)).rejects.toThrow(moved);
   await expect(remove(askedToo.worktreeId)).rejects.toThrow(moved);
-  await catalog.worktrees.deleteWorktree(asked.worktreeId);
-  await expect(remove(asked.worktreeId)).rejects.toThrow(moved);
+  for (const { worktreeId } of [asked, askedToo]) {
+    await catalog.worktrees.deleteWorktree(worktreeId);
+    await expect(remove(worktreeId)).rejects.toThrow(moved);
+  }
   expect(reached).toEqual([]);
 
-  const told = String(await manager.undoWorktree(main, asked, "no thread"));
-  expect(told).toContain(`It is in ${asked.path}, on the branch pi/repo-task.`);
+  for (const made of [asked, askedToo]) {
+    const told = String(await manager.undoWorktree(main, made, "no thread"));
+    expect(told).toContain(`It is in ${made.path}, on the branch ${made.branchName}.`);
+  }
   const referencedPaths = new Set([other.path, otherToo.path]);
   const pruned = await manager.pruneOrphanedWorktrees({ worktreeRoot, referencedPaths });
   expect(pruned.removed).toEqual([]);

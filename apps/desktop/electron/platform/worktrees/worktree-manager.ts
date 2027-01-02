@@ -199,13 +199,14 @@ export class GitWorktreeManager {
     if (!normalizedPath) {
       throw new Error("Worktree path cannot be empty.");
     }
-    const path = resolve(normalizedPath);
+    const folder = resolve(normalizedPath);
     const { branchName } = input;
     const madeAt = await findCommit(repoRoot, input.startPoint?.trim() || "HEAD");
 
-    await mkdir(dirname(path), { recursive: true });
+    await mkdir(dirname(folder), { recursive: true });
     // Both fail when it is there already, so that what is undone below is surely this call's.
-    await mkdir(path);
+    await mkdir(folder);
+    const path = await canonicalPath(folder);
     try {
       await runGit(["-C", repoRoot, "branch", branchName, madeAt]);
     } catch (error) {
@@ -251,17 +252,15 @@ export class GitWorktreeManager {
     worktreeId: string,
     options: RemoveWorktreeOptions = {},
   ): Promise<string> {
-    const repoRoot = await resolveRepositoryRoot(workspace.path);
-    const { worktrees } = this.options.catalogStorage;
-    const place = await placeOf(worktreeId);
-    const existing =
-      (await worktrees.getWorktree(worktreeId)) ?? (await worktrees.getWorktree(place));
-    const targetPath = existing?.path ?? place;
-    if ((await placeOf(targetPath)) !== targetPath || (await isLink(targetPath))) {
+    // Its ID is where it really was when it was listed.
+    if (await leadsElsewhere(worktreeId)) {
       throw new Error(
         "This worktree was moved, and its old place leads to another one, so nothing was removed.",
       );
     }
+    const targetPath = worktreeId;
+    const repoRoot = await resolveRepositoryRoot(workspace.path);
+    const existing = await this.options.catalogStorage.worktrees.getWorktree(worktreeId);
     if (
       existing?.kind === "primary" ||
       (!existing && targetPath === (await canonicalPath(workspace.path)))
@@ -335,14 +334,13 @@ export class GitWorktreeManager {
     made: MadeWorktree,
     failure: unknown,
   ): Promise<unknown> {
-    const { branchName, madeAt } = made;
-    const path = await placeOf(made.path);
+    const { path, branchName, madeAt } = made;
     try {
+      if (await leadsElsewhere(path)) throw new Error("it was moved");
       const repoRoot = await resolveRepositoryRoot(workspace.path);
       // Git can have failed before it put anything there.
       if (!(await removeEmptyFolder(path))) {
-        if ((await isLink(path)) || !(await isAsMade(path, made)))
-          throw new Error("something was put there");
+        if (!(await isAsMade(path, made))) throw new Error("something was put there");
         await runGit([...COUNT_NEW_FILES, "-C", repoRoot, "worktree", "remove", path]);
       }
       // Only while it is at that commit. `branch -d` would ask whether the first folder has it.
@@ -770,14 +768,13 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-/** Where a worktree is, or was. A link there is not followed, for it can lead to another one. */
-async function placeOf(path: string): Promise<string> {
-  const given = resolve(path);
-  return join(await canonicalPath(dirname(given)), basename(given));
-}
-
-async function isLink(path: string): Promise<boolean> {
-  return (await lstat(path).catch(() => undefined))?.isSymbolicLink() ?? false;
+/**
+ * Whether the real path that a worktree had is a link now, or a folder above it is. What is found
+ * there can be another worktree.
+ */
+async function leadsElsewhere(path: string): Promise<boolean> {
+  const isLink = (await lstat(path).catch(() => undefined))?.isSymbolicLink() ?? false;
+  return isLink || join(await canonicalPath(dirname(path)), basename(path)) !== path;
 }
 
 async function canonicalPath(pathValue: string): Promise<string> {
