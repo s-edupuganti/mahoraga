@@ -86,6 +86,38 @@ await test("the default model set in one folder is the one that another folder s
   });
 });
 
+await test("saving one setting in another folder still shows what the first folder chose", async () => {
+  const changes = {
+    model: (supervisor: RuntimeSupervisor, folder: { workspaceId: string; path: string }) =>
+      supervisor.setDefaultModel(folder, { provider: PROVIDER, modelId: "second" }),
+    level: (supervisor: RuntimeSupervisor, folder: { workspaceId: string; path: string }) =>
+      supervisor.setDefaultThinkingLevel(folder, "high"),
+    list: (supervisor: RuntimeSupervisor, folder: { workspaceId: string; path: string }) =>
+      supervisor.setScopedModelPatterns(folder, [pattern("second")]),
+  };
+  for (const last of Object.values(changes)) {
+    const { supervisor, here, there } = await twoFolders({
+      defaultProvider: PROVIDER,
+      defaultModel: "first",
+      defaultThinkingLevel: "low",
+      enabledModels: MODELS.map(pattern),
+    });
+    for (const change of Object.values(changes)) {
+      if (change !== last) await change(supervisor, here);
+    }
+    await last(supervisor, there);
+
+    for (const folder of [here, there]) {
+      assert.deepEqual(await supervisor.getGlobalModelSettings(folder), {
+        defaultProvider: PROVIDER,
+        defaultModelId: "second",
+        defaultThinkingLevel: "high",
+        enabledModelPatterns: [pattern("second")],
+      });
+    }
+  }
+});
+
 await test("an extension switched off in one folder stays off when another folder switches one", async () => {
   const { supervisor, here, there, extension, saved } = await twoFolders();
 

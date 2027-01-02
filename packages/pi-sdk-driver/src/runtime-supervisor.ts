@@ -156,7 +156,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   private readonly agentName: string | undefined;
   private readonly accountModels: AccountModelStore;
   private readonly contexts = new Map<string, RuntimeContext>();
-  /** Every open folder has a copy of Pi's settings. This one was saved or read again last. */
+  /** Every open folder has a copy of Pi's settings. This one was read again last. */
   private newestSettings: SettingsManager | undefined;
 
   constructor(options: RuntimeSupervisorOptions = {}) {
@@ -384,8 +384,8 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     },
   ): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
+    await this.readSettingsAgain(context);
     context.settingsManager.setDefaultModelAndProvider(selection.provider, selection.modelId);
-    this.newestSettings = context.settingsManager;
     await context.settingsManager.flush();
     return this.buildSnapshot(context);
   }
@@ -418,8 +418,8 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     if (!thinkingLevel) {
       throw new Error("Thinking level is required.");
     }
+    await this.readSettingsAgain(context);
     context.settingsManager.setDefaultThinkingLevel(thinkingLevel);
-    this.newestSettings = context.settingsManager;
     await context.settingsManager.flush();
     return this.buildSnapshot(context);
   }
@@ -523,8 +523,8 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     patterns: readonly string[],
   ): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
+    await this.readSettingsAgain(context);
     context.settingsManager.setEnabledModels(patterns.length > 0 ? [...patterns] : undefined);
-    this.newestSettings = context.settingsManager;
     await context.settingsManager.flush();
     return this.buildSnapshot(context);
   }
@@ -989,6 +989,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
       );
   }
 
+  /** Called right before a change, so that this copy has all that other folders saved. */
   private async readSettingsAgain({ settingsManager }: RuntimeContext): Promise<void> {
     await settingsManager.reload();
     this.newestSettings = settingsManager;
