@@ -169,11 +169,11 @@ export function fuzzyMatch(query: string, text: string): FuzzyMatch | null {
 
 /**
  * An accented letter can be saved as one character or as a letter and its accent, which look the
- * same. Gives the query in both forms, or once when it has no such letter.
+ * same. Gives the query as it was typed, which can mix them, and in both forms.
  */
 function queryForms(query: string): readonly string[] {
   const normalized = normalizeQuery(query);
-  return [...new Set([normalized.normalize("NFC"), normalized.normalize("NFD")])];
+  return [...new Set([normalized, normalized.normalize("NFC"), normalized.normalize("NFD")])];
 }
 
 function matchAnyForm(forms: readonly string[], text: string): FuzzyMatch | null {

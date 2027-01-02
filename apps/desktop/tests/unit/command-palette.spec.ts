@@ -148,4 +148,8 @@ test("finds an accented name whichever way its letters were saved", () => {
   const typed = "re\u0301sume\u0301";
   expect(rankByFuzzy(["R\u00e9sum\u00e9"], typed, (title) => title)).toHaveLength(1);
   expect(rankByFuzzy(["Resume"], "r\u00e9sum\u00e9", (title) => title)).toEqual([]);
+  // One name can hold both ways, and is found by itself.
+  const mixed = "re\u0301sum\u00e9";
+  const [same] = rankPaths([`notes/${mixed}.pdf`], mixed, 10);
+  expect(same?.match.positions).toEqual([6, 7, 8, 9, 10, 11, 12]);
 });
