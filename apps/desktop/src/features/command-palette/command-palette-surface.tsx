@@ -81,8 +81,9 @@ export function CommandPaletteSurface({
   // Ranking a large tree can take tens of milliseconds; keep typing responsive.
   const fileQuery = useDeferredValue(query);
   const rankedFiles = useMemo(
-    () => (mode === "files" && files ? rankPaths(files, fileQuery, FILE_RESULT_LIMIT) : []),
-    [fileQuery, files, mode],
+    () =>
+      mode === "files" && !failed && files ? rankPaths(files, fileQuery, FILE_RESULT_LIMIT) : [],
+    [failed, fileQuery, files, mode],
   );
 
   // Cheap for hundreds of threads; only the file ranking is memoized.
@@ -136,7 +137,7 @@ export function CommandPaletteSurface({
     label = "Go to file";
     placeholder = fileScope ? `Search files in ${fileScope.label}` : "Search files";
     sections =
-      fileScope && files
+      fileScope && !failed && files
         ? buildFileSections({
             query: fileQuery,
             ranked: rankedFiles,

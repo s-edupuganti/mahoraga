@@ -1,6 +1,7 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { LOCALE_STORAGE_KEY } from "../../src/i18n";
 import {
   createNamedThread,
   launchDesktop,
@@ -131,6 +132,205 @@ test("Files explorer drops the previous workspace tree after a folder switch", a
       workbench.locator('.file-workbench__tree-row--file[data-file-path="alpha-only.md"]'),
     ).toHaveCount(0);
   } finally {
+    await harness.close();
+  }
+});
+
+async function denyDirReadInMain(
+  harness: Awaited<ReturnType<typeof launchDesktop>>,
+  deniedPath: string,
+): Promise<{
+  getDeniedReads: () => Promise<number>;
+  restore: () => Promise<void>;
+}> {
+  await harness.electronApp.evaluate(({}, targetPath) => {
+    const fs = process.getBuiltinModule("node:fs/promises") as typeof import("node:fs/promises");
+    const mod = process.getBuiltinModule("node:module") as typeof import("node:module");
+    const originalOpendir = fs.opendir;
+    const originalReaddir = fs.readdir;
+    const state = globalThis as {
+      __originalOpendir?: typeof originalOpendir;
+      __originalReaddir?: typeof originalReaddir;
+      __deniedFolderReads?: number;
+    };
+    state.__originalOpendir = originalOpendir;
+    state.__originalReaddir = originalReaddir;
+    state.__deniedFolderReads = 0;
+    const deny = () => {
+      state.__deniedFolderReads = (state.__deniedFolderReads ?? 0) + 1;
+      return Promise.reject(Object.assign(new Error("Cannot list folder"), { code: "EACCES" }));
+    };
+    fs.opendir = ((...args: Parameters<typeof originalOpendir>) =>
+      args[0] === targetPath ? deny() : originalOpendir(...args)) as typeof originalOpendir;
+    fs.readdir = ((...args: Parameters<typeof originalReaddir>) =>
+      args[0] === targetPath ? deny() : originalReaddir(...args)) as typeof originalReaddir;
+    mod.syncBuiltinESMExports();
+  }, deniedPath);
+
+  let restored = false;
+  return {
+    getDeniedReads: () =>
+      harness.electronApp.evaluate(
+        () => (globalThis as { __deniedFolderReads?: number }).__deniedFolderReads ?? 0,
+      ),
+    restore: async () => {
+      if (restored) {
+        return;
+      }
+      restored = true;
+      await harness.electronApp
+        .evaluate(() => {
+          const fs = process.getBuiltinModule(
+            "node:fs/promises",
+          ) as typeof import("node:fs/promises");
+          const mod = process.getBuiltinModule("node:module") as typeof import("node:module");
+          const state = globalThis as {
+            __originalOpendir?: typeof fs.opendir;
+            __originalReaddir?: typeof fs.readdir;
+          };
+          let changed = false;
+          if (state.__originalOpendir) {
+            fs.opendir = state.__originalOpendir;
+            delete state.__originalOpendir;
+            changed = true;
+          }
+          if (state.__originalReaddir) {
+            fs.readdir = state.__originalReaddir;
+            delete state.__originalReaddir;
+            changed = true;
+          }
+          if (changed) {
+            mod.syncBuiltinESMExports();
+          }
+        })
+        .catch(() => undefined);
+    },
+  };
+}
+
+for (const problem of ["moved", "denied"] as const) {
+  test(`Files distinguishes a ${problem} project folder from an empty one and recovers on Refresh`, async () => {
+    test.setTimeout(60_000);
+    const userDataDir = await makeUserDataDir();
+    const workspacePath = await makeWorkspace(`files-${problem}`);
+    await writeFile(join(workspacePath, "note.txt"), "Hello", "utf8");
+
+    const harness = await launchDesktop(userDataDir, {
+      initialWorkspaces: [workspacePath],
+      testMode: "background",
+    });
+    let moved = false;
+    let denied: Awaited<ReturnType<typeof denyDirReadInMain>> | null = null;
+    try {
+      const window = await harness.firstWindow();
+      await createNamedThread(window, "Files");
+      await selectSidePanel(window, "Files");
+
+      const explorer = window.getByTestId("file-explorer");
+      const noteRow = explorer.locator('[data-file-path="note.txt"]');
+      await expect(noteRow).toBeVisible();
+      await noteRow.click();
+      await expect(window.getByTestId("file-workbench-preview")).toContainText("Hello");
+
+      if (problem === "moved") {
+        await rename(workspacePath, `${workspacePath}-moved`);
+        moved = true;
+      } else {
+        denied = await denyDirReadInMain(harness, workspacePath);
+      }
+
+      await explorer.getByLabel("Refresh").click();
+      await expect(explorer).toContainText("Couldn't load files");
+      await expect(explorer.getByRole("alert")).toHaveText("Couldn't load files");
+      await expect(explorer).not.toContainText("No files in this folder");
+      await expect(explorer).not.toContainText("No indexed files");
+      if (denied) {
+        expect(await denied.getDeniedReads()).toBeGreaterThan(0);
+      }
+
+      // Chinese localization shows the localized load error instead of the empty-folder copy.
+      await window.evaluate((storageKey) => {
+        globalThis.localStorage.setItem(storageKey, "zh-CN");
+      }, LOCALE_STORAGE_KEY);
+      await window.reload();
+      await expect(window.getByTestId("file-explorer")).toContainText("无法加载文件");
+
+      // Switch back to English and recover the folder; Refresh brings files back.
+      await window.evaluate((storageKey) => {
+        globalThis.localStorage.setItem(storageKey, "en");
+      }, LOCALE_STORAGE_KEY);
+      await window.reload();
+      await expect(window.getByTestId("file-explorer")).toContainText("Couldn't load files");
+
+      if (moved) {
+        await rename(`${workspacePath}-moved`, workspacePath);
+        moved = false;
+      } else if (denied) {
+        await denied.restore();
+      }
+
+      await window.getByTestId("file-explorer").getByLabel("Refresh").click();
+      await expect(
+        window.getByTestId("file-explorer").locator('[data-file-path="note.txt"]'),
+      ).toBeVisible();
+    } finally {
+      if (moved) {
+        await rename(`${workspacePath}-moved`, workspacePath);
+      }
+      await denied?.restore();
+      await harness.close();
+    }
+  });
+}
+
+test("Files shows an empty state for an empty folder and keeps readable siblings when a subfolder cannot be read", async () => {
+  test.setTimeout(60_000);
+  const userDataDir = await makeUserDataDir();
+  const workspacePath = await makeWorkspace("empty-and-partial");
+  await rm(join(workspacePath, "README.md"));
+
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+  });
+  let denied: Awaited<ReturnType<typeof denyDirReadInMain>> | null = null;
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Empty and partial");
+    await selectSidePanel(window, "Files");
+
+    const explorer = window.getByTestId("file-explorer");
+    await expect(explorer).toContainText("No files in this folder");
+    await expect(explorer).not.toContainText("Couldn't load files");
+
+    await window.evaluate((storageKey) => {
+      globalThis.localStorage.setItem(storageKey, "zh-CN");
+    }, LOCALE_STORAGE_KEY);
+    await window.reload();
+    await expect(window.getByTestId("file-explorer")).toContainText("此文件夹中没有文件");
+    await expect(window.getByTestId("file-explorer")).not.toContainText("无法加载文件");
+    await window.evaluate((storageKey) => {
+      globalThis.localStorage.setItem(storageKey, "en");
+    }, LOCALE_STORAGE_KEY);
+    await window.reload();
+    await expect(window.getByTestId("file-explorer")).toContainText("No files in this folder");
+
+    // Create readable siblings plus one unreadable subfolder; Refresh lists the readable siblings.
+    await mkdir(join(workspacePath, "good"), { recursive: true });
+    await mkdir(join(workspacePath, "blocked"), { recursive: true });
+    await writeFile(join(workspacePath, "visible.txt"), "ok", "utf8");
+    await writeFile(join(workspacePath, "good", "child.txt"), "ok", "utf8");
+    await writeFile(join(workspacePath, "blocked", "secret.txt"), "nope", "utf8");
+
+    denied = await denyDirReadInMain(harness, join(workspacePath, "blocked"));
+
+    await explorer.getByLabel("Refresh").click();
+    await expect(explorer.locator('[data-file-path="visible.txt"]')).toBeVisible();
+    await explorer.locator(".file-workbench__tree-row--dir", { hasText: "good" }).click();
+    await expect(explorer.locator('[data-file-path="good/child.txt"]')).toBeVisible();
+    await expect(explorer).not.toContainText("Couldn't load files");
+  } finally {
+    await denied?.restore();
     await harness.close();
   }
 });

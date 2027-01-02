@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import fsPromises, { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -144,9 +145,90 @@ test("lists a folder its enclosing repository ignores from disk", async () => {
   expect(await listWorkspaceFiles(workspacePath)).toEqual(["main.ts"]);
 });
 
-test("returns an empty list for a missing folder", async () => {
-  const files = await listWorkspaceFiles(join(tmpdir(), "pi-gui-missing-workspace-files"));
-  expect(files).toEqual([]);
+async function withDeniedDirRead<T>(
+  deniedPath: string,
+  run: (getDeniedReads: () => number) => Promise<T>,
+): Promise<T> {
+  const originalOpendir = fsPromises.opendir;
+  const originalReaddir = fsPromises.readdir;
+  let deniedReads = 0;
+  const deny = () => {
+    deniedReads += 1;
+    return Promise.reject(Object.assign(new Error("Cannot list folder"), { code: "EACCES" }));
+  };
+  fsPromises.opendir = ((...args: Parameters<typeof originalOpendir>) =>
+    args[0] === deniedPath ? deny() : originalOpendir(...args)) as typeof originalOpendir;
+  fsPromises.readdir = ((...args: Parameters<typeof originalReaddir>) =>
+    args[0] === deniedPath ? deny() : originalReaddir(...args)) as typeof originalReaddir;
+  syncBuiltinESMExports();
+  try {
+    return await run(() => deniedReads);
+  } finally {
+    fsPromises.opendir = originalOpendir;
+    fsPromises.readdir = originalReaddir;
+    syncBuiltinESMExports();
+  }
+}
+
+test("rejects when the project folder is missing or moved", async () => {
+  await expect(
+    listWorkspaceFiles(join(tmpdir(), "pi-gui-missing-workspace-files")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+
+  const { path: repoPath, git } = await makeGitRepo("moved-git-repo");
+  await writeFile(join(repoPath, "tracked.ts"), "export {}\n", "utf8");
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+  const movedPath = `${repoPath}-moved`;
+  await rename(repoPath, movedPath);
+  try {
+    await expect(listWorkspaceFiles(repoPath)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rename(movedPath, repoPath);
+  }
+});
+
+test("rejects when the project folder cannot be read", async () => {
+  const workspacePath = await makeFolder("unreadable-root");
+  await writeFile(join(workspacePath, "note.txt"), "hello\n", "utf8");
+
+  await withDeniedDirRead(workspacePath, async (getDeniedReads) => {
+    await expect(listWorkspaceFiles(workspacePath)).rejects.toMatchObject({ code: "EACCES" });
+    expect(getDeniedReads()).toBeGreaterThan(0);
+  });
+});
+
+test("rejects when a project folder inside a Git checkout cannot be read, while a readable empty one returns []", async () => {
+  const { path: repoPath, git } = await makeGitRepo("unreadable-git-child");
+  await writeFile(join(repoPath, "root.txt"), "tracked\n", "utf8");
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+
+  const emptyReadable = join(repoPath, "empty-readable");
+  const unreadableChild = join(repoPath, "unreadable-child");
+  await mkdir(emptyReadable, { recursive: true });
+  await mkdir(unreadableChild, { recursive: true });
+
+  expect(await listWorkspaceFiles(emptyReadable)).toEqual([]);
+
+  await withDeniedDirRead(unreadableChild, async (getDeniedReads) => {
+    await expect(listWorkspaceFiles(unreadableChild)).rejects.toMatchObject({ code: "EACCES" });
+    expect(getDeniedReads()).toBeGreaterThan(0);
+  });
+});
+
+test("keeps readable siblings when a single subfolder cannot be read", async () => {
+  const workspacePath = await makeFolder("unreadable-subfolder");
+  await mkdir(join(workspacePath, "good"), { recursive: true });
+  await mkdir(join(workspacePath, "blocked"), { recursive: true });
+  await writeFile(join(workspacePath, "readable.txt"), "ok\n", "utf8");
+  await writeFile(join(workspacePath, "good", "inside.txt"), "ok\n", "utf8");
+  await writeFile(join(workspacePath, "blocked", "secret.txt"), "nope\n", "utf8");
+
+  await withDeniedDirRead(join(workspacePath, "blocked"), async (getDeniedReads) => {
+    expect(await listWorkspaceFiles(workspacePath)).toEqual(["good/inside.txt", "readable.txt"]);
+    expect(getDeniedReads()).toBeGreaterThan(0);
+  });
 });
 
 test("reads the folder anew each time", async () => {
