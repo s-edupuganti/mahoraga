@@ -1470,7 +1470,7 @@ export class SessionSupervisor {
           if (!current.isStreaming) throw finished();
           this.setWaiting(record, [...record.queuedMessages, entry]);
           try {
-            await queueInPi(current, entry);
+            await this.giveToPi(current, entry);
           } catch (error) {
             this.forgetMessage(record, entry);
             throw error;
@@ -1916,14 +1916,25 @@ export class SessionSupervisor {
     session.clearQueue();
     if (this.sendsNoMore) return;
     for (const message of messages) {
-      await queueInPi(session, message).catch((error: unknown) => {
+      await this.giveToPi(session, message).catch((error: unknown) => {
         // It still waits in the list, for a turn of its own.
         console.warn(
           `[pi-sdk-driver] pi did not queue a message for ${sessionKey(record.ref)}:`,
           error,
         );
       });
+      // A Stop or a quit came meanwhile, and the others stay here as well.
+      if (!this.maySendNow(message)) return;
     }
+  }
+
+  /** Unless a Stop or a quit comes while an extension looks at it: then it stays here. */
+  private giveToPi(session: AgentSession, message: SessionQueuedMessage): Promise<void> {
+    return queueInPi(session, message, () => this.maySendNow(message));
+  }
+
+  private maySendNow(message: SessionQueuedMessage): boolean {
+    return !this.sendsNoMore && !this.stoppedMessages.has(message);
   }
 
   /** pi does not have it: it waits in front again, and nothing starts until the person acts. */
@@ -3599,10 +3610,9 @@ export class SessionSupervisor {
           if (queuedMessage) {
             record.startingQueuedMessage = undefined;
             record.leavingMessages = [...record.leavingMessages, queuedMessage];
-            // By name: a Stop can have set it aside while it was still being given to pi.
             this.setWaiting(
               record,
-              record.queuedMessages.filter(({ id }) => id !== queuedMessage.id),
+              record.queuedMessages.filter((message) => message !== queuedMessage),
             );
             record.updatedAt = timestamp;
             this.updatePreviewFromMessage(record, event.message);

@@ -18,10 +18,14 @@ interface PiQueues {
 const inPi = new WeakMap<SessionQueuedMessage, object>();
 const ours = new WeakMap<object, SessionQueuedMessage>();
 
-/** Puts a message at the end of Pi's queue. The caller does so one message at a time. */
+/**
+ * Puts a message at the end of Pi's queue. The caller does so one message at a time. An extension can
+ * take long before Pi has it, so `maySend` is asked again in the moment in which it would.
+ */
 export async function queueInPi(
   session: AgentSession,
   message: SessionQueuedMessage,
+  maySend: () => boolean,
 ): Promise<void> {
   const { agent } = session;
   const { mode, attachments } = message;
@@ -33,6 +37,7 @@ export async function queueInPi(
   inPi.delete(message);
   const add = agent[mode];
   agent[mode] = (queued) => {
+    if (!maySend()) return;
     inPi.set(message, queued);
     ours.set(queued, message);
     add.call(agent, queued);

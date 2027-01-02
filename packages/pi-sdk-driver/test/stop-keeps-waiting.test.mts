@@ -184,43 +184,105 @@ await test("a message that was just being added when a Stop came waits once, or 
   assert.equal(thread.said().filter((text) => text === "A").length, sent);
 });
 
-await test("a message that Pi gets and starts while a Stop sets it aside does not wait as well", async (t) => {
-  const [ending, addingA, addingB] = [pause(t), pause(t), pause(t)];
+for (const end of ["Stop", "quit"] as const)
+  await test(`a ${end} while several are given to Pi, one by one, lets none of them through`, async (t) => {
+    const [ending, addingA] = [pause(t), pause(t)];
+    let holds = false;
+    const seen: string[] = [];
+    const thread = await working(t, (pi) => {
+      pi.on("turn_end", () => (holds ? ending.here() : undefined));
+      pi.on("input", async ({ text }) => {
+        seen.push(text);
+        if (text === "A") await addingA.here();
+        return undefined;
+      });
+    });
+    holds = true;
+    // The answer is there, and Pi looks for more once this turn has ended.
+    thread.answer.release();
+    await ending.arrived;
+    const added = thread.change((all) => [
+      ...all,
+      ...["A", "B", "C"].map((text) => ({
+        id: text,
+        mode: text === "B" ? ("steer" as const) : ("followUp" as const),
+        text,
+        createdAt: "",
+        updatedAt: "",
+      })),
+    ]);
+    await addingA.arrived;
+    if (end === "quit") thread.stopSending();
+    const stopped = end === "quit" ? thread.stopRuns() : thread.stop();
+    addingA.release();
+    await added;
+    ending.release();
+    await Promise.all([stopped, thread.second]);
+    await rest();
+    assert.deepEqual(thread.started, []);
+    assert.equal(thread.asked.length, 2);
+    assert.equal(seen.includes("B"), false);
+    assert.equal(thread.session().pendingMessageCount, 0);
+    assert.deepEqual(
+      thread.left().map(([text]) => text),
+      ["A", "B", "C"],
+    );
+    if (end === "Stop") assert.deepEqual(thread.left(), aside("A", "B", "C"));
+  });
+
+await test("a message told to be unsent is not taken in the moment in which Pi would get it", async (t) => {
+  const [ending, looking] = [pause(t), pause(t)];
   let holds = false;
   const thread = await working(t, (pi) => {
     pi.on("turn_end", () => (holds ? ending.here() : undefined));
     pi.on("input", async ({ text }) => {
-      if (text === "A") await addingA.here();
-      if (text === "B") await addingB.here();
+      if (text === "A") await looking.here();
       return undefined;
     });
   });
   holds = true;
-  // The answer is there, and Pi looks for more once this turn has ended.
   thread.answer.release();
   await ending.arrived;
-  const added = thread.change((all) => [
-    ...all,
-    ...["A", "B"].map((text) => ({
-      id: text,
-      mode: "followUp" as const,
-      text,
-      createdAt: "",
-      updatedAt: "",
-    })),
-  ]);
-  await addingA.arrived;
+  const { agent } = thread.session();
+  const followUp = agent.followUp.bind(agent);
+  // Pi looks for more at once, before anything can take it back.
+  agent.followUp = (message) => {
+    followUp(message);
+    ending.release();
+  };
+  const added = thread.queue("A", { id: "a" });
+  await looking.arrived;
   const stopped = thread.stop();
-  addingA.release();
-  await addingB.arrived;
+  await until(() => thread.returned.length === 1);
+  looking.release();
+  await added;
   ending.release();
-  await until(() => thread.started.length > 0);
-  addingB.release();
-  await Promise.all([added, stopped, thread.second]);
+  await Promise.all([stopped, thread.second]);
   await rest();
-  assert.deepEqual(thread.started, ["A"]);
-  assert.equal(thread.said().filter((text) => text === "A").length, 1);
-  assert.deepEqual(thread.left(), aside("B"));
+  assert.deepEqual(thread.started, []);
+  assert.equal(thread.asked.length, 2);
+  assert.deepEqual(thread.left(), aside("A"));
+});
+
+await test("a correction that an extension still looks at when a Stop comes waits, and does not go out", async (t) => {
+  const looking = pause(t);
+  const thread = await working(t, (pi) => {
+    pi.on("input", async ({ text }) => {
+      if (text === "A") await looking.here();
+      return undefined;
+    });
+  });
+  const given = thread.driver().sendUserMessage(thread.ref, { text: "A", deliverAs: "steer" });
+  await looking.arrived;
+  const stopped = thread.stop();
+  looking.release();
+  await given;
+  thread.answer.release();
+  await Promise.all([stopped, thread.second]);
+  await rest();
+  assert.deepEqual(thread.started, []);
+  assert.deepEqual(thread.left(), aside("A"));
+  assert.equal(thread.asked.length, 2);
 });
 
 await test("a message that Pi could not save as a Stop came waits, and is not sent by itself", async (t) => {
