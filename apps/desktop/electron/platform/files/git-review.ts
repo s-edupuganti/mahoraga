@@ -1131,8 +1131,10 @@ export async function changeGitReviewFileStage(
   if (stale) return stale;
   // A staged rename has already removed its previous path from the index and
   // working tree, so `git add` must name only the current path. Unstaging
-  // restores both halves of the pair.
-  const paths = [...new Set([file.path, ...(file.previousPath ? [file.previousPath] : [])])];
+  // restores both halves of the pair. A copy leaves its source in place, and
+  // what is staged there is another change.
+  const renamedFrom = file.status === "copied" ? undefined : file.previousPath;
+  const paths = [...new Set([file.path, ...(renamedFrom ? [renamedFrom] : [])])];
   try {
     await gitText(
       snapshot.checkoutPath,

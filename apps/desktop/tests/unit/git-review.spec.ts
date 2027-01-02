@@ -6,6 +6,7 @@ import {
   readFile,
   readdir,
   rename,
+  rm,
   stat,
   symlink,
   unlink,
@@ -209,6 +210,32 @@ test("stages and unstages exact pathological paths, rename pairs, and unborn add
   });
   expect(await git(fresh, "ls-files")).toBe("");
   expect(await readFile(join(fresh, "new.txt"), "utf8")).toBe("first file\n");
+});
+
+test("unstaging a copy leaves what is staged in the file it was copied from", async () => {
+  const cwd = await repository();
+  try {
+    // A common setting, with which Git also names the file that a new one was copied from.
+    await git(cwd, "config", "diff.renames", "copies");
+    await writeFile(join(cwd, "file.txt"), "base\nstaged on purpose\n");
+    await writeFile(join(cwd, "copy.txt"), "base\n");
+    await git(cwd, "add", "--", "file.txt", "copy.txt");
+    // Only the index still holds the staged words.
+    await writeFile(join(cwd, "file.txt"), "base\nwritten later\n");
+    for (const kind of ["uncommitted", "staged"] as const) {
+      await git(cwd, "add", "--", "copy.txt");
+      const review = await uncommitted(cwd, kind);
+      const copy = review.files.find((entry) => entry.path === "copy.txt")!;
+      expect(copy).toMatchObject({ status: "copied", previousPath: "file.txt" });
+      expect(await changeGitReviewFileStage(review, copy.id, "unstage")).toEqual({
+        state: "applied",
+      });
+      expect(await git(cwd, "diff", "--cached", "--name-only")).toBe("file.txt\n");
+      expect(await git(cwd, "show", ":file.txt")).toBe("base\nstaged on purpose\n");
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });
 
 test("stages unstaged edits on top of a staged rename", async () => {
