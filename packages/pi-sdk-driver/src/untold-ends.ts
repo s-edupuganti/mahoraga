@@ -26,6 +26,8 @@ interface Step {
 }
 
 const outermost = (step: Step): Step => (step.parent ? outermost(step.parent) : step);
+const isInside = ({ parent }: Step, outer: Step): boolean =>
+  parent !== undefined && (parent === outer || isInside(parent, outer));
 
 /** What Pi says of each step that was stopped before it began, and some tools of one that ran. */
 const ABORTED = "Operation aborted";
@@ -43,8 +45,9 @@ function wasGivenUp(end: EndEvent): boolean {
  * When to tell how a step ended, and how. Pi puts its own words over the reason an extension gave
  * for not letting a step run, and the extension can only put that into the message that is saved:
  * that of the step, or of the outermost one around it. So such an end waits for that message. A step
- * with one that waits inside waits too: the message can change what it repeats of it, and it ends
- * after it.
+ * with one that waits inside, at any depth, waits too: the message can change what it repeats of it,
+ * and it ends after it. One that still runs when a step around it is told can only be told later: as
+ * soon as it ends, if that message has come.
  *
  * A step is in the list from its start until its end is told, and is found there by its own ID and
  * that of the step around it: a model can give a step the ID that Pi gives to one inside another.
@@ -81,7 +84,7 @@ export class StepEnds {
     step.end = { ...event, timestamp };
     const waits =
       this.outer.includes(outermost(step)) &&
-      (this.untold.some(({ parent, end }) => parent === step && end) ||
+      (this.untold.some((other) => other.end && isInside(other, step)) ||
         (step.parent ? wasGivenUp(event) : neverBegan(event) && signal?.aborted));
     return waits ? [] : this.tell([step]);
   }

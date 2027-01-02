@@ -167,6 +167,7 @@ const isAsked = (times: number) => (thread: Thread) => until(() => thread.asked(
 let begun = new Set<string>();
 let holdsIn: string | undefined;
 let goOn = () => {};
+let letGo = () => {};
 const steps: ExtensionFactory = (pi) => {
   const step = (name: string, work: (signal: AbortSignal | undefined) => Promise<void>) =>
     pi.registerTool({
@@ -208,6 +209,19 @@ const steps: ExtensionFactory = (pi) => {
       begun.add("gives_up");
       await stopped(signal);
       return { content: result.content, details: undefined };
+    },
+  });
+  // Gives up its own step too, and does not listen to the Stop.
+  pi.registerTool({
+    name: "lingers",
+    label: "lingers",
+    description: "lingers",
+    parameters: { type: "object", properties: {} } as never,
+    execute: async (_id, _input, _signal, _onUpdate, context) => {
+      await context.executeTool("quick", {}, { signal: AbortSignal.abort() });
+      begun.add("lingers");
+      await new Promise<void>((resolve) => (letGo = resolve));
+      return { content: [{ type: "text", text: "done" }], details: undefined };
     },
   });
   pi.registerTool({
@@ -605,6 +619,91 @@ for (const meanwhile of ["the run ends", "the next one is in a step"] as const)
       await Promise.all([sent, stopped, next]);
     }
   });
+
+for (const late of [true, false])
+  await test(`a script waits for a step two levels down, and the one between them ends ${late ? "after" : "before"} the message of the script`, async (t) => {
+    begun = new Set();
+    const ofPi: string[] = [];
+    // The message of the script comes when no step of the reply runs.
+    const reply = { ...script("await tools.lingers({})"), ...(late ? {} : { and: "deaf" }) };
+    const thread = await setUp(t, [reply, { text: "Another answer" }], async (pi) => {
+      pi.on("tool_execution_end", ({ toolCallId }) => void ofPi.push(toolCallId));
+      await saysInside(pi);
+    });
+    const ended = () =>
+      thread.events.flatMap((event) =>
+        event.type === "toolFinished" ? [[event.callId, wordsOf(event.output)]] : [],
+      );
+    const ids = () => ended().map(([id]) => id);
+    const sent = thread.send("Begin");
+    await stepBegan("lingers")();
+    if (!late) await stepBegan("deaf")();
+    const stopped = thread.stop();
+    try {
+      await until(() => ofPi.includes("step-1"));
+      assert.deepEqual(ofPi, ["step-1/1/1", "step-1"]);
+      if (late) {
+        await until(() => ids().includes("step-1"));
+        assert.deepEqual(ids(), ["step-1/1/1", "step-1"]);
+      } else assert.deepEqual(ids(), []);
+      letGo();
+      await until(() => ofPi.includes("step-1/1"));
+      if (!late) goOn();
+      await until(() => ids().includes("step-1/1"));
+    } finally {
+      letGo();
+      goOn();
+      await Promise.all([sent, stopped]);
+    }
+    await thread.send("Go on");
+    await has("runCompleted")(thread);
+    const order = late
+      ? ["step-1/1/1", "step-1", "step-1/1"]
+      : ["step-1/1/1", "step-1/1", "step-1"];
+    const inScript = ended().filter(([id]) => order.includes(String(id)));
+    assert.deepEqual(
+      inScript.map(([id]) => id),
+      order,
+    );
+    const words = new Map(ended().map(([id, said]) => [id, said]));
+    assert.deepEqual([words.get("step-1/1/1"), words.get("step-1/1")], [INSIDE, "done"]);
+  });
+
+await test("a step that had begun is told at once, also if one beside it in the script waits", async (t) => {
+  begun = new Set();
+  const ofPi: string[] = [];
+  // The second step of the reply keeps the message of the script from coming.
+  const code = "await Promise.all([tools.quick({}), tools.deaf({})])";
+  const reply = { ...script(code), and: "lingers" };
+  const thread = await setUp(t, [reply, { text: "Another answer" }], async (pi) => {
+    pi.on("tool_execution_end", ({ toolCallId }) => void ofPi.push(toolCallId));
+    await saysInside(pi);
+  });
+  const ended = () =>
+    thread.events.flatMap((event) =>
+      event.type === "toolFinished" ? [[event.callId, wordsOf(event.output)]] : [],
+    );
+  const sent = thread.send("Begin");
+  for (const name of ["question", "deaf", "lingers"]) await stepBegan(name)();
+  const stopped = thread.stop();
+  try {
+    await until(() => ofPi.includes("step-1/1") && ofPi.includes("step-1"));
+    assert.deepEqual(ended(), []);
+    goOn();
+    await until(() => ended().length > 0);
+    assert.deepEqual(ended(), [["step-1/2", "done"]]);
+  } finally {
+    goOn();
+    letGo();
+    await Promise.all([sent, stopped]);
+  }
+  await until(() => ended().length === 5);
+  assert.deepEqual(ended()[1], ["step-1/1", INSIDE]);
+  assert.deepEqual(
+    ended().map(([id]) => id),
+    ["step-1/2", "step-1/1", "step-1", "step-1-1/1", "step-1-1"],
+  );
+});
 
 /** How often each step was told to begin and to end, and in which order they ended. */
 async function endsAfterStop(t: TestContext, reply: Reply, questions: number) {
