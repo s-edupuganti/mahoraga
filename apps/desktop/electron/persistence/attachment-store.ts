@@ -35,6 +35,7 @@ export class AttachmentStore {
     );
   }
 
+  /** Also those of which only the backup is left, after the app ended while it repaired a file. */
   async listKeys(): Promise<string[]> {
     let entries: string[];
     try {
@@ -45,13 +46,14 @@ export class AttachmentStore {
       throw error;
     }
 
-    const keys: string[] = [];
+    const keys = new Set<string>();
     for (const name of entries) {
-      if (!name.endsWith(".json")) {
+      const encodedKey = /^(.*)\.json(?:\.bak)?$/.exec(name)?.[1];
+      if (encodedKey === undefined) {
         continue;
       }
       try {
-        keys.push(decodeURIComponent(name.slice(0, -".json".length)));
+        keys.add(decodeURIComponent(encodedKey));
       } catch (error) {
         // A single malformed filename must not abort the whole listing; that
         // would silently disable attachment pruning for every key.
@@ -61,7 +63,7 @@ export class AttachmentStore {
         );
       }
     }
-    return keys;
+    return [...keys];
   }
 
   async remove(sessionKey: string): Promise<void> {

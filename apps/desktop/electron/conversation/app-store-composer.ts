@@ -365,7 +365,6 @@ async function removeComposerAttachment(
   const key = sessionKey(sessionRef);
   const existing = store.conversationState.composerAttachmentsBySession.get(key) ?? [];
   const next = existing.filter((attachment) => attachment.id !== attachmentId);
-  // Also when nothing is left: without an entry the saved ones are read again.
   store.conversationState.composerAttachmentsBySession.set(key, next);
   store.publishComposerAttachments(sessionRef);
   await store.persistComposerAttachments(key, next);
@@ -587,7 +586,6 @@ function takeAttachments(
 ): void {
   const { composerAttachmentsBySession: boxes } = store.conversationState;
   const left = (boxes.get(key) ?? []).filter(({ id }) => !sent.some((each) => each.id === id));
-  // An empty entry is not deleted: without one the saved ones are read again.
   boxes.set(key, left);
 }
 

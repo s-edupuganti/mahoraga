@@ -2416,7 +2416,7 @@ export class DesktopAppStore {
       return;
     }
     try {
-      const skippedSavedAttachments = await this.validatePersistedAttachments();
+      const skippedSavedAttachments = await this.restoreAttachments();
       if (skippedSavedAttachments > 0) {
         startupDiagnostics.push({
           scope: "application",
@@ -2707,7 +2707,11 @@ export class DesktopAppStore {
     return skippedCounts.reduce((total, count) => total + count, 0);
   }
 
-  private async validatePersistedAttachments(): Promise<number> {
+  /**
+   * Fills all boxes before there is a window. From then on only what a person does changes them:
+   * one that was read later could lose what was kept in it, or what was done to it meanwhile.
+   */
+  private async restoreAttachments(): Promise<number> {
     const keys = await this.attachmentStore.listKeys();
     const skippedCounts = await Promise.all(
       keys.map(async (key) => {
@@ -2715,7 +2719,9 @@ export class DesktopAppStore {
         if (!attachments) {
           return 0;
         }
-        return quarantinePersistedComposerAttachments(attachments).skipped;
+        const { kept, skipped } = quarantinePersistedComposerAttachments(attachments);
+        if (kept.length > 0) this.sessionState.composerAttachmentsBySession.set(key, kept);
+        return skipped;
       }),
     );
     return skippedCounts.reduce((total, count) => total + count, 0);
@@ -2789,7 +2795,6 @@ export class DesktopAppStore {
           sessionId: selectedSessionId,
         };
         await this.ensureSessionReady(sessionRef);
-        await this.ensureComposerAttachmentsLoaded(sessionRef);
       }
 
       // What a thread does is what its news told. The list that was read above can be ahead of the
@@ -3283,22 +3288,6 @@ export class DesktopAppStore {
         this.sessionSchemaInfoCache.delete(key);
       }
     }
-  }
-
-  private async ensureComposerAttachmentsLoaded(sessionRef: SessionRef): Promise<void> {
-    const key = sessionKey(sessionRef);
-    if (this.sessionState.composerAttachmentsBySession.has(key)) {
-      return;
-    }
-
-    const attachments = await this.attachmentStore.read(key);
-    if (attachments === undefined) {
-      return;
-    }
-    const quarantined = quarantinePersistedComposerAttachments(
-      cloneComposerAttachments(attachments),
-    );
-    this.sessionState.composerAttachmentsBySession.set(key, quarantined.kept);
   }
 
   private async ensureRuntimeLoaded(
@@ -4785,7 +4774,6 @@ export class DesktopAppStore {
     const runtimeMissing = !this.runtimeByWorkspace.has(sessionRef.workspaceId);
     await Promise.all([
       this.ensureSessionReady(sessionRef),
-      this.ensureComposerAttachmentsLoaded(sessionRef),
       runtimeMissing ? this.ensureRuntimeLoaded(sessionRef.workspaceId) : Promise.resolve(),
     ]);
 
