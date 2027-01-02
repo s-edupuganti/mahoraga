@@ -10,7 +10,7 @@ import type {
   RemoveWorktreeInput,
   StartThreadInput,
 } from "../../contracts/desktop-state";
-import type { CreateWorktreeOptions } from "../platform/worktrees/worktree-manager";
+import type { CreateWorktreeOptions, MadeWorktree } from "../platform/worktrees/worktree-manager";
 import type { WorkspaceOwnerHost } from "./app-store-workspace";
 import { toSessionAttachments } from "../application/app-store-utils";
 import { NEW_THREAD_PLACEHOLDER_TITLE } from "../conversation/thread-title-constants";
@@ -70,8 +70,7 @@ export async function createWorktree(
         });
       }
     } catch (error) {
-      await rollbackCreatedWorktree(store, rootWorkspace, createOptions);
-      throw error;
+      throw await rollbackCreatedWorktree(store, rootWorkspace, created, error);
     }
 
     return store.refreshState({
@@ -89,31 +88,43 @@ export async function removeWorktree(
   input: RemoveWorktreeInput,
 ): Promise<DesktopAppState> {
   await store.initialize();
-  const rootWorkspace = store.workspaceRefFromState(input.workspaceId);
-  if (!rootWorkspace) {
-    return store.withError(`Unknown workspace: ${input.workspaceId}`);
-  }
 
   return store.withErrorHandling(async () => {
     const worktree = await store.catalogStore.worktrees.getWorktree(input.worktreeId);
-    await store.worktreeManager.removeWorktree(rootWorkspace, input.worktreeId);
-    if (worktree?.path) {
-      await store.driver.removeWorkspace(worktree.path).catch(() => undefined);
+    // Its folder can be closed: the sidebar offers this for a worktree only then. A folder's ID is
+    // its path, and the worktree's row still says which folder it was made from.
+    const rootWorkspace =
+      store.workspaceRefFromState(input.workspaceId) ??
+      (worktree?.workspaceId === input.workspaceId
+        ? { workspaceId: input.workspaceId, path: input.workspaceId }
+        : undefined);
+    if (!rootWorkspace) {
+      return store.withError(`Unknown workspace: ${input.workspaceId}`);
     }
+    const removedPath = await store.worktreeManager.removeWorktree(
+      rootWorkspace,
+      input.worktreeId,
+      {
+        // Git deletes the folder under whatever still writes there.
+        beforeRemoval: (path) => {
+          if (store.driver.isWorkspaceAtWork(path))
+            throw new Error("A thread is still working in this worktree. Stop it first.");
+        },
+      },
+    );
+    await store.driver.removeWorkspace(removedPath).catch(() => undefined);
 
     const state = store.workspaceState();
     const selectedWorkspaceId =
-      state.selectedWorkspaceId === input.worktreeId
-        ? input.workspaceId
-        : state.selectedWorkspaceId;
+      state.selectedWorkspaceId === removedPath ? input.workspaceId : state.selectedWorkspaceId;
     const selectedSessionId =
-      state.selectedWorkspaceId === input.worktreeId ? "" : state.selectedSessionId;
+      state.selectedWorkspaceId === removedPath ? "" : state.selectedSessionId;
     return store.refreshState({
       selectedWorkspaceId,
       selectedSessionId,
       clearLastError: true,
       refreshWorktrees: false,
-      deletedWorkspaceId: worktree?.path,
+      deletedWorkspaceId: removedPath,
     });
   });
 }
@@ -136,7 +147,7 @@ export async function startThread(
       input.extensionFlags,
     );
     let targetWorkspace = rootWorkspace;
-    let rollbackWorktree: (() => Promise<void>) | undefined;
+    let rollbackWorktree: ((error: unknown) => Promise<unknown>) | undefined;
     if (input.environment === "worktree") {
       const worktreeOptions = buildWorktreeOptions(
         store,
@@ -146,13 +157,12 @@ export async function startThread(
         input.prompt,
       );
       const created = await store.worktreeManager.createWorktree(rootWorkspace, worktreeOptions);
-      rollbackWorktree = () => rollbackCreatedWorktree(store, rootWorkspace, worktreeOptions);
+      rollbackWorktree = (error) => rollbackCreatedWorktree(store, rootWorkspace, created, error);
       try {
         const synced = await store.driver.syncWorkspace(created.path, created.displayName);
         targetWorkspace = synced.workspace;
       } catch (error) {
-        await rollbackWorktree();
-        throw error;
+        throw await rollbackWorktree(error);
       }
     }
 
@@ -177,10 +187,7 @@ export async function startThread(
         extensionFlagValues: extensionFlags.applied,
       });
     } catch (error) {
-      if (rollbackWorktree) {
-        await rollbackWorktree();
-      }
-      throw error;
+      throw rollbackWorktree ? await rollbackWorktree(error) : error;
     }
     store.seedSession(session);
     // Only a start that chose flags (New thread) replaces the workspace's defaults.
@@ -293,7 +300,7 @@ export async function forkThread(
     }
 
     let targetWorkspace = sourceWorkspace;
-    let rollbackWorktree: (() => Promise<void>) | undefined;
+    let rollbackWorktree: ((error: unknown) => Promise<unknown>) | undefined;
     if (input.environment === "worktree") {
       const rootWorkspace = store.workspaceRefFromState(input.rootWorkspaceId);
       if (!rootWorkspace) {
@@ -306,13 +313,12 @@ export async function forkThread(
         input.sourceSessionId,
       );
       const created = await store.worktreeManager.createWorktree(rootWorkspace, worktreeOptions);
-      rollbackWorktree = () => rollbackCreatedWorktree(store, rootWorkspace, worktreeOptions);
+      rollbackWorktree = (error) => rollbackCreatedWorktree(store, rootWorkspace, created, error);
       try {
         const synced = await store.driver.syncWorkspace(created.path, created.displayName);
         targetWorkspace = synced.workspace;
       } catch (error) {
-        await rollbackWorktree();
-        throw error;
+        throw await rollbackWorktree(error);
       }
     }
 
@@ -328,10 +334,7 @@ export async function forkThread(
         extensionFlagValues,
       }));
     } catch (error) {
-      if (rollbackWorktree) {
-        await rollbackWorktree();
-      }
-      throw error;
+      throw rollbackWorktree ? await rollbackWorktree(error) : error;
     }
     store.updateSessionConfig(session.ref, session.config);
     store.recordExtensionFlags(session.ref, extensionFlagValues);
@@ -514,14 +517,13 @@ async function canonicalWorktreePath(pathValue: string): Promise<string> {
 async function rollbackCreatedWorktree(
   store: WorkspaceOwnerHost,
   workspace: WorkspaceRef,
-  options: CreateWorktreeOptions,
-): Promise<void> {
-  await store.worktreeManager
-    .destroyWorktree(workspace, {
-      path: options.path,
-      ...(options.branchName ? { branchName: options.branchName } : {}),
-    })
-    .catch(() => undefined);
+  made: MadeWorktree,
+  error: unknown,
+): Promise<unknown> {
+  const failure = await store.worktreeManager.undoWorktree(workspace, made, error);
+  // Kept, it stays in the sidebar, where a person can look at it.
+  if (failure === error) await store.driver.removeWorkspace(made.path).catch(() => undefined);
+  return failure;
 }
 
 /* ── Private helpers ─────────────────────────────────────── */

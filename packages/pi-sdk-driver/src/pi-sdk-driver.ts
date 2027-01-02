@@ -194,6 +194,10 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.renameWorkspace(workspaceId, displayName);
   }
 
+  isWorkspaceAtWork(workspaceId: WorkspaceId): boolean {
+    return this.supervisor.isWorkspaceAtWork(workspaceId);
+  }
+
   async removeWorkspace(workspaceId: WorkspaceId): Promise<void> {
     await this.supervisor.removeWorkspace(workspaceId);
     this.runtimeSupervisor.removeWorkspace(workspaceId);

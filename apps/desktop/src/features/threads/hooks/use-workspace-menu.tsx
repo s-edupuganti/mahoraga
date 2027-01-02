@@ -174,16 +174,23 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
 
   const removeWorktree = (workspaceId: string, worktree: WorktreeRecord) => {
     const confirmed = window.confirm(
-      `Remove worktree ${worktree.name}? This removes the git worktree from disk.`,
+      `Remove worktree ${worktree.name}? This removes the git worktree from disk and its threads from the sidebar. Files that Git ignores, such as .env, are deleted too.`,
     );
     if (!confirmed || !api) {
       return;
     }
     void updateSnapshot(setSnapshot, () =>
       api.removeWorktree({ workspaceId, worktreeId: worktree.id }),
-    ).catch((error: unknown) => {
-      console.error("[renderer] updateSnapshot failed", error);
-    });
+    )
+      .then(({ activeView, lastError, selectedSessionId, workspaces }) => {
+        const isKept = workspaces.some(({ path }) => path === worktree.path);
+        // The box of a thread says why, and mostly there is none once the first folder is closed.
+        const isTold = activeView === "threads" && selectedSessionId;
+        if (isKept && lastError && !isTold) window.alert(lastError);
+      })
+      .catch((error: unknown) => {
+        console.error("[renderer] updateSnapshot failed", error);
+      });
   };
 
   const selectWorkspace = (workspaceId: string) => {

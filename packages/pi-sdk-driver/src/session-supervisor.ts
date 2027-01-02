@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { access, realpath } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import {
   ModelRegistry,
   ModelRuntime,
@@ -428,6 +428,13 @@ interface SkillAdapter {
   readonly source?: string;
 }
 
+interface ForkSource {
+  readonly sourceRecord: ManagedSessionRecord;
+  readonly sourceFile: string;
+  readonly branch: readonly SessionBranchEntry[];
+  readonly selectedEntry: SessionMessageBranchEntry;
+}
+
 export class SessionSupervisor {
   /**
    * Sessions whose last stopped-run mark write failed: the catalog may be missing a Stop,
@@ -451,6 +458,8 @@ export class SessionSupervisor {
   /** Latest plan limits a provider reported, shared by every session on that provider. */
   private readonly planLimitsByProvider = new Map<string, SessionPlanLimits>();
   private readonly ensureRecordInFlight = new Map<string, Promise<ManagedSessionRecord>>();
+  /** One for each thread that is being made, forked or opened, which has no record yet. */
+  private readonly comingThreads = new Set<{ readonly workspaceId: WorkspaceId }>();
   /** Preserve invocation order so stale touches cannot undo a later rename or removal. */
   private readonly workspaceMutationQueues = new Map<WorkspaceId, Promise<void>>();
   private readonly readMachineId: () => Promise<string | undefined>;
@@ -799,6 +808,30 @@ export class SessionSupervisor {
     });
   }
 
+  /**
+   * Whether a thread of this project, or of one in a folder inside it, works, waits for an answer,
+   * gets a message, loads its extensions anew or is coming.
+   */
+  isWorkspaceAtWork(workspaceId: WorkspaceId): boolean {
+    const isInside = (id: WorkspaceId) => id === workspaceId || id.startsWith(workspaceId + sep);
+    return (
+      [...this.comingThreads].some((thread) => isInside(thread.workspaceId)) ||
+      [...this.records.values()].some(
+        (record) => isInside(record.ref.workspaceId) && (isAtWork(record) || isReloading(record)),
+      )
+    );
+  }
+
+  private async whileComing<T>(workspaceId: WorkspaceId, come: () => Promise<T>): Promise<T> {
+    const thread = { workspaceId };
+    this.comingThreads.add(thread);
+    try {
+      return await come();
+    } finally {
+      this.comingThreads.delete(thread);
+    }
+  }
+
   async removeWorkspace(workspaceId: WorkspaceId): Promise<void> {
     await this.runWorkspaceMutation(workspaceId, async () => {
       const records = () =>
@@ -948,9 +981,13 @@ export class SessionSupervisor {
     return true;
   }
 
-  async createSession(
+  createSession(workspace: WorkspaceRef, options?: CreateSessionOptions): Promise<SessionSnapshot> {
+    return this.whileComing(workspace.workspaceId, () => this.createSessionNow(workspace, options));
+  }
+
+  private async createSessionNow(
     workspace: WorkspaceRef,
-    options?: CreateSessionOptions,
+    options: CreateSessionOptions | undefined,
   ): Promise<SessionSnapshot> {
     await this.registerWorkspaceRef(workspace);
 
@@ -1014,11 +1051,19 @@ export class SessionSupervisor {
     sourceRef: SessionRef,
     options: ForkSessionOptions,
   ): Promise<ForkSessionResult> {
-    const { sourceRecord, sourceFile, branch, selectedEntry } = await this.resolveForkSource(
-      sourceRef,
-      options,
+    const source = await this.resolveForkSource(sourceRef, options);
+    const { targetWorkspace } = options;
+    return this.whileComing(targetWorkspace.workspaceId, () =>
+      this.forkInto(targetWorkspace, sourceRef, source, options),
     );
+  }
 
+  private async forkInto(
+    targetWorkspace: WorkspaceRef,
+    sourceRef: SessionRef,
+    { sourceRecord, sourceFile, branch, selectedEntry }: ForkSource,
+    options: Omit<ForkSessionOptions, "targetWorkspace">,
+  ): Promise<ForkSessionResult> {
     const position = options.position ?? "before";
     let targetLeafId: string | undefined;
     let selectedText: string | undefined;
@@ -1057,7 +1102,6 @@ export class SessionSupervisor {
         messageText(selectedEntry.message as unknown as Record<string, unknown>) || undefined;
     }
 
-    const targetWorkspace = options.targetWorkspace;
     const { workspaceId } = targetWorkspace;
     // Its own project is there already, or was removed since, and then it does not come back.
     if (workspaceId !== sourceRef.workspaceId) await this.registerWorkspaceRef(targetWorkspace);
@@ -1137,12 +1181,7 @@ export class SessionSupervisor {
   private async resolveForkSource(
     sourceRef: SessionRef,
     options: ForkSessionOptions,
-  ): Promise<{
-    readonly sourceRecord: ManagedSessionRecord;
-    readonly sourceFile: string;
-    readonly branch: readonly SessionBranchEntry[];
-    readonly selectedEntry: SessionMessageBranchEntry;
-  }> {
+  ): Promise<ForkSource> {
     const sourceRecord = await this.ensureRecord(sourceRef);
     const sourceSession = this.requireSession(sourceRecord);
     const sourceManager = sourceSession.sessionManager;
@@ -1201,19 +1240,7 @@ export class SessionSupervisor {
     // fail) before the checks below; nothing awaits between the last one and the checks.
     for (let write; (write = this.stopMarkWrites.get(sessionKey(record.ref)));) await write;
     const session = this.requireSession(record);
-    if (
-      isRecordBusy(record) ||
-      record.runAwaitingSettle ||
-      record.status !== "idle" ||
-      record.eventsWaiting > 0 ||
-      record.queuedMessages.length > 0 ||
-      record.queuedStartScheduled ||
-      record.sendsSettling > 0 ||
-      record.queueStepsPending > 0 ||
-      session.pendingMessageCount > 0 ||
-      record.startingQueuedMessage ||
-      record.pendingHostUiRequests.size > 0
-    ) {
+    if (isAtWork(record) || record.status !== "idle" || record.queuedMessages.length > 0) {
       throw new Error(
         "The thread is running, waiting, or has queued messages; it was not archived.",
       );
@@ -2482,7 +2509,7 @@ export class SessionSupervisor {
     // callers both pass the guard above, both build a runtime across the awaits
     // below, and the second overwrites (and leaks) the first.
     return singleFlight(this.ensureRecordInFlight, key, () =>
-      this.createOrReopenRecord(sessionRef, key),
+      this.whileComing(sessionRef.workspaceId, () => this.createOrReopenRecord(sessionRef, key)),
     );
   }
 
@@ -4896,6 +4923,27 @@ function isBeingContinued(record: ManagedSessionRecord): boolean {
 /** Asked anew after each wait, for it can have been removed meanwhile. */
 function isRemoved(record: ManagedSessionRecord): boolean {
   return record.closed === "removed";
+}
+
+/** Busy, about to be, or waiting for an answer. Messages that a person has to send do not count. */
+function isAtWork(record: ManagedSessionRecord): boolean {
+  return (
+    isRecordBusy(record) ||
+    record.runAwaitingSettle ||
+    record.status === "running" ||
+    record.eventsWaiting > 0 ||
+    record.queuedStartScheduled ||
+    record.sendsSettling > 0 ||
+    record.queueStepsPending > 0 ||
+    (record.session?.pendingMessageCount ?? 0) > 0 ||
+    record.startingQueuedMessage !== undefined ||
+    record.pendingHostUiRequests.size > 0
+  );
+}
+
+/** Its extensions start anew, or will once what it does is over. One that is closed never does. */
+function isReloading(record: ManagedSessionRecord): boolean {
+  return record.reloadInFlight !== undefined || (record.reloadPending && !record.closed);
 }
 
 /** A turn (or the steps before it), a compaction or an extension command is running. */

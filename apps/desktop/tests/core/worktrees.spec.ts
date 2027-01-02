@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, realpath, rm, stat } from "node:fs/promises";
+import { mkdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
@@ -13,8 +13,11 @@ import {
   launchDesktop,
   makeGitWorkspace,
   makeUserDataDir,
+  makeWorkspace,
+  seedAgentDir,
   waitForWorkspaceByPath,
 } from "../helpers/electron-app";
+import { startHangingOpenAiServer } from "../helpers/hanging-openai-server";
 
 const execFileAsync = promisify(execFile);
 
@@ -328,6 +331,24 @@ test("keeps orphaned worktree workspaces visible after removing the root workspa
         return state.workspaces.some((workspace) => workspace.id === createdWorkspace.id);
       })
       .toBe(true);
+
+    // Its own row has the way to remove it, and only now.
+    await window
+      .getByRole("button", { name: `Workspace actions for ${createdWorkspace.name}` })
+      .click();
+    const acceptWorktreeRemoval = window.waitForEvent("dialog").then((dialog) => dialog.accept());
+    await Promise.all([
+      window.getByRole("button", { name: "Remove worktree" }).click(),
+      acceptWorktreeRemoval,
+    ]);
+    await expect
+      .poll(async () => {
+        const state = await getDesktopState(window);
+        return { folders: state.workspaces.length, error: state.lastError };
+      })
+      .toEqual({ folders: 0, error: undefined });
+    expect(await pathExists(createdWorkspace.path)).toBe(false);
+    expect(await pathExists(workspacePath)).toBe(true);
   } finally {
     await harness.close();
   }
@@ -396,5 +417,119 @@ test("a git worktree the user opens is its own folder and nests the worktrees ma
     expect(created.rootWorkspaceId).toBe(checkout.id);
   } finally {
     await harness.close();
+  }
+});
+
+test("Remove worktree waits for a thread that works there, and then shows a folder that is open", async () => {
+  test.setTimeout(90_000);
+  const server = await startHangingOpenAiServer();
+  const userDataDir = await makeUserDataDir();
+  const agentDir = join(userDataDir, "agent");
+  const repoPath = await makeGitWorkspace("worktree-at-work");
+  const otherPath = await makeWorkspace("another-folder");
+  await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
+  await writeFile(
+    join(agentDir, "settings.json"),
+    JSON.stringify({
+      defaultProvider: "slow-test",
+      defaultModel: "slow",
+      enabledModels: ["slow-test/slow"],
+    }),
+  );
+  await writeFile(
+    join(agentDir, "models.json"),
+    JSON.stringify({
+      providers: {
+        "slow-test": {
+          baseUrl: server.baseUrl,
+          api: "openai-completions",
+          apiKey: "unused",
+          models: [{ id: "slow" }],
+        },
+      },
+    }),
+  );
+  const harness = await launchDesktop(userDataDir, {
+    agentDir,
+    initialWorkspaces: [otherPath, repoPath],
+    scrubProviderEnv: true,
+    testMode: "background",
+  });
+
+  try {
+    const window = await harness.firstWindow();
+    await chooseThreadGrouping(window, "workspace");
+    const repo = await waitForWorkspaceByPath(window, repoPath);
+    await window.getByRole("button", { name: `Workspace actions for ${repo.name}` }).click();
+    await window.getByRole("button", { name: "Create permanent worktree" }).click();
+    const findWorktree = async () =>
+      (await getDesktopState(window)).workspaces.find(({ kind }) => kind === "worktree");
+    await expect.poll(findWorktree).toBeDefined();
+    const worktree = await findWorktree();
+    assertExists(worktree, "Expected the worktree to be open");
+
+    await createSessionViaIpc(window, worktree.id, "Works in the worktree");
+    const composer = window.getByTestId("composer");
+    await composer.fill("Write something here");
+    await composer.press("Enter");
+    await expect.poll(() => server.pendingRequestCount()).toBeGreaterThan(0);
+
+    await window.getByRole("button", { name: `Workspace actions for ${repo.name}` }).click();
+    const dialogs: string[] = [];
+    window.on("dialog", (dialog) => {
+      dialogs.push(dialog.message());
+      dialog.accept().catch((error: unknown) => console.error(error));
+    });
+    await window.getByRole("button", { name: "Remove", exact: true }).click();
+    await expect
+      .poll(async () => (await getDesktopState(window)).workspaces.map(({ id }) => id).sort())
+      .toEqual([otherPath, worktree.id].sort());
+
+    const removeWorktree = async () => {
+      await window.getByRole("button", { name: `Workspace actions for ${worktree.name}` }).click();
+      await window.getByRole("button", { name: "Remove worktree" }).click();
+    };
+    const refusal = "A thread is still working in this worktree. Stop it first.";
+    // No thread is shown now, so there is no box that could say it.
+    await expect(composer).toHaveCount(0);
+    dialogs.length = 0;
+    await removeWorktree();
+    await expect
+      .poll(() => dialogs)
+      .toEqual([
+        expect.stringContaining("Files that Git ignores, such as .env, are deleted too."),
+        refusal,
+      ]);
+    expect(await pathExists(worktree.path)).toBe(true);
+
+    await window.getByRole("button", { name: /^Works in the worktree/ }).click();
+    await removeWorktree();
+    await expect(window.getByTestId("composer-error-banner")).toHaveText(refusal);
+    expect(dialogs).toHaveLength(3);
+    expect(await pathExists(worktree.path)).toBe(true);
+    expect(server.pendingRequestCount()).toBeGreaterThan(0);
+
+    await window.getByRole("button", { name: "Stop run", exact: true }).click();
+    await expect
+      .poll(async () => (await findWorktree())?.sessions.map(({ status }) => status))
+      .toEqual(["idle"]);
+    await removeWorktree();
+    await expect
+      .poll(async () => {
+        const state = await getDesktopState(window);
+        return {
+          folders: state.workspaces.map(({ id }) => id),
+          selected: state.selectedWorkspaceId,
+          error: state.lastError,
+        };
+      })
+      .toEqual({ folders: [otherPath], selected: otherPath, error: undefined });
+    expect(await pathExists(worktree.path)).toBe(false);
+    await expect(window.getByText("Works in the worktree")).toHaveCount(0);
+    await expect(composer).toHaveCount(0);
+    await expect(window.getByRole("heading", { name: "another-folder" })).toBeVisible();
+  } finally {
+    await harness.close();
+    await server.close();
   }
 });
