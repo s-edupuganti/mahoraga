@@ -407,7 +407,11 @@ const MAKE = `const fill = (path) => { writeFileSync(path + "/file", "x"); retur
 const KEEP = { PI_APP_TEST_KEEP_FOLDERS: "1" };
 
 /** Runs small specs with Playwright, in a process of its own. */
-function playwright(files: Record<string, string>, env: NodeJS.ProcessEnv = {}) {
+function playwright(
+  files: Record<string, string>,
+  env: NodeJS.ProcessEnv = {},
+  args: string[] = [],
+) {
   const specs = join(own, "specs");
   mkdirSync(specs, { recursive: true });
   const helper = JSON.stringify(join(__dirname, "../helpers/temporary-folder"));
@@ -428,7 +432,7 @@ function playwright(files: Record<string, string>, env: NodeJS.ProcessEnv = {}) 
     `export default { testDir: ".", workers: 1, outputDir: "results" };`,
   );
   const cli = require.resolve("@playwright/test/cli");
-  const child = spawn(process.execPath, [cli, "test", "-c", specs, "--reporter=line"], {
+  const child = spawn(process.execPath, [cli, "test", "-c", specs, "--reporter=line", ...args], {
     cwd: root,
     env: { ...process.env, PI_APP_TEST_KEEP_FOLDERS: "", ...env },
     stdio: "ignore",
@@ -459,6 +463,77 @@ test("in Playwright, only the folders of tests that passed are emptied", async (
     left: ["expected", "failed", "skipped"],
     emptied: ["later", "other", "passed"],
   });
+});
+
+/** Every other way in which a test can end. The name of a folder is that of its test. */
+const ENDINGS = `
+  const failing = test.extend({ broken: async ({}, use) => { await use(); throw new Error("end"); } });
+  test.skip("before", () => { make("before-"); });
+  test("fixme", () => { make("fixme-"); test.fixme(); });
+  test("unexpected", () => { test.fail(); make("unexpected-"); });
+  test("soft", () => { make("soft-"); expect.soft(1).toBe(2); });
+  test("caught", () => { make("caught-"); try { test.skip(); } catch {} });
+  test("slow", async () => { test.setTimeout(300); make("slow-"); await new Promise(() => undefined); });
+  failing("fixture", ({ broken }) => { make("fixture-"); });
+  for (const [hook, name, end] of [
+    ["beforeEach", "skippedfirst", () => test.skip()],
+    ["afterEach", "skippedlast", () => test.skip()],
+    ["afterEach", "failedlast", () => expect(1).toBe(2)],
+    ["afterEach", "softlast", () => expect.soft(1).toBe(2)],
+    ["afterEach", "slowlast", () => { test.setTimeout(300); return new Promise(() => undefined); }],
+    ["afterAll", "failedafterall", () => expect(1).toBe(2)],
+  ])
+    test.describe(name, () => {
+      if (hook === "beforeEach") test.beforeEach(() => { make(name + "-"); return end(); });
+      else test[hook](end);
+      test(name, () => { if (hook !== "beforeEach") make(name + "-"); });
+    });
+  test.describe("again", () => {
+    test.describe.configure({ retries: 1 });
+    test("again", ({}, { retry }) => { make(retry ? "second-" : "first-"); expect(retry).toBe(1); });
+  });
+  test.describe.serial("in a row", () => {
+    test("one", () => { make("rowpassed-"); });
+    test("two", () => { make("rowfailed-"); expect(1).toBe(2); });
+    test("three", () => { make("rowskipped-"); });
+  });`;
+
+test("in Playwright, whatever did not surely pass keeps its files", async () => {
+  test.setTimeout(120_000);
+  skipOnWindows();
+  expect(await playwright({ a: ENDINGS }).ended).toBe(1);
+  expect(folders()).toEqual({
+    left: [
+      ...["caught", "failedafterall", "failedlast", "first", "fixme", "fixture", "rowfailed"],
+      ...["skippedfirst", "skippedlast", "slow", "slowlast", "soft", "softlast", "unexpected"],
+    ],
+    emptied: ["rowpassed", "second"],
+  });
+});
+
+test("in Playwright, each time a test is repeated counts for itself", async () => {
+  skipOnWindows();
+  const body = `test("repeated", ({}, { repeatEachIndex }) => {
+    make(["good-", "bad-", "fine-"][repeatEachIndex]);
+    expect(repeatEachIndex).not.toBe(1);
+  });`;
+  expect(await playwright({ a: body }, {}, ["--repeat-each=3"]).ended).toBe(1);
+  expect(folders()).toEqual({ left: ["bad"], emptied: ["fine", "good"] });
+});
+
+test("in Playwright, all folders are left after an error that came once its test was over", async () => {
+  // It counts for no test, and only the run fails.
+  const body = (fail: string) => `test("passes", () => {
+    make("late-");
+    const look = () => {
+      try { test.info(); } catch { ${fail}; return; }
+      setImmediate(look);
+    };
+    look();
+  });`;
+  expect(await playwright({ a: body(`throw new Error("late")`) }).ended).toBe(1);
+  expect(await playwright({ a: body(`void Promise.reject(new Error("late"))`) }).ended).toBe(1);
+  expect(folders()).toEqual({ left: ["late", "late"], emptied: [] });
 });
 
 test("in Playwright, all folders are left when someone wants to look at them", async () => {

@@ -116,7 +116,8 @@ function isTestRunning(): boolean {
  * Makes a temporary folder for the running test. It is emptied at the end of the worker if the test
  * has passed, so a test can use it across restarts and hooks. The empty folder stays. A failed test
  * keeps what is in its folder, also one that was meant to fail, and so does a skipped one. A worker
- * that is interrupted or killed in a test keeps all. So does `PI_APP_TEST_KEEP_FOLDERS=1`.
+ * that is interrupted or killed in a test keeps all, and so does one with an error between tests.
+ * `PI_APP_TEST_KEEP_FOLDERS=1` keeps everything.
  *
  * Only for Playwright. `node --test` does not tell a process whether a test passed or was skipped.
  *
@@ -130,12 +131,15 @@ export function temporaryFolder(prefix: string): string {
     // After Ctrl+C the worker still ends in the usual way, and also when Playwright itself is killed.
     // But Playwright talks to it between tests, and in the middle of one only to stop it. The signal
     // itself can come too late to be seen.
-    let interrupted = false;
-    process.on("message", () => (interrupted ||= isTestRunning()));
-    process.once("disconnect", () => (interrupted = true));
+    let keepsAll = false;
+    process.on("message", () => (keepsAll ||= isTestRunning()));
+    process.once("disconnect", () => (keepsAll = true));
+    // An error between tests fails only the run, and nobody knows which test it came from.
+    const onError = () => (keepsAll ||= !isTestRunning());
+    process.on("uncaughtException", onError).on("unhandledRejection", onError);
     process.once("exit", () => {
       // A test or hook that was cut off here counts as passed until then, so all stay as they are.
-      if (process.env.PI_APP_TEST_KEEP_FOLDERS === "1" || interrupted || isTestRunning()) return;
+      if (process.env.PI_APP_TEST_KEEP_FOLDERS === "1" || keepsAll || isTestRunning()) return;
       for (const { path, info } of made!)
         if (info.status === "passed" && info.expectedStatus === "passed") emptyFolder(path);
     });
