@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import {
   createNamedThread,
   fireDueScheduledTasks,
@@ -312,21 +312,44 @@ test("a turn, a name and a model stay when the extensions of a thread have start
   }
 });
 
+const schedule = (window: Page, target: { workspaceId: string; sessionId: string }) =>
+  window.evaluate(async (target) => {
+    await globalThis.window.piApp!.createScheduledTask({
+      title: "Task",
+      instruction: "Scheduled",
+      schedule: { kind: "interval", everyMs: 60 * 60_000 },
+      target: { kind: "existing-thread", ...target },
+    });
+  }, target);
+
+const inTwoHours = () => new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+
+test("a message waits behind one of a scheduled task before the app knows that the thread works", async () => {
+  const thread = await setUp("disk");
+  try {
+    await schedule(thread.window(), thread.target);
+    // All news of a thread waits for this.
+    await thread.hold("catalogs.json");
+    const delivered = fireDueScheduledTasks(thread.app(), inTwoHours());
+    await expect(thread.rows()).toHaveText([/First$/, /Scheduled$/]);
+    await expect(thread.window().getByTestId("stop")).toHaveCount(0);
+    await thread.send("Second");
+    await thread.finish();
+    await delivered;
+    await expect.poll(thread.asked).toBe(3);
+    expect(thread.told()).toEqual(["First", "Scheduled", "Second"]);
+    await expect(thread.box()).toHaveValue("");
+    await expect(thread.window().getByTestId("composer-error-banner")).toHaveCount(0);
+  } finally {
+    await thread.close();
+  }
+});
+
 for (const from of ["a scheduled task", "an agent"] as const)
   for (const first of ["person", "other"] as const)
     test(`a message of ${from} and one of a person are both sent when the ${first === "person" ? "person's" : "other"} is just starting`, async () => {
       const thread = await clicked(async ({ window, target }) => {
-        if (from === "a scheduled task")
-          await window().evaluate(
-            async (target) =>
-              void (await globalThis.window.piApp!.createScheduledTask({
-                title: "Task",
-                instruction: "Scheduled",
-                schedule: { kind: "interval", everyMs: 60 * 60_000 },
-                target: { kind: "existing-thread", ...target },
-              })),
-            target,
-          );
+        if (from === "a scheduled task") await schedule(window(), target);
       });
       try {
         const { target } = thread;
@@ -341,10 +364,7 @@ for (const from of ["a scheduled task", "an agent"] as const)
                 message: "Scheduled",
               },
             });
-          return fireDueScheduledTasks(
-            thread.app(),
-            new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
-          );
+          return fireDueScheduledTasks(thread.app(), inTwoHours());
         };
         if (first === "person") await thread.send("Second");
         const delivered = sendOther();
