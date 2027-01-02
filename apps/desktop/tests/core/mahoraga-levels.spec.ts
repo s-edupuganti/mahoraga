@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 import { SCREEN_MCP_SERVER_NAME, type PermissionLevel } from "../../contracts/mahoraga";
 import {
   createNamedThread,
+  getSelectedTranscript,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
@@ -253,9 +254,21 @@ test("a question about a file says what happens to it and shows the text", async
         }
         await yes.click();
         await expect(dialog).toHaveCount(0);
-        await expect(window.getByTestId("transcript").getByText("Done with that.")).toHaveCount(
-          FILE_ASKS.findIndex((entry) => entry.ask === ask) + 1,
-        );
+        // A short window keeps only the latest rows in the DOM. Count all replies in the thread.
+        await expect
+          .poll(
+            async () =>
+              (await getSelectedTranscript(window))?.transcript.filter(
+                (row) =>
+                  row.kind === "message" &&
+                  row.role === "assistant" &&
+                  row.text === "Done with that.",
+              ).length,
+          )
+          .toBe(FILE_ASKS.findIndex((entry) => entry.ask === ask) + 1);
+        await expect(
+          window.getByTestId("transcript").locator(".timeline-item--assistant").last(),
+        ).toContainText("Done with that.");
       });
     }
     expect(await readFile(join(workspace, "list.txt"), "utf8")).toBe(LONG_TEXT);

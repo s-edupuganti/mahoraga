@@ -306,9 +306,19 @@ const drawParts = (parts: readonly AskedPart[]) =>
   });
 
 /** Drawn and measured once. The pieces that come after it leave it alone. */
-const AskedPiece = memo(function AskedPiece({ parts }: { readonly parts: readonly AskedPart[] }) {
+const AskedPiece = memo(function AskedPiece({
+  parts,
+  last,
+}: {
+  readonly parts: readonly AskedPart[];
+  readonly last: boolean;
+}) {
+  // Measure the end immediately. Wrapped lines there must not move the bottom after a scroll.
   return (
-    <span className="extension-dialog__piece" style={linesOf(parts)}>
+    <span
+      className="extension-dialog__piece"
+      style={last ? { contentVisibility: "visible" } : linesOf(parts)}
+    >
       {drawParts(parts)}
     </span>
   );
@@ -349,7 +359,11 @@ const AskedText = memo(function AskedText({
     return () => window.clearTimeout(timer);
   }, [count, isDrawn]);
   if (pieces.length === 1) return drawParts(pieces[0] ?? []);
-  return pieces.slice(0, count).map((parts, index) => <AskedPiece key={index} parts={parts} />);
+  return pieces
+    .slice(0, count)
+    .map((parts, index) => (
+      <AskedPiece key={index} parts={parts} last={index === pieces.length - 1} />
+    ));
 });
 
 type Scrolls = "no" | "at-start" | "between" | "at-end";
