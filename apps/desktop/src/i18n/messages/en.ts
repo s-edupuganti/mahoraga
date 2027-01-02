@@ -695,6 +695,15 @@ export const en = {
   "models.notOffered.title": "Not available to you",
   "models.notOffered.description":
     "The provider does not let your current sign-in or key use these. Connect it again to check afresh.",
+  "fileExplorer.label": "File explorer",
+  "fileExplorer.filterLabel": "Filter files",
+  "fileExplorer.filterPlaceholder": "Filter files…",
+  "fileExplorer.refresh": "Refresh",
+  "fileExplorer.loadFailed": "Couldn't load files",
+  "fileExplorer.loading": "Loading files…",
+  "fileExplorer.empty": "No files in this folder",
+  "fileExplorer.noMatches": "No matching files",
+  "fileExplorer.truncated": "The first {shown} of {total} files. Type more to find the others.",
 } as const;
 
 export type MessageKey = keyof typeof en;

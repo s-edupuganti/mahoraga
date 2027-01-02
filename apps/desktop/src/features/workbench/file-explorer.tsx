@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useTranslation } from "../../i18n";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -32,6 +33,7 @@ export function FileExplorer({
   onSelect,
   onRefresh,
 }: FileExplorerProps) {
+  const { t } = useTranslation();
   const [filter, setFilter] = useState("");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => unfolded.get(workspaceId) ?? new Set(),
@@ -41,10 +43,10 @@ export function FileExplorer({
   }, [expanded, workspaceId]);
   const filterActive = filter.trim().length > 0;
   const visibleFiles = useMemo(
-    () => (files ? filterWorkspaceFiles(files, filter) : []),
-    [files, filter],
+    () => (!failed && files ? filterWorkspaceFiles(files, filter) : []),
+    [failed, files, filter],
   );
-  const isCut = filterActive && visibleFiles.length > MAX_FOUND_ROWS;
+  const isCut = !failed && filterActive && visibleFiles.length > MAX_FOUND_ROWS;
   const tree = useMemo(
     () => buildFileTree(isCut ? visibleFiles.slice(0, MAX_FOUND_ROWS) : visibleFiles),
     [isCut, visibleFiles],
@@ -68,38 +70,52 @@ export function FileExplorer({
   }, [selectedPath]);
 
   const emptyCopy = failed
-    ? "Couldn't load files"
+    ? t("fileExplorer.loadFailed")
     : files === null
-      ? "Loading files..."
+      ? t("fileExplorer.loading")
       : files.length === 0
-        ? "No indexed files"
+        ? t("fileExplorer.empty")
         : visibleFiles.length === 0
-          ? "No matching files"
+          ? t("fileExplorer.noMatches")
           : null;
 
   return (
-    <section className="file-explorer" data-testid="file-explorer" aria-label="File explorer">
+    <section
+      className="file-explorer"
+      data-testid="file-explorer"
+      aria-label={t("fileExplorer.label")}
+    >
       <div className="file-explorer__toolbar">
         <input
-          aria-label="Filter files"
+          aria-label={t("fileExplorer.filterLabel")}
           className="file-explorer__filter"
           data-testid="file-workbench-filter"
           onChange={(event) => setFilter(event.target.value)}
-          placeholder="Filter files…"
+          placeholder={t("fileExplorer.filterPlaceholder")}
           type="search"
           value={filter}
         />
-        <button aria-label="Refresh" className="icon-button" onClick={onRefresh} type="button">
+        <button
+          aria-label={t("fileExplorer.refresh")}
+          className="icon-button"
+          onClick={onRefresh}
+          type="button"
+        >
           <RefreshIcon />
         </button>
       </div>
       {isCut ? (
         <p className="file-explorer__cut" role="status">
-          {`The first ${MAX_FOUND_ROWS} of ${visibleFiles.length.toLocaleString()} files. Type more to find the others.`}
+          {t("fileExplorer.truncated", {
+            shown: MAX_FOUND_ROWS,
+            total: visibleFiles.length.toLocaleString(),
+          })}
         </p>
       ) : null}
       {emptyCopy ? (
-        <div className="diff-panel__empty">{emptyCopy}</div>
+        <div className="diff-panel__empty" role={failed ? "alert" : "status"}>
+          {emptyCopy}
+        </div>
       ) : (
         <div className="file-workbench__tree" data-testid="file-workbench-tree">
           {tree.map((node) => (

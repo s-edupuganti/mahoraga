@@ -118,7 +118,7 @@ export function useMentionMenu({
 
   const isLooking = mentionMatch !== null;
   const revision = useTurnsOver(isRunning);
-  const { files } = useWorkspaceFiles({ api, workspaceId, isLooking, revision });
+  const { files, failed } = useWorkspaceFiles({ api, workspaceId, isLooking, revision });
 
   const mentionOptions = useMemo<MentionOption[]>(() => {
     if (!mentionMatch) {
@@ -130,7 +130,7 @@ export function useMentionMenu({
       lowerQuery,
       pendingEnablePaths,
     );
-    const fileOptions = (files ?? [])
+    const fileOptions = (failed ? [] : (files ?? []))
       .filter((file) => file.toLowerCase().includes(lowerQuery))
       .slice(0, 10)
       .map<MentionOption>((filePath) => ({
@@ -140,7 +140,7 @@ export function useMentionMenu({
         filePath,
       }));
     return [...extensionOptions, ...fileOptions];
-  }, [files, mentionMatch, pendingEnablePaths, runtime?.extensions]);
+  }, [failed, files, mentionMatch, pendingEnablePaths, runtime?.extensions]);
 
   const showMentionMenu = mentionOptions.length > 0;
 

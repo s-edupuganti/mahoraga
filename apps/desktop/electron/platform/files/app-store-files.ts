@@ -164,7 +164,7 @@ async function walkDirectory(
   files: string[],
   maxFiles: number,
 ): Promise<void> {
-  if (files.length >= maxFiles) {
+  if (relativeDir !== "" && files.length >= maxFiles) {
     return;
   }
 
@@ -172,8 +172,11 @@ async function walkDirectory(
   try {
     entries = await readdir(absoluteDir, { withFileTypes: true });
   } catch (error) {
-    if (relativeDir === "" && !isNotFound(error)) {
-      console.error("[main] listWorkspaceFiles failed", absoluteDir, error);
+    if (relativeDir === "") {
+      if (!isNotFound(error)) {
+        console.error("[main] listWorkspaceFiles failed", absoluteDir, error);
+      }
+      throw error;
     }
     return;
   }

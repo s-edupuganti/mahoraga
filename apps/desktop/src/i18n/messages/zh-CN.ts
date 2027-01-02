@@ -616,4 +616,13 @@ export const zhCN: Partial<Messages> = {
   "waitingAttachments.noRoom":
     "这条消息放不下这些图片。消息发送后，或移除其他图片后，它们会自动加入。",
   "waitingAttachments.remove": "移除 {name}",
+  "fileExplorer.label": "文件浏览器",
+  "fileExplorer.filterLabel": "筛选文件",
+  "fileExplorer.filterPlaceholder": "筛选文件…",
+  "fileExplorer.refresh": "刷新",
+  "fileExplorer.loadFailed": "无法加载文件",
+  "fileExplorer.loading": "正在加载文件…",
+  "fileExplorer.empty": "此文件夹中没有文件",
+  "fileExplorer.noMatches": "没有匹配的文件",
+  "fileExplorer.truncated": "当前显示前 {shown} 个文件（共 {total} 个）。继续输入以查找其他文件。",
 };
