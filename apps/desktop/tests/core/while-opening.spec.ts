@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
@@ -171,6 +171,12 @@ async function setUp(moment: Moment) {
           return (await Promise.all(files.map((file) => readFile(file, "utf8")))).join();
         })
         .toContain(text),
+    /** As when the app ended while it repaired the saved box. */
+    keepBackupOnly: async () => {
+      const box = encodeURIComponent(`${target.workspaceId}:${target.sessionId}`);
+      const path = join(userDataDir, "attachments", `${box}.json`);
+      await rename(path, `${path}.bak`);
+    },
     quit: () => app.close(),
     forceQuit: async () => {
       const process = app.electronApp.process();
@@ -276,27 +282,29 @@ async function keptInBox() {
   return thread;
 }
 
-test("what was kept in a box goes once with a message that is sent right after a slow start", async () => {
-  const thread = await keptInBox();
-  try {
-    await thread.start();
-    await expect(thread.box()).toHaveValue("Second");
-    await thread.box().press("Enter");
-    await expect(thread.box()).toHaveValue("");
-    await thread.finish();
-    await expect.poll(thread.asked).toBe(2);
-    await expect.poll(() => names(thread.sent())).toEqual(KEPT);
-    await expect(thread.pictures()).toHaveCount(0);
-    await thread.quit();
-    await thread.start();
-    await expect(thread.rows()).toHaveCount(2);
-    await expect(thread.sent()).toHaveCount(2);
-    await expect(thread.pictures()).toHaveCount(0);
-    await expect(thread.box()).toHaveValue("");
-  } finally {
-    await thread.close();
-  }
-});
+for (const left of ["", ", also when only its backup is left"])
+  test(`what was kept in a box goes once with a message that is sent right after a slow start${left}`, async () => {
+    const thread = await keptInBox();
+    try {
+      if (left) await thread.keepBackupOnly();
+      await thread.start();
+      await expect(thread.box()).toHaveValue("Second");
+      await thread.box().press("Enter");
+      await expect(thread.box()).toHaveValue("");
+      await thread.finish();
+      await expect.poll(thread.asked).toBe(2);
+      await expect.poll(() => names(thread.sent())).toEqual(KEPT);
+      await expect(thread.pictures()).toHaveCount(0);
+      await thread.quit();
+      await thread.start();
+      await expect(thread.rows()).toHaveCount(2);
+      await expect(thread.sent()).toHaveCount(2);
+      await expect(thread.pictures()).toHaveCount(0);
+      await expect(thread.box()).toHaveValue("");
+    } finally {
+      await thread.close();
+    }
+  });
 
 test("what is changed in a box on a slow disk stays as the person left it", async () => {
   const thread = await keptInBox();
