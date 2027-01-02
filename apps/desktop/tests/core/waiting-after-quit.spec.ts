@@ -12,7 +12,8 @@ import { holds, idle, LONG, openThread, THREAD } from "../helpers/small-disk-thr
 test.skip(process.platform !== "darwin", "Uses a small disk image");
 test.setTimeout(90_000);
 
-const NOT_SENT = "Not sent, because Mahoraga closed before.";
+const NOT_SENT =
+  "Not sent, because the agent was stopped or Mahoraga closed. Send it or delete it.";
 
 /** A thread whose model works on "Second" until `answer` is called. */
 async function working(extension?: string) {
@@ -103,6 +104,54 @@ for (const end of ["quit", "forceQuit"] as const)
       await thread.close();
     }
   });
+
+test("what waits when the person presses Stop still does, in every window and after a restart, and the draft stays", async () => {
+  const thread = await working();
+  try {
+    await thread.attach();
+    await thread.add("Third");
+    await thread.add("Fourth");
+    await thread.add("Fifth", "ControlOrMeta+Enter");
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/, /Fifth$/]);
+    await thread.box().fill("Draft");
+    await thread.boxIsSaved("Draft");
+    const other = await thread.openOther();
+    await expect(other.getByTestId("queued-composer-message")).toHaveCount(3);
+
+    await thread.window().getByRole("button", { name: "Stop" }).click();
+    thread.answer();
+    await thread.settle(2);
+    for (const window of [thread.window(), other]) {
+      const waiting = window.getByTestId("queued-composer-message");
+      await expect(waiting).toHaveText([/^Third/, /^Fourth/, /^Fifth/]);
+      await expect(waiting.getByText(NOT_SENT)).toHaveCount(3);
+      await expect(window.getByTestId("composer")).toHaveValue("Draft");
+    }
+    await other.close();
+    // The agent did not read it, so the thread does not show it as sent any more.
+    await expect(thread.rows()).toHaveText([/First$/, /Second$/]);
+
+    thread.whenAsked(async () => LONG);
+    await thread.quit();
+    await thread.start();
+    await expect(thread.waiting()).toHaveText([/^Third/, /^Fourth/, /^Fifth/]);
+    await expect(
+      thread.waiting().filter({ hasText: "Third" }).locator(".queued-composer-attachment"),
+    ).toHaveCount(2);
+    await expect(thread.box()).toHaveValue("Draft");
+    await thread.settle(2);
+
+    await thread.button("Third", "Send").click();
+    await thread.settle(3);
+    expect(thread.told()).toEqual(["First", "Second", "Third"]);
+    await thread.button("Fourth", "Delete").click();
+    await expect(thread.waiting()).toHaveText([/^Fifth/]);
+    await expect(thread.box()).toHaveValue("Draft");
+  } finally {
+    thread.answer();
+    await thread.close();
+  }
+});
 
 test("the second click of a double click leaves alone what took the place of its button", async () => {
   const thread = await working();
