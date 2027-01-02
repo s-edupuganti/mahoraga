@@ -89,10 +89,14 @@ export function SettingsModelsSection({
       : activePatterns.filter((entry) => entry !== pattern);
     if (!next.length) return;
     setPending(next);
-    void onSetScopedModelPatterns(next).finally(() => {
-      // A reply to an earlier save must not undo a later click.
-      setPending((current) => (current === next ? undefined : current));
-    });
+    void onSetScopedModelPatterns(next)
+      .finally(() => {
+        // A reply to an earlier save must not undo a later click.
+        setPending((current) => (current === next ? undefined : current));
+      })
+      .catch((error: unknown) => {
+        console.error("[renderer] setScopedModelPatterns failed", error);
+      });
   };
 
   return (
