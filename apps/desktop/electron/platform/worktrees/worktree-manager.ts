@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type {
@@ -23,18 +24,22 @@ export interface GitWorktreeManagerOptions {
 
 export interface CreateWorktreeOptions {
   readonly path: string;
-  readonly branchName?: string;
+  readonly branchName: string;
   readonly startPoint?: string;
   readonly displayName?: string;
 }
 
 interface RemoveWorktreeOptions {
   readonly force?: boolean;
+  /** Gets the folder that Git is about to delete, and throws to keep it. */
+  readonly beforeRemoval?: (path: string) => void;
 }
 
-export interface DestroyCreatedWorktreeInput {
+/** What a call made itself, and the commit it began with. */
+export interface MadeWorktree {
   readonly path: string;
-  readonly branchName?: string;
+  readonly branchName: string;
+  readonly madeAt: string;
 }
 
 export interface PruneOrphanedWorktreesInput {
@@ -188,29 +193,32 @@ export class GitWorktreeManager {
   async createWorktree(
     workspace: WorkspaceRef,
     input: CreateWorktreeOptions,
-  ): Promise<WorktreeCatalogEntry> {
+  ): Promise<WorktreeCatalogEntry & MadeWorktree> {
     const repoRoot = await resolveRepositoryRoot(workspace.path);
     const normalizedPath = input.path.trim();
     if (!normalizedPath) {
       throw new Error("Worktree path cannot be empty.");
     }
-    const worktreePath = resolve(normalizedPath);
+    const path = resolve(normalizedPath);
+    const { branchName } = input;
+    const madeAt = await findCommit(repoRoot, input.startPoint?.trim() || "HEAD");
 
-    await mkdir(dirname(worktreePath), { recursive: true });
-    const isNew =
-      !(await exists(worktreePath)) &&
-      !(input.branchName && (await hasRef(repoRoot, `refs/heads/${input.branchName}`)));
+    await mkdir(dirname(path), { recursive: true });
+    // Both fail when it is there already, so that what is undone below is surely this call's.
+    await mkdir(path);
+    try {
+      await runGit(["-C", repoRoot, "branch", branchName, madeAt]);
+    } catch (error) {
+      await rmdir(path).catch(() => undefined);
+      throw error;
+    }
 
     try {
-      return await this.addWorktree(workspace, repoRoot, worktreePath, input);
+      const entry = await this.addWorktree(workspace, repoRoot, path, input);
+      return { ...entry, branchName, madeAt };
     } catch (error) {
-      // Git can fail after it made the folder and the branch, for example in a hook.
-      if (isNew) await this.destroyWorktree(workspace, { ...input, path: worktreePath });
-      if (await hasRef(repoRoot, "HEAD")) throw error;
-      throw new Error(
-        "This folder has no commit yet. Make its first commit, then create the worktree.",
-        { cause: error },
-      );
+      // Git can fail after it made the worktree, for example in a hook.
+      throw await this.undoWorktree(workspace, { path, branchName, madeAt }, error);
     }
   }
 
@@ -220,12 +228,7 @@ export class GitWorktreeManager {
     worktreePath: string,
     input: CreateWorktreeOptions,
   ): Promise<WorktreeCatalogEntry> {
-    const args = ["-C", repoRoot, "worktree", "add"];
-    if (input.branchName) {
-      args.push("-b", input.branchName);
-    }
-    args.push(worktreePath, input.startPoint?.trim() || "HEAD");
-    await runGit(args);
+    await runGit(["-C", repoRoot, "worktree", "add", worktreePath, input.branchName]);
 
     const canonicalWorktreePath = await canonicalPath(worktreePath);
     const snapshot = await this.refreshWorktrees(workspace, { claimPath: canonicalWorktreePath });
@@ -247,7 +250,7 @@ export class GitWorktreeManager {
     workspace: WorkspaceRef,
     worktreeId: string,
     options: RemoveWorktreeOptions = {},
-  ): Promise<void> {
+  ): Promise<string> {
     const repoRoot = await resolveRepositoryRoot(workspace.path);
     const resolvedId = await canonicalPath(worktreeId);
     const existing = await this.options.catalogStorage.worktrees.getWorktree(resolvedId);
@@ -264,7 +267,14 @@ export class GitWorktreeManager {
     ) {
       throw new Error("Only worktrees created by Mahoraga can be removed here.");
     }
+    // Git deletes these without a word.
+    if (!options.force && (await exists(targetPath)) && (await holdsHiddenChanges(targetPath))) {
+      throw new Error(
+        "This worktree has changes in files that Git was told not to look at, so it was not removed. Commit or undo them first.",
+      );
+    }
 
+    options.beforeRemoval?.(targetPath);
     try {
       await runGit([
         ...COUNT_NEW_FILES,
@@ -279,7 +289,7 @@ export class GitWorktreeManager {
       const refreshed = await this.refreshWorktrees(workspace);
       if (!refreshed.worktrees.some((entry) => entry.worktreeId === targetPath)) {
         await deleteAppWorktreeBranch(repoRoot, existing?.branchName);
-        return;
+        return targetPath;
       }
       if (!options.force && (await holdsUnsavedFiles(targetPath).catch(() => false))) {
         throw new Error(
@@ -292,6 +302,7 @@ export class GitWorktreeManager {
 
     await this.refreshWorktrees(workspace);
     await deleteAppWorktreeBranch(repoRoot, existing?.branchName);
+    return targetPath;
   }
 
   /**
@@ -308,35 +319,37 @@ export class GitWorktreeManager {
   }
 
   /**
-   * Roll back a worktree that this app just created (fix: transactional thread
-   * creation). Force-removes the worktree and deletes its branch — both are
-   * brand-new artifacts owned by the failed call, so nothing pre-existing is
-   * touched. Best-effort: never throws.
+   * Takes back a worktree that a call just made and could not use. Nobody is asked, so only one that
+   * is as it was made goes: no file in it is new or changed, and no commit was added. Gives the
+   * failure to tell, which says where the worktree is when it was kept. Never throws.
    */
-  async destroyWorktree(
+  async undoWorktree(
     workspace: WorkspaceRef,
-    input: DestroyCreatedWorktreeInput,
-  ): Promise<void> {
-    let repoRoot: string;
+    made: MadeWorktree,
+    failure: unknown,
+  ): Promise<unknown> {
+    const { branchName } = made;
+    const path = await canonicalPath(made.path);
     try {
-      repoRoot = await resolveRepositoryRoot(workspace.path);
-    } catch {
-      return;
-    }
-    const targetPath = await canonicalPath(input.path);
-    try {
-      await runGit(["-C", repoRoot, "worktree", "remove", "--force", targetPath]);
-    } catch {
-      // The worktree may not have been fully materialized; fall through to prune + branch cleanup.
-    }
-    if (input.branchName) {
-      try {
-        await runGit(["-C", repoRoot, "branch", "-D", input.branchName]);
-      } catch {
-        // Branch may never have been created; ignore.
+      const repoRoot = await resolveRepositoryRoot(workspace.path);
+      // Git can have failed before it put anything there.
+      if (!(await removeEmptyFolder(path))) {
+        if (!(await isAsMade(path, made))) throw new Error("something was put there");
+        await runGit([...COUNT_NEW_FILES, "-C", repoRoot, "worktree", "remove", path]);
       }
+      if ((await findCommit(repoRoot, `refs/heads/${branchName}`)) !== made.madeAt)
+        throw new Error("the branch went on");
+      await runGit(["-C", repoRoot, "branch", "-d", branchName]);
+      return failure;
+    } catch (kept) {
+      console.warn(`pi-gui: kept the new worktree ${path}: ${errorMessage(kept)}`);
+      return new Error(
+        `${errorMessage(failure)}\nThe new worktree may hold something that was added meanwhile, so it was kept. It is in ${path}, on the branch ${branchName}.`,
+        { cause: failure },
+      );
+    } finally {
+      await this.refreshWorktrees(workspace).catch(() => undefined);
     }
-    await this.refreshWorktrees(workspace).catch(() => undefined);
   }
 
   /**
@@ -344,7 +357,7 @@ export class GitWorktreeManager {
    * that no longer have a catalog/session reference. Only merged `pi/*` branches
    * are eligible. Never force-removes a dirty worktree (a non-`--force`
    * `git worktree remove` refuses when the tree is modified), and leaves one with
-   * ignored files too, which git would delete: nobody is asked here. So user work
+   * ignored or hidden changes too, which git would delete: nobody is asked here. So user work
    * is never destroyed — protected worktrees are skipped and reported instead.
    */
   async pruneOrphanedWorktrees(
@@ -380,7 +393,7 @@ export class GitWorktreeManager {
       }
 
       try {
-        if (await holdsUnsavedFiles(candidatePath, ["--ignored"])) {
+        if (await mayHoldWork(candidatePath)) {
           throw new Error("it holds files that are in no commit");
         }
         // No `--force`: git refuses to remove a dirty worktree, protecting user work.
@@ -429,13 +442,64 @@ async function holdsUnsavedFiles(
   return (await runGit([...COUNT_NEW_FILES, "-C", worktreePath, ...status])) !== "";
 }
 
-async function hasRef(repoRoot: string, ref: string): Promise<boolean> {
+/** Whether there can be anything that is in no commit. Asked where no person is. */
+async function mayHoldWork(worktreePath: string): Promise<boolean> {
+  return (
+    (await holdsUnsavedFiles(worktreePath, ["--ignored"])) || (await hidesChanges(worktreePath))
+  );
+}
+
+/**
+ * Whether Git was told not to look at some files (`assume-unchanged`, `skip-worktree`), which then
+ * look unchanged everywhere. A sparse checkout marks the files that it leaves out.
+ */
+async function hidesChanges(worktreePath: string): Promise<boolean> {
+  return /^[a-zS] /m.test(await runGit(["-C", worktreePath, "ls-files", "-v"]));
+}
+
+/** Whether one of them is there and differs. A list of files without marks shows it. */
+async function holdsHiddenChanges(worktreePath: string): Promise<boolean> {
+  if (!(await hidesChanges(worktreePath))) return false;
+  const folder = await mkdtemp(join(tmpdir(), "mahoraga-index-"));
+  const env = { GIT_INDEX_FILE: join(folder, "index") };
   try {
-    await runGit(["-C", repoRoot, "rev-parse", "--verify", "--quiet", ref]);
-    return true;
-  } catch {
-    return false;
+    await runGit(["-C", worktreePath, "read-tree", "--no-sparse-checkout", "HEAD"], env);
+    const there = ["diff", "--name-only", "--diff-filter=d"];
+    return (await runGit(["-C", worktreePath, ...there], env)) !== "";
+  } finally {
+    await rm(folder, { recursive: true, force: true });
   }
+}
+
+async function isAsMade(path: string, { branchName, madeAt }: MadeWorktree): Promise<boolean> {
+  const branch = await runGit(["-C", path, "rev-parse", "--symbolic-full-name", "HEAD"]);
+  return (
+    branch.trim() === `refs/heads/${branchName}` &&
+    (await findCommit(path, "HEAD")) === madeAt &&
+    !(await mayHoldWork(path))
+  );
+}
+
+async function findCommit(folder: string, name: string): Promise<string> {
+  try {
+    return (await runGit(["-C", folder, "rev-parse", "--verify", `${name}^{commit}`])).trim();
+  } catch (error) {
+    if (name !== "HEAD") throw error;
+    throw new Error(
+      "This folder has no commit yet. Make its first commit, then create the worktree.",
+      { cause: error },
+    );
+  }
+}
+
+/** Whether it is gone. One with anything in it stays. */
+async function removeEmptyFolder(path: string): Promise<boolean> {
+  try {
+    await rmdir(path);
+  } catch {
+    return !(await exists(path));
+  }
+  return true;
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -683,8 +747,9 @@ function normalizeBranchName(value: string): string | undefined {
   return branch.length > 0 && branch !== "detached" ? branch : undefined;
 }
 
-async function runGit(args: readonly string[]): Promise<string> {
+async function runGit(args: readonly string[], env?: NodeJS.ProcessEnv): Promise<string> {
   const { stdout } = await execFileAsync("git", [...args], {
+    ...(env ? { env: { ...process.env, ...env } } : {}),
     encoding: "utf8",
     maxBuffer: 10 * 1024 * 1024,
   });

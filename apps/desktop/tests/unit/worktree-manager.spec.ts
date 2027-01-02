@@ -130,7 +130,7 @@ test("rolls back a just-created worktree and its branch on failed thread creatio
     expect(await branchExists(repo, branchName)).toBe(true);
 
     // Simulate the downstream failure path: roll the worktree back.
-    await manager.destroyWorktree(workspace, { path: created.path, branchName });
+    await manager.undoWorktree(workspace, created, new Error("no thread"));
 
     expect(await pathExists(created.path)).toBe(false);
     expect(await branchExists(repo, branchName)).toBe(false);
@@ -483,6 +483,190 @@ test("a worktree that could not be made completely leaves nothing behind", async
   await rm(root, { recursive: true, force: true });
 });
 
+async function setHook(repo: string, script: string): Promise<void> {
+  const hook = join(repo, ".git", "hooks", "post-checkout");
+  await writeFile(hook, `#!/bin/sh\n${script}\n`);
+  await chmod(hook, 0o755);
+}
+
+for (const [what, script, file] of [
+  ["a new file", "echo made > new.txt", "new.txt"],
+  ["a file that Git ignores", "echo KEY=only-here > .env", ".env"],
+  ["a commit", "echo made > c.txt; git add c.txt; git commit -qm made", "c.txt"],
+  ["another branch", "git checkout -q --detach 2>/dev/null", "seed.txt"],
+] as const) {
+  test(`a worktree that could not be finished is kept with ${what} in it`, async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "wt-hook-work-")));
+    const repo = await makeRepo(root);
+    await writeFile(join(repo, ".git", "info", "exclude"), ".env\n");
+    // A hook that checks out calls itself again.
+    await setHook(repo, `[ -n "$AGAIN" ] && exit 0; export AGAIN=1; ${script}; exit 2`);
+    const main: WorkspaceRef = { workspaceId: "main", path: repo, displayName: "repo" };
+    const { manager } = makeManager(join(root, "worktrees"));
+    const path = join(root, "worktrees", "repo", "task-1");
+
+    const failure = await manager
+      .createWorktree(main, { path, branchName: "pi/task-1" })
+      .then(() => "", String);
+    expect(failure).toContain(`so it was kept. It is in ${path}, on the branch pi/task-1.`);
+    expect(await pathExists(join(path, file))).toBe(true);
+    expect(await branchExists(repo, "pi/task-1")).toBe(true);
+    if (what === "a commit")
+      expect(await git(repo, "log", "-1", "--format=%s", "pi/task-1")).toBe("made");
+    await rm(root, { recursive: true, force: true });
+  });
+}
+
+test("of two worktrees made at once, the one that fails takes nothing from the other", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "wt-twice-")));
+  const repo = await makeRepo(root);
+  const main: WorkspaceRef = { workspaceId: "main", path: repo, displayName: "repo" };
+  const { manager } = makeManager(join(root, "worktrees"));
+  const at = (name: string) => join(root, "worktrees", "repo", name);
+  const makeBoth = async (...both: { path: string; branchName: string }[]) => {
+    const made = await Promise.allSettled(both.map((each) => manager.createWorktree(main, each)));
+    const done = made.flatMap((each) => (each.status === "fulfilled" ? [each.value] : []));
+    expect(done).toHaveLength(1);
+    const [first] = done;
+    expect(await git(first!.path, "status", "--porcelain")).toBe("");
+    expect(await git(first!.path, "branch", "--show-current")).toBe(first!.branchName);
+  };
+  await makeBoth({ path: at("a"), branchName: "pi/a" }, { path: at("a"), branchName: "pi/a" });
+  await makeBoth({ path: at("b"), branchName: "pi/b" }, { path: at("b"), branchName: "pi/b-2" });
+  await makeBoth({ path: at("c"), branchName: "pi/c" }, { path: at("c-2"), branchName: "pi/c" });
+  await rm(root, { recursive: true, force: true });
+});
+
+test("a worktree whose thread could not be made goes again, unless something was put there", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "wt-thread-")));
+  const repo = await makeRepo(root);
+  await writeFile(join(repo, ".git", "info", "exclude"), ".env\n");
+  const main: WorkspaceRef = { workspaceId: repo, path: repo, displayName: "repo" };
+  const worktreeRoot = join(root, "worktrees");
+  const { manager, catalog } = makeManager(worktreeRoot);
+  const synced: string[] = [];
+  const closed: string[] = [];
+  const owner = createWorkspaceOwner({
+    initialize: async () => undefined,
+    workspaceRefFromState: () => main,
+    withErrorHandling: (work: () => Promise<unknown>) => work().then(() => "made", String),
+    resolveExtensionFlags: async () => ({ applied: {}, chosen: {} }),
+    buildCreateSessionOptions: async () => ({}),
+    worktreeManager: manager,
+    worktreeRoot,
+    catalogStore: catalog,
+    driver: {
+      syncWorkspace: async (path: string) => {
+        synced.push(path);
+        return { workspace: { workspaceId: path, path } };
+      },
+      createSession: async () => {
+        throw new Error("no thread");
+      },
+      removeWorkspace: async (id: string) => closed.push(id),
+    },
+  } as never);
+  const start = () => owner.startThread({ rootWorkspaceId: repo, environment: "worktree" });
+
+  expect(await start()).toBe("Error: no thread");
+  expect(await pathExists(synced[0]!)).toBe(false);
+  expect(await git(repo, "branch", "--list", "pi/*")).toBe("");
+  // Otherwise the sidebar has a folder that is not there.
+  expect(closed).toEqual([synced[0]]);
+
+  await setHook(repo, "echo KEY=only-here > .env");
+  expect(await start()).toContain(`no thread\nThe new worktree`);
+  expect(await start()).toContain(synced[2]);
+  expect(await pathExists(join(synced[1]!, ".env"))).toBe(true);
+  // A commit that was there before the thread failed is not the app's either.
+  await setHook(repo, "echo made > c.txt; git add c.txt; git commit -qm made");
+  expect(await start()).toContain(synced[3]);
+  expect(await pathExists(join(synced[3]!, "c.txt"))).toBe(true);
+  expect(closed).toHaveLength(1);
+  await rm(root, { recursive: true, force: true });
+});
+
+test("Remove worktree asks about the folder that Git would delete, also without its row", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "wt-no-row-")));
+  const repo = await makeRepo(root);
+  const main: WorkspaceRef = { workspaceId: repo, path: repo, displayName: "repo" };
+  const { manager, catalog } = makeManager(join(root, "worktrees"));
+  const made = await manager.createWorktree(main, {
+    path: join(root, "worktrees", "repo", "task-1"),
+    branchName: "pi/task-1",
+  });
+  await catalog.worktrees.deleteWorktree(made.worktreeId);
+  await symlink(root, `${root}-link`);
+  const asked: string[] = [];
+  const owner = createWorkspaceOwner({
+    initialize: async () => undefined,
+    workspaceRefFromState: () => main,
+    withError: async (error: unknown) => String(error),
+    withErrorHandling: (work: () => Promise<unknown>) => work().catch(String),
+    worktreeManager: manager,
+    catalogStore: catalog,
+    workspaceState: () => ({ workspaces: [] }),
+    refreshState: async () => "removed",
+    driver: {
+      isWorkspaceAtWork: (id: string) => asked.push(id) > 0,
+      removeWorkspace: async () => undefined,
+    },
+  } as never);
+
+  for (const worktreeId of [made.path, made.path.replace(root, `${root}-link`)]) {
+    expect(await owner.removeWorktree({ workspaceId: repo, worktreeId })).toContain(
+      "A thread is still working in this worktree. Stop it first.",
+    );
+  }
+  expect(asked).toEqual([made.path, made.path]);
+  expect(await pathExists(made.path)).toBe(true);
+  await rm(`${root}-link`);
+  await rm(root, { recursive: true, force: true });
+});
+
+test("a change that Git was told not to look at is not deleted, and a sparse checkout can go", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "wt-marks-")));
+  const repo = await makeRepo(root);
+  await writeFile(join(repo, "other.txt"), "other\n");
+  await git(repo, "add", ".");
+  await git(repo, "commit", "-qm", "other");
+  const main: WorkspaceRef = { workspaceId: "main", path: repo, displayName: "repo" };
+  const worktreeRoot = join(root, "worktrees");
+  const { manager } = makeManager(worktreeRoot);
+  const make = (name: string) =>
+    manager.createWorktree(main, {
+      path: join(worktreeRoot, "repo", name),
+      branchName: `pi/${name}`,
+    });
+  for (const mark of ["assume-unchanged", "skip-worktree"]) {
+    const made = await make(mark);
+    await git(made.path, "update-index", `--${mark}`, "seed.txt");
+    await writeFile(join(made.path, "seed.txt"), "my edit\n");
+    const marks = await git(made.path, "ls-files", "-v");
+    expect(await git(made.path, "status", "--porcelain", "--ignored")).toBe("");
+
+    const prune = { worktreeRoot, referencedPaths: new Set<string>() };
+    expect((await manager.pruneOrphanedWorktrees(prune)).skipped).toContain(made.path);
+    expect(String(await manager.undoWorktree(main, made, "no thread"))).toContain(made.path);
+    await expect(manager.removeWorktree(main, made.worktreeId)).rejects.toThrow(
+      "has changes in files that Git was told not to look at",
+    );
+    expect(await pathExists(join(made.path, "seed.txt"))).toBe(true);
+    expect(await git(made.path, "ls-files", "-v")).toBe(marks);
+
+    // Marked, and as it was committed.
+    await writeFile(join(made.path, "seed.txt"), "seed\n");
+    await manager.removeWorktree(main, made.worktreeId);
+    expect(await pathExists(made.path)).toBe(false);
+  }
+  const sparse = await make("sparse");
+  await git(sparse.path, "sparse-checkout", "set", "--no-cone", "/seed.txt");
+  expect(await pathExists(join(sparse.path, "other.txt"))).toBe(false);
+  await manager.removeWorktree(main, sparse.worktreeId);
+  expect(await pathExists(sparse.path)).toBe(false);
+  await rm(root, { recursive: true, force: true });
+});
+
 test("a repository without a commit says what is missing", async () => {
   const root = await mkdtemp(join(tmpdir(), "wt-empty-"));
   const repo = join(root, "repo");
@@ -521,7 +705,8 @@ test("Remove worktree works once the folder it was made from is no longer open",
     workspaceRefFromState: () => undefined,
     workspaceState: () => ({ workspaces: [] }),
     withError: async (error: unknown) => errors.push(error),
-    withErrorHandling: (work: () => unknown) => work(),
+    withErrorHandling: (work: () => Promise<unknown>) =>
+      work().catch((error: Error) => errors.push(error.message)),
     refreshState: async () => ({}),
     worktreeManager: manager,
     catalogStore: catalog,
