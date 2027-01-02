@@ -315,7 +315,8 @@ export class DesktopAppStore {
   private scheduledTaskTimer: NodeJS.Timeout | undefined;
   private scheduledTaskWakeAt: string | undefined;
   private readonly extensionNoticeTimers = new Map<string, NodeJS.Timeout>();
-  private readonly restoredSelectedSessionKeysAwaitingSelection = new Set<string>();
+  /** Whether the thread was unread when it was restored, which later news of it does not change. */
+  private readonly restoredSelectedSessionKeysAwaitingSelection = new Map<string, boolean>();
   private initPromise: Promise<void> | undefined;
   private selectionEpoch = 0;
   private refreshStateDepth = 0;
@@ -1156,6 +1157,7 @@ export class DesktopAppStore {
     if (!this.sessionFromState(sessionRef)) {
       return this.withError(`Unknown session: ${target.workspaceId}:${target.sessionId}`);
     }
+    this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(sessionRef));
     if (!this.markSessionViewed(sessionRef)) {
       return structuredClone(this.state);
     }
@@ -2530,7 +2532,10 @@ export class DesktopAppStore {
       });
       const restoredSessionRef = this.selectedSessionRef();
       if (restoredSessionRef && persisted.selectedWorkspaceId && persisted.selectedSessionId) {
-        this.restoredSelectedSessionKeysAwaitingSelection.add(sessionKey(restoredSessionRef));
+        this.restoredSelectedSessionKeysAwaitingSelection.set(
+          sessionKey(restoredSessionRef),
+          this.sessionFromState(restoredSessionRef)?.hasUnseenUpdate ?? false,
+        );
       }
       this.startSelectedSessionHydration(restoredSessionRef, { markViewed: false });
       this.scheduleOrchestrationSupervision();
@@ -3752,7 +3757,6 @@ export class DesktopAppStore {
     const deferPublish = this.streamingUiPublisher.shouldDefer(event);
     try {
       const knownSession = this.sessionFromState(event.sessionRef);
-      const wasUnread = this.isUnreadSinceStart(event.sessionRef);
       const shouldFollowSessionMutation =
         subscriptionKey !== key && this.currentSelectedSessionKey() === subscriptionKey;
       let refreshedFollowedSession = false;
@@ -3901,7 +3905,10 @@ export class DesktopAppStore {
       if (event.type === "toolFinished") {
         await this.orchestrationOwner.handleOrchestrationThreadToolResult(event);
       }
-      if (!wasUnread) this.markSessionViewedIfShown(event.sessionRef);
+      // What was unread at the start waits for a person, also when more comes in view.
+      if (!this.restoredSelectedSessionKeysAwaitingSelection.get(key)) {
+        this.markSessionViewedIfShown(event.sessionRef);
+      }
       this.state = this.syncDerivedSessionState(this.state, event.sessionRef);
       // Defer derived orchestration work as well as IPC. Otherwise token events
       // still rescan parent evidence before the publisher coalesces them.
@@ -4852,14 +4859,6 @@ export class DesktopAppStore {
       isSessionShownNow(this.state, sessionRef, this.isSessionShown) &&
       this.markSessionViewed(sessionRef)
     );
-  }
-
-  /** It was only restored at the start, and what was unread in it then waits for a person. */
-  private isUnreadSinceStart(sessionRef: SessionRef): boolean {
-    const key = sessionKey(sessionRef);
-    if (!this.restoredSelectedSessionKeysAwaitingSelection.has(key)) return false;
-    const viewedAt = this.sessionState.lastViewedAtBySession.get(key);
-    return viewedAt !== undefined && this.resolveViewedAt(sessionRef, viewedAt) > viewedAt;
   }
 
   private markSessionViewed(

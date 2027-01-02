@@ -889,6 +889,8 @@ export async function seedNamedTextSessionFixture(
     readonly title: string;
     readonly userText: string;
     readonly assistantText: string;
+    /** When it was written. Without it, the thread is of this moment. */
+    readonly at?: number;
   },
 ): Promise<{
   readonly sessionId: string;
@@ -912,7 +914,7 @@ export async function seedNamedTextSessionFixture(
 
   return withAgentDirEnv(agentDir, async () => {
     const sessionManager = SessionManager.create(workspacePath);
-    let timestamp = Date.now();
+    let timestamp = session.at ?? Date.now();
     const nextTimestamp = () => {
       timestamp += 1_000;
       return timestamp;
