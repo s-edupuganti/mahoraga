@@ -11,6 +11,7 @@ import {
   selectSession,
   selectSidePanel,
   TINY_PNG_BASE64,
+  type PiAppWindow,
   waitForWorkspaceByPath,
 } from "../helpers/electron-app";
 
@@ -337,18 +338,20 @@ test("a shell that asks before its terminal is first drawn gets its answer", asy
       "#!/bin/sh\nstty raw -echo\nprintf '\\033[cASKED'\nexec cat > received.txt\n",
       { mode: 0o755 },
     );
-    await window.evaluate((path) => window.piApp!.setIntegratedTerminalShell(path), shell);
+    await window.evaluate(
+      (path) => (globalThis as unknown as PiAppWindow).piApp!.setIntegratedTerminalShell(path),
+      shell,
+    );
     // The shell starts while no terminal is drawn, so its question waits in the saved output.
     await expect
       .poll(() =>
         window.evaluate(
-          async ([workspaceId, scopeId]) =>
-            (
-              await window.piApp!.ensureTerminalPanel(workspaceId!, scopeId!, {
-                cols: 80,
-                rows: 24,
-              })
-            ).sessions[0]?.replay,
+          async ([workspaceId, scopeId]) => {
+            const api = (globalThis as unknown as PiAppWindow).piApp!;
+            const size = { cols: 80, rows: 24 };
+            const panel = await api.ensureTerminalPanel(workspaceId!, scopeId!, size);
+            return panel.sessions[0]?.replay;
+          },
           [workspace.id, sessionId],
         ),
       )
