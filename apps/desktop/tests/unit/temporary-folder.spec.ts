@@ -9,9 +9,8 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
-import { emptyFolder, makeFolder, notOurs } from "../../../../scripts/temporary-folder.mjs";
 import { detachImages } from "../helpers/disk-images";
-import { useTemporaryFolder } from "../helpers/temporary-folder";
+import { emptyFolder, makeFolder, notOurs, useTemporaryFolder } from "../helpers/temporary-folder";
 
 const exec = promisify(execFile);
 

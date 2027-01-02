@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { notOurs } from "../../../../scripts/temporary-folder.mjs";
+import { notOurs } from "./temporary-folder";
 
 /** The path without links. For a file that is gone, that of the nearest folder still there counts. */
 async function withoutLinks(path: string): Promise<string> {
