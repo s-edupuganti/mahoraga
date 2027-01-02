@@ -10,7 +10,7 @@ import { pause, setUp } from "./fixtures/scripted-thread.mts";
 async function twoThreads(t: TestContext) {
   const pis = new Map<string, ExtensionAPI>();
   const starts: { readonly file: string; readonly isHeld: boolean }[] = [];
-  let mayGo = true;
+  let mayGo: () => boolean | Promise<boolean> = () => true;
   let whenLoaded = async () => {};
   const thread = await setUp(t, async (pi) => {
     await whenLoaded();
@@ -19,7 +19,7 @@ async function twoThreads(t: TestContext) {
       pis.set(file, pi);
       starts.push({ file, isHeld: existsSync(`${file}.lease`) });
     });
-    pi.on("session_before_switch", () => ({ cancel: !mayGo }));
+    pi.on("session_before_switch", async () => ({ cancel: !(await mayGo()) }));
     pi.registerCommand("go", {
       handler: async (file, ctx) => void (await ctx.switchSession(file)),
     });
@@ -29,21 +29,24 @@ async function twoThreads(t: TestContext) {
   const file = await thread.file();
   const driver = thread.driver();
   const workspace = (await driver.listWorkspaces()).workspaces[0]!;
-  const other = await driver.createSession(
-    { workspaceId: workspace.workspaceId, path: workspace.path },
-    { initialModel: { provider: "sent-test", modelId: "scripted" } },
-  );
-  await driver.sendUserMessage(other.ref, { text: "There" });
-  const otherFile = (await driver.getSessionFilePath(other.ref))!;
+  const create = async () => {
+    const { ref } = await driver.createSession(
+      { workspaceId: workspace.workspaceId, path: workspace.path },
+      { initialModel: { provider: "sent-test", modelId: "scripted" } },
+    );
+    await driver.sendUserMessage(ref, { text: "There" });
+    return { ref, file: (await driver.getSessionFilePath(ref))! };
+  };
   return {
     ...thread,
     /** Of the first thread. */
     sessionManager,
     file,
-    other: { file: otherFile },
+    create,
+    other: await create(),
     pis,
     starts,
-    refuse: () => (mayGo = false),
+    whenAsked: (answer: typeof mayGo) => (mayGo = answer),
     whenLoaded: (then: () => Promise<void>) => (whenLoaded = then),
   };
 }
@@ -89,7 +92,7 @@ await test("a thread that is still being opened while the app quits saves nothin
 
 await test("a thread that is open stays held when going to it from another is refused", async (t) => {
   const thread = await twoThreads(t);
-  thread.refuse();
+  thread.whenAsked(() => false);
   assert.equal(await thread.send(`/go ${thread.other.file}`), "sent");
   assert.equal(isHeld(thread.file), true);
   assert.equal(isHeld(thread.other.file), true);
@@ -111,4 +114,48 @@ await test("a thread that was left for another one saves nothing once it is give
   staysWith(thread.file, () => {
     thread.sessionManager.appendCustomEntry("late", {});
   });
+});
+
+await test("one that is refused takes no lease from another that goes to the same thread", async (t) => {
+  const thread = await twoThreads(t);
+  const driver = thread.driver();
+  const { ref, file } = await thread.create();
+  await driver.closeSession(ref);
+  assert.equal(isHeld(file), false);
+  const asked = pause(t);
+  let isFirst = true;
+  thread.whenAsked(async () => {
+    if (!isFirst) return false;
+    isFirst = false;
+    await asked.here();
+    return true;
+  });
+  thread.starts.length = 0;
+  const went = thread.send(`/go ${file}`);
+  await asked.arrived;
+  await driver.sendUserMessage(thread.other.ref, { text: `/go ${file}` });
+  assert.equal(isHeld(file), true);
+  asked.release();
+  assert.equal(await went, "sent");
+  assert.deepEqual(thread.starts, [{ file, isHeld: true }]);
+  assert.equal(isHeld(file), true);
+});
+
+await test("one that is refused takes no lease from a thread that is being opened", async (t) => {
+  const thread = await twoThreads(t);
+  const driver = thread.driver();
+  const { ref, file } = await thread.create();
+  await driver.closeSession(ref);
+  const opens = pause(t);
+  thread.whenLoaded(opens.here);
+  const opened = driver.openSession(ref);
+  await opens.arrived;
+  thread.whenAsked(() => false);
+  await driver.sendUserMessage(thread.other.ref, { text: `/go ${file}` });
+  assert.equal(isHeld(file), true);
+  opens.release();
+  await opened;
+  assert.equal(isHeld(file), true);
+  await driver.closeSession(ref);
+  assert.equal(isHeld(file), false);
 });

@@ -425,9 +425,10 @@ export class SessionSupervisor {
   private readonly readMachineId: () => Promise<string | undefined>;
   private leaseIdentity: Promise<LeaseIdentity> | undefined;
   private readonly heldLeasePaths = new Set<string>();
-  private readonly leaseWork = new Set<Promise<unknown>>();
-  /** Of threads that another one is going to right now. */
-  private readonly leasePathsToGoTo = new Set<string>();
+  /** The last of it for each lease. */
+  private readonly leaseWork = new Map<string, Promise<unknown>>();
+  /** One for each that is opening a file right now, or going to it. */
+  private readonly leaseUses = new Set<{ readonly leasePath: string }>();
   private leasesClosed = false;
   private sendsNoMore = false;
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
@@ -2324,37 +2325,33 @@ export class SessionSupervisor {
     // Claim the lease before opening a writable runtime. A live foreign holder
     // or a lease we cannot write both refuse the reopen, so two pi-gui
     // processes never write the same file.
-    const leasePath = await this.claimSessionLease(sessionFile);
-
-    let runtime: AgentSessionRuntime;
-    try {
+    const { record, runtime } = await this.withLease(sessionFile, async (leasePath) => {
       const self = await this.getLeaseIdentity();
       const opened = await openHeldSession(sessionFile, sessionRef.sessionId, self);
-      runtime = await this.createAgentSessionRuntimeImpl(
+      const runtime = await this.createAgentSessionRuntimeImpl(
         this.baseCreateOptions(workspace, opened, this.extensionFlagValuesForSession?.(sessionRef)),
       );
-    } catch (error) {
-      await this.releaseLeasePath(leasePath);
-      throw error;
-    }
-    const session = runtime.session;
+      const session = runtime.session;
 
-    const record =
-      existing ?? this.createRecord(workspaceToRef(workspace), runtime, sessionEntry.title);
-    record.runtime = runtime;
-    record.session = session;
-    record.sessionFile = sessionFile;
-    record.title = sessionEntry.title;
-    record.status = sessionEntry.status;
-    record.updatedAt = sessionEntry.updatedAt;
-    record.archivedAt = sessionEntry.archivedAt;
-    record.stoppedReplyId = sessionEntry.stoppedReplyId;
-    record.preview = sessionEntry.previewSnippet ?? undefined;
-    record.config = deriveSessionConfig(session.sessionManager);
-    record.closed = false;
-    record.leasePath = leasePath;
-
-    this.records.set(key, record);
+      const record =
+        existing ?? this.createRecord(workspaceToRef(workspace), runtime, sessionEntry.title);
+      record.runtime = runtime;
+      record.session = session;
+      record.sessionFile = sessionFile;
+      record.title = sessionEntry.title;
+      record.status = sessionEntry.status;
+      record.updatedAt = sessionEntry.updatedAt;
+      record.archivedAt = sessionEntry.archivedAt;
+      record.stoppedReplyId = sessionEntry.stoppedReplyId;
+      record.preview = sessionEntry.previewSnippet ?? undefined;
+      record.config = deriveSessionConfig(session.sessionManager);
+      record.closed = false;
+      // The app quits, so the lease goes back right after this.
+      if (this.leasesClosed) stopSaving(session.sessionManager);
+      else record.leasePath = leasePath;
+      this.records.set(key, record);
+      return { record, runtime };
+    });
     this.syncLeaseHeartbeat();
     this.restoreMessages(record);
     await this.bindSessionRuntimeOrDispose(record);
@@ -2542,30 +2539,48 @@ export class SessionSupervisor {
     };
   }
 
-  /** Claim the lease for `sessionFile` or throw. Returns the lease path now held. */
-  private async claimSessionLease(sessionFile: string): Promise<string> {
+  /**
+   * Claims the lease for `sessionFile` or throws. It is held while `run` goes on, whoever else of
+   * ours gives it back meanwhile, and after that if a thread has it.
+   */
+  private async withLease<T>(
+    sessionFile: string,
+    run: (leasePath: string) => T | Promise<T>,
+  ): Promise<T> {
+    const use = { leasePath: sessionLeasePath(sessionFile) };
+    this.leaseUses.add(use);
+    try {
+      await this.claimSessionLease(sessionFile, use.leasePath);
+      return await run(use.leasePath);
+    } finally {
+      this.leaseUses.delete(use);
+      await this.releaseLeasePath(use.leasePath);
+    }
+  }
+
+  private async claimSessionLease(sessionFile: string, leasePath: string): Promise<void> {
     if (this.leasesClosed) {
       throw new Error(`Cannot open session file ${sessionFile}: the app is quitting.`);
     }
-    return this.trackLeaseWork(async () => {
-      const leasePath = sessionLeasePath(sessionFile);
+    await this.trackLeaseWork(leasePath, async () => {
       const staleness = await this.leaseStaleness();
       const result = await acquireLeaseFile(leasePath, staleness);
       if (result.status === "held") {
         throw new SessionLeasedError(sessionFile, result.holder, staleness.self);
       }
       this.heldLeasePaths.add(leasePath);
-      return leasePath;
     });
   }
 
-  private async trackLeaseWork<T>(run: () => Promise<T>): Promise<T> {
-    const work = run();
-    this.leaseWork.add(work);
+  /** One after the other for each lease, so that giving it back never removes one just claimed. */
+  private async trackLeaseWork(leasePath: string, run: () => Promise<void>): Promise<void> {
+    const before = this.leaseWork.get(leasePath);
+    const work = before ? before.then(run, run) : run();
+    this.leaseWork.set(leasePath, work);
     try {
-      return await work;
+      await work;
     } finally {
-      this.leaseWork.delete(work);
+      if (this.leaseWork.get(leasePath) === work) this.leaseWork.delete(leasePath);
     }
   }
 
@@ -2576,7 +2591,7 @@ export class SessionSupervisor {
    */
   async releaseSessionLeases(): Promise<void> {
     this.leasesClosed = true;
-    await Promise.allSettled(this.leaseWork);
+    await Promise.allSettled(this.leaseWork.values());
     const ending: Promise<void>[] = [];
     for (const record of this.records.values()) {
       if (record.ending) {
@@ -2610,7 +2625,10 @@ export class SessionSupervisor {
       await this.releaseSessionLease(record);
     }
     try {
-      record.leasePath = await this.claimSessionLease(sessionFile);
+      await this.withLease(sessionFile, (leasePath) => {
+        // Quitting has given back what there was, and this one goes back as well.
+        if (!this.leasesClosed) record.leasePath = leasePath;
+      });
       this.syncLeaseHeartbeat();
     } catch (error) {
       console.warn(
@@ -2632,13 +2650,14 @@ export class SessionSupervisor {
 
   /** Gives a lease back, unless something else of ours still needs it. */
   private async releaseLeasePath(leasePath: string): Promise<void> {
-    if (this.leasePathsToGoTo.has(leasePath)) return;
-    if ([...this.records.values()].some((record) => record.leasePath === leasePath)) return;
-    this.heldLeasePaths.delete(leasePath);
+    const needsIt = (one: { readonly leasePath?: string | undefined }) =>
+      one.leasePath === leasePath;
     try {
-      await this.trackLeaseWork(async () =>
-        releaseLeaseFile(leasePath, await this.getLeaseIdentity()),
-      );
+      await this.trackLeaseWork(leasePath, async () => {
+        if ([...this.leaseUses, ...this.records.values()].some(needsIt)) return;
+        if (!this.heldLeasePaths.delete(leasePath)) return;
+        await releaseLeaseFile(leasePath, await this.getLeaseIdentity());
+      });
     } catch (error) {
       console.warn(`[pi-sdk-driver] failed to release session lease ${leasePath}:`, error);
     }
@@ -2838,16 +2857,10 @@ export class SessionSupervisor {
         // a session another process holds. The rebind then moves our lease.
         // It can be open here as well, and then that one and this share the lease until one is left.
         const file = resolve(sessionPath);
-        const claimedPath = await this.claimSessionLease(file);
-        this.leasePathsToGoTo.add(claimedPath);
-        let cancelled: boolean;
-        try {
+        const { cancelled } = await this.withLease(file, async () => {
           await prepareHeldFile(file, await this.getLeaseIdentity());
-          ({ cancelled } = await this.requireRuntime(record).switchSession(file, options));
-        } finally {
-          this.leasePathsToGoTo.delete(claimedPath);
-          await this.releaseLeasePath(claimedPath);
-        }
+          return this.requireRuntime(record).switchSession(file, options);
+        });
         await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
         return { cancelled };
       },
