@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
@@ -11,7 +12,7 @@ import {
   waitForWorkspaceByPath,
 } from "../helpers/electron-app";
 
-test("a default model chosen while one folder is open is the one another folder shows", async () => {
+test("models chosen while one folder is open are shown and kept in another", async () => {
   test.setTimeout(60_000);
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
@@ -36,11 +37,16 @@ test("a default model chosen while one folder is open is the one another folder 
     const defaultModel = window.getByLabel("Default model", { exact: true });
     const reasoning = window.getByLabel("Reasoning", { exact: true });
 
+    const enable = (modelId: string) =>
+      window.getByRole("switch", { name: `Enable openai/${modelId}`, exact: true });
+
     await selectSession(window, "Thread A");
     await openModels();
     await expect(defaultModel).toHaveValue("openai:gpt-5.4");
     await defaultModel.selectOption("openai:gpt-4o");
     await expect(defaultModel).toHaveValue("openai:gpt-4o");
+    await enable("gpt-5.4").click();
+    await expect(enable("gpt-5.4")).not.toBeChecked();
     await window.getByRole("button", { name: "Back to app", exact: true }).click();
 
     await selectSession(window, "Thread B");
@@ -48,6 +54,14 @@ test("a default model chosen while one folder is open is the one another folder 
     await reasoning.selectOption("high");
     await expect(reasoning).toHaveValue("high");
     await expect(defaultModel).toHaveValue("openai:gpt-4o");
+    await expect(enable("gpt-5.4")).not.toBeChecked();
+    await enable("gpt-4.1").click();
+    await expect(enable("gpt-4.1")).toBeChecked();
+    expect(JSON.parse(await readFile(join(agentDir, "settings.json"), "utf8"))).toMatchObject({
+      defaultModel: "gpt-4o",
+      defaultThinkingLevel: "high",
+      enabledModels: ["openai/gpt-4o", "openai/gpt-4.1"],
+    });
   } finally {
     await harness.close();
   }

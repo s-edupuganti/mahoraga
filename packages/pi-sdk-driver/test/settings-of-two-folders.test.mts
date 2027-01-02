@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -47,17 +49,21 @@ async function twoFolders(settings: Record<string, unknown> = {}) {
   // Both are open, so each has read the settings.
   await supervisor.getRuntimeSnapshot(here);
   await supervisor.getRuntimeSnapshot(there);
+  const saved = async () =>
+    JSON.parse(await readFile(join(agentDir, "settings.json"), "utf8")) as Record<string, unknown>;
   return {
     supervisor,
     here,
     there,
+    saved,
+    /** As another program does. */
+    change: async (settings: Record<string, unknown>) =>
+      writeFile(
+        join(agentDir, "settings.json"),
+        JSON.stringify({ ...(await saved()), ...settings }),
+      ),
     extension: (name: string) => join(agentDir, "extensions", `${name}.ts`),
     skill: (name: string) => join(agentDir, "skills", name, "SKILL.md"),
-    saved: async () =>
-      JSON.parse(await readFile(join(agentDir, "settings.json"), "utf8")) as Record<
-        string,
-        unknown
-      >,
   };
 }
 
@@ -106,4 +112,104 @@ await test("a skill switched off in one folder stays off when another folder swi
       .map(({ enabled }) => enabled),
     [false, false],
   );
+});
+
+await test("what Pi's terminal changed is shown in every folder, but only once one reads it again", async () => {
+  const { supervisor, here, there, change } = await twoFolders({
+    defaultProvider: PROVIDER,
+    defaultModel: "first",
+  });
+  await supervisor.setDefaultModel(here, { provider: PROVIDER, modelId: "second" });
+  const shown = async () =>
+    Promise.all(
+      [here, there].map(
+        async (folder) => (await supervisor.getGlobalModelSettings(folder)).defaultModelId,
+      ),
+    );
+
+  await change({ defaultModel: "third" });
+  assert.deepEqual(await shown(), ["second", "second"]);
+  await supervisor.refreshRuntime(there);
+  assert.deepEqual(await shown(), ["third", "third"]);
+});
+
+/** An extension of Pi that answers for OpenAI, so that nothing goes out. */
+const standIn = (baseUrl: string) => `export default (pi) => {
+  pi.registerProvider("openai", {
+    baseUrl: ${JSON.stringify(baseUrl)},
+    api: "openai-completions",
+    apiKey: "OPENAI_API_KEY",
+    models: [{
+      id: "signed-in", name: "Signed in", reasoning: false, input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 1000, maxTokens: 100,
+    }],
+    oauth: {
+      name: "Stand-in",
+      async login(callbacks) {
+        await callbacks.onPrompt({ message: "Code" });
+        return { access: "made-up", refresh: "made-up", expires: Date.now() + 3600000 };
+      },
+      refreshToken: async (credentials) => credentials,
+      getApiKey: (credentials) => credentials.access,
+    },
+  });
+};
+`;
+
+const signIn = (onPrompt: () => Promise<string>) => ({
+  onAuth: () => undefined,
+  onPrompt,
+});
+
+for (const moment of ["before the sign-in", "while it asks", "while it reads the list"]) {
+  await test(`models switched off in one folder ${moment} stay off in another`, async (t) => {
+    const { supervisor, here, there, extension, saved } = await twoFolders({
+      enabledModels: MODELS.map(pattern),
+    });
+    const switchOff = async (now: string) => {
+      if (now === moment) await supervisor.setScopedModelPatterns(here, [pattern("first")]);
+    };
+    const server = createServer((_request, response) => {
+      const answer = () => response.writeHead(500).end();
+      switchOff("while it reads the list").then(answer, answer);
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const { port } = server.address() as AddressInfo;
+    await writeFile(extension("one"), standIn(`http://127.0.0.1:${port}/v1`));
+    await supervisor.refreshRuntime(there);
+
+    await switchOff("before the sign-in");
+    await supervisor.login(
+      there,
+      "openai",
+      signIn(async () => {
+        await switchOff("while it asks");
+        return "code";
+      }),
+    );
+
+    assert.deepEqual((await saved()).enabledModels, [pattern("first"), "openai/signed-in"]);
+  });
+}
+
+await test("models switched off in one folder stay off when a key is added in another", async () => {
+  const { supervisor, here, there, saved } = await twoFolders({
+    enabledModels: MODELS.map(pattern),
+  });
+
+  await supervisor.setScopedModelPatterns(here, [pattern("first")]);
+  // This only saves the key. Nothing is asked of the provider.
+  await supervisor.setProviderApiKey(there, "openai", "made-up");
+
+  const { enabledModels } = (await saved()) as { enabledModels: string[] };
+  assert.deepEqual(
+    enabledModels.filter((each) => !each.startsWith("openai/")),
+    [pattern("first")],
+  );
+  assert.ok(enabledModels.length > 1);
 });

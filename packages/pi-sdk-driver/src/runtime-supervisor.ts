@@ -156,6 +156,8 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   private readonly agentName: string | undefined;
   private readonly accountModels: AccountModelStore;
   private readonly contexts = new Map<string, RuntimeContext>();
+  /** Every open folder has a copy of Pi's settings. This one was saved or read again last. */
+  private newestSettings: SettingsManager | undefined;
 
   constructor(options: RuntimeSupervisorOptions = {}) {
     const deps = createRuntimeDependencies(options);
@@ -383,6 +385,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   ): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
     context.settingsManager.setDefaultModelAndProvider(selection.provider, selection.modelId);
+    this.newestSettings = context.settingsManager;
     await context.settingsManager.flush();
     return this.buildSnapshot(context);
   }
@@ -416,6 +419,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
       throw new Error("Thinking level is required.");
     }
     context.settingsManager.setDefaultThinkingLevel(thinkingLevel);
+    this.newestSettings = context.settingsManager;
     await context.settingsManager.flush();
     return this.buildSnapshot(context);
   }
@@ -520,6 +524,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   ): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
     context.settingsManager.setEnabledModels(patterns.length > 0 ? [...patterns] : undefined);
+    this.newestSettings = context.settingsManager;
     await context.settingsManager.flush();
     return this.buildSnapshot(context);
   }
@@ -548,9 +553,10 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   }
 
   async getGlobalModelSettings(workspace: WorkspaceRef): Promise<ModelSettingsSnapshot> {
-    const { settingsManager } = await this.ensureContext(workspace);
-    // Another folder can have changed them since. Each one holds a copy of its own.
-    await settingsManager.reload();
+    const context = await this.ensureContext(workspace);
+    // Not read from the file here. This is asked at every refresh, and in "Per folder" mode the app
+    // then writes its own over whatever Pi's terminal changed.
+    const settingsManager = this.newestSettings ?? context.settingsManager;
     return toModelSettingsSnapshot(settingsManager.getGlobalSettings() as Record<string, unknown>);
   }
 
@@ -612,7 +618,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     }
 
     // The whole list is written, so it starts from what another folder may have saved since.
-    await context.settingsManager.reload();
+    await this.readSettingsAgain(context);
     this.toggleResource(context, resource, enabled, "skill");
     await context.settingsManager.flush();
     await this.reloadResources(context);
@@ -634,7 +640,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     }
 
     // The whole list is written, so it starts from what another folder may have saved since.
-    await context.settingsManager.reload();
+    await this.readSettingsAgain(context);
     this.toggleResource(context, resource, enabled, "extension");
     await context.settingsManager.flush();
     await this.reloadResources(context);
@@ -983,17 +989,24 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
       );
   }
 
+  private async readSettingsAgain({ settingsManager }: RuntimeContext): Promise<void> {
+    await settingsManager.reload();
+    this.newestSettings = settingsManager;
+  }
+
   private async autoEnableModelsForAuthenticatedProviders(
     context: RuntimeContext,
     providerIds?: readonly string[],
   ): Promise<void> {
+    const providers = await this.buildProviderRecords(context);
+    const models = await this.buildModelRecords(context);
+    // Nothing is waited for from here until it is written. A sign-in waits for a long time before.
+    await this.readSettingsAgain(context);
     const currentPatterns = context.settingsManager.getEnabledModels() ?? [];
     if (currentPatterns.length === 0) {
       return;
     }
 
-    const providers = await this.buildProviderRecords(context);
-    const models = await this.buildModelRecords(context);
     const hasSelectableModels = models.some((model) => model.available && model.scope !== "off");
     const candidateProviderIds =
       providerIds && providerIds.length > 0
