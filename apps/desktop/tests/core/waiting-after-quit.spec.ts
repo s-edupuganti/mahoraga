@@ -212,7 +212,9 @@ for (const end of ["quit", "forceQuit"] as const)
       await expect(waiting).toHaveCount(0);
       await thread.box().fill("Draft");
       await thread.boxIsSaved("Draft");
-      await thread[end]();
+      const isSaved = await thread[end]();
+      // The extension holds the start until the app is gone, and quitting does not wait for it.
+      if (end === "quit") expect(isSaved).toBe(true);
       await thread.goOn();
       await thread.start();
       const now = thread.window().getByTestId("queued-composer-message");

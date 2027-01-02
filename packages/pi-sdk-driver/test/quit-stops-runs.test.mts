@@ -17,6 +17,13 @@ async function working(t: TestContext) {
   return { ...thread, answer, second };
 }
 
+/** Whether it is over although what holds the run was not let go. The limit only ends a failed test. */
+async function endsWhileHeld(work: Promise<unknown>) {
+  const over = new AbortController();
+  const limit = setTimeout(10_000, false, { signal: over.signal }).catch(() => false);
+  return Promise.race([work.then(() => true), limit]).finally(() => over.abort());
+}
+
 await test("quitting ends a run as Stop does, and what waits is kept and not sent", async (t) => {
   const thread = await working(t);
   thread.stopSending();
@@ -62,6 +69,95 @@ await test("the runs are stopped only once their last steps were told", async (t
   telling.release();
   assert.equal(await stopped, "stopped");
   assert.deepEqual(await thread.listed(), ["idle"]);
+});
+
+for (const from of ["box", "queue"] as const)
+  await test(`quitting does not wait for a turn that never gets its message from the ${from}`, async (t) => {
+    const starting = pause(t);
+    const thread = await setUp(t, (pi) => {
+      pi.on("before_agent_start", ({ prompt }) =>
+        prompt === "Second" ? starting.here() : undefined,
+      );
+    });
+    assert.equal(await thread.send("First"), "sent");
+    const second = from === "box" ? thread.send("Second") : thread.queue("Second");
+    await starting.arrived;
+    assert.equal(thread.stopSending(), 0);
+    // The extension still holds it, and would for ever.
+    assert.equal(await endsWhileHeld(thread.stopRuns()), true);
+    assert.equal(thread.snapshot()?.status, "idle");
+    assert.deepEqual(await thread.listed(), ["idle"]);
+    assert.deepEqual(thread.waiting(), from === "box" ? [] : ["Second"]);
+    starting.release();
+    assert.equal(await second, from === "box" ? "not sent" : undefined);
+    // Time for what must not happen.
+    await setTimeout(200);
+    assert.equal(thread.asked.length, 1);
+    assert.deepEqual(await thread.saved(), ["First", "Answer 1"]);
+  });
+
+await test("a Stop while the app goes on waits for a turn that is being prepared", async (t) => {
+  const starting = pause(t);
+  const thread = await setUp(t, (pi) => {
+    pi.on("before_agent_start", ({ prompt }) =>
+      prompt === "Second" ? starting.here() : undefined,
+    );
+  });
+  assert.equal(await thread.send("First"), "sent");
+  await until(() => thread.snapshot()?.status === "idle");
+  const second = thread.send("Second");
+  await starting.arrived;
+  const stopped = thread.stop().then(() => "stopped");
+  assert.equal(await Promise.race([stopped, setTimeout(300, "waits")]), "waits");
+  assert.equal(thread.snapshot()?.status, "running");
+  starting.release();
+  assert.equal(await stopped, "stopped");
+  assert.equal(await second, "sent");
+});
+
+await test("quitting waits for a turn that has its message, also before its run begins", async (t) => {
+  const beginning = pause(t);
+  let isSecond = false;
+  const thread = await setUp(t, (pi) => {
+    pi.on("agent_start", () => (isSecond ? beginning.here() : undefined));
+  });
+  assert.equal(await thread.send("First"), "sent");
+  isSecond = true;
+  const second = thread.send("Second");
+  await beginning.arrived;
+  assert.equal(thread.stopSending(), 1);
+  const stopped = thread.stopRuns().then(() => "stopped");
+  assert.equal(await Promise.race([stopped, setTimeout(300, "waits")]), "waits");
+  beginning.release();
+  assert.equal(await stopped, "stopped");
+  assert.equal(await second, "sent");
+  assert.deepEqual(await thread.saved(), ["First", "Answer 1", "Second", ""]);
+});
+
+await test("quitting waits for the run of an extension, also while a message comes right after it", async (t) => {
+  let speak!: () => void;
+  const thread = await setUp(t, (pi) => {
+    speak = () => pi.sendUserMessage("From an extension");
+  });
+  assert.equal(await thread.send("First"), "sent");
+  const starting = pause(t);
+  thread.whenSaved(async (status) => {
+    if (status === "running") await starting.here();
+  });
+  const second = thread.send("Second");
+  await starting.arrived;
+  const answer = pause(t);
+  thread.whenAsked(answer.here);
+  speak();
+  await answer.arrived;
+  assert.equal(thread.stopSending(), 0);
+  const stopped = thread.stopRuns().then(() => "stopped");
+  assert.equal(await Promise.race([stopped, setTimeout(300, "waits")]), "waits");
+  answer.release();
+  starting.release();
+  assert.equal(await stopped, "stopped");
+  assert.equal(await second, "not sent");
+  assert.deepEqual(await thread.saved(), ["First", "Answer 1", "From an extension", ""]);
 });
 
 await test("a thread that does nothing stays as it is when the app quits", async (t) => {
