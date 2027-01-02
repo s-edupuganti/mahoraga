@@ -45,6 +45,7 @@ function thread(
   const models: string[] = [];
   const sent: SessionMessageInput[] = [];
   const errors: string[] = [];
+  const seenBy: string[] = [];
   // Another window sent B, and B got no answer either.
   const goOn = () => {
     transcripts.set(key, [...transcripts.get(key)!, message("B"), row("failure:b")]);
@@ -94,6 +95,7 @@ function thread(
     applyLocalSessionUpdate: () => undefined,
     isSelectedSession: () => true,
     newsShown: async () => undefined,
+    personIsIn: () => seenBy.push("person"),
     recordUserMessageRecency: () => true,
     publishSelectedTranscriptFor: () => undefined,
     schedulePersistUiState: () => undefined,
@@ -109,6 +111,7 @@ function thread(
     models,
     sent,
     errors,
+    seenBy,
     rows: () =>
       transcripts.get(key)!.flatMap((each) => {
         if (each.kind === "message") return [each.text];
@@ -241,4 +244,10 @@ test("when the thread was shown anew before that, its rows are there once", asyn
   await of.press();
   expect(of.errors).toEqual(["no longer the last"]);
   expect(of.rows()).toEqual(["A", "failure:a", "B"]);
+});
+
+test("to press it is to have seen the thread, also when nobody chose that after the start", async () => {
+  const of = thread();
+  await of.press();
+  expect(of.seenBy).toEqual(["person"]);
 });

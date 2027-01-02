@@ -12,6 +12,7 @@ import type {
   TranscriptMessage,
 } from "../../contracts/desktop-state";
 import { createConversationOwner } from "../../electron/conversation/app-store-composer";
+import { applyTimelineEvent } from "../../electron/conversation/app-store-timeline";
 import type { QueuedComposerEditState } from "../../electron/conversation/session-state-map";
 
 const sessionRef = { workspaceId: "workspace", sessionId: "session" };
@@ -37,7 +38,7 @@ const ids = (attachments: readonly { readonly id: string }[]) => attachments.map
 function box(on: {
   /** Its history is shown already. */
   isLoaded?: boolean;
-  readonly opening?: () => void;
+  readonly opening?: () => void | Promise<void>;
   readonly sending?: () => void | Promise<void>;
   readonly queueing?: () => void | Promise<void>;
   readonly holding?: () => void | Promise<void>;
@@ -55,6 +56,7 @@ function box(on: {
   const attachments = new Map<string, ComposerAttachment[]>();
   const changes = new Map<string, readonly BoxChange[]>();
   const transcripts = new Map<string, readonly TranscriptMessage[]>();
+  const rowsOnTheirWay = new Set<string>();
   const saved: string[][] = [];
   const kept: string[] = [];
   let waiting: readonly SessionQueuedMessage[] = (on.waiting ?? []).map((text) => ({
@@ -76,7 +78,7 @@ function box(on: {
       loadedTranscriptKeys: new Set(on.isLoaded ? [key] : []),
       boxChangesBySession: changes,
       messagesOnTheirWay: new Set(),
-      rowsOnTheirWay: new Set(),
+      rowsOnTheirWay,
       sessionCommandsBySession: new Map([
         [key, ["terminal", "broken"].map((name) => ({ name, source: "extension" }))],
       ]),
@@ -164,6 +166,25 @@ function box(on: {
     },
     leftOver: () => waiting.flatMap(({ text, leftOver }) => (leftOver ? [text] : [])),
     rows: () => (transcripts.get(key) ?? []).map((row) => ("text" in row ? row.text : "")),
+    /** Another program went on with the thread, so it is shown anew. */
+    goOnElsewhere: (text: string) =>
+      applyTimelineEvent(
+        transcripts,
+        {
+          type: "transcriptReplaced",
+          sessionRef,
+          timestamp: "",
+          transcript: [{ kind: "message", id: text, role: "user", text, createdAt: "" }],
+        },
+        {
+          runMetricsBySession: new Map(),
+          runningSinceBySession: new Map(),
+          activeAssistantMessageBySession: new Map(),
+          pendingAssistantMessageBySession: new Map(),
+          extensionToolLabels: () => new Map(),
+          rowsOnTheirWay,
+        },
+      ),
     /** What a page was told to show in its box instead of what it shows. */
     shown,
     editing: () => editing?.messageId,
@@ -240,6 +261,31 @@ test("what is written and attached while the thread is still opening stays in th
   expect(ids(thread.attachments.get(key)!)).toEqual(["b"]);
   expect(thread.saved.at(-1)).toEqual(["b"]);
 });
+
+for (const end of ["sent", "refused", "not opened", "stopped"] as const)
+  test(`a row stays from the moment it is shown while another program goes on, until it is ${end}`, async () => {
+    let goOn = () => {};
+    const opened = new Promise<void>((resolve) => (goOn = resolve));
+    const thread = box({
+      isLoaded: true,
+      opening: async () => {
+        await opened;
+        if (end === "not opened") fail();
+      },
+      sending: end === "refused" || end === "stopped" ? fail : async () => undefined,
+    });
+    const sending = thread.owner.submitComposer(sessionRef, "Mine");
+    await expect.poll(thread.rows).toEqual(["Mine"]);
+    thread.goOnElsewhere("Theirs");
+    expect(thread.rows()).toEqual(["Theirs", "Mine"]);
+    if (end === "stopped") await thread.owner.stopSending();
+    goOn();
+    await sending;
+    expect(thread.rows()).toEqual(end === "sent" ? ["Theirs", "Mine"] : ["Theirs"]);
+    // It is in the file by now, or back in the box, so nothing holds it any longer.
+    thread.goOnElsewhere("Theirs, later");
+    expect(thread.rows()).toEqual(["Theirs, later"]);
+  });
 
 test("a picture added while a message is put in the queue is saved", async () => {
   const thread = box({

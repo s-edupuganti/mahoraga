@@ -134,6 +134,8 @@ interface ConversationOwnerHost {
   ): Promise<void>;
   schedulePersistUiState(): void;
   recordUserMessageRecency(sessionRef: SessionRef): boolean;
+  /** A person did something in it, so they have seen what it shows, also without choosing it. */
+  personIsIn(sessionRef: SessionRef): void;
   getQueuedComposerMessages(sessionRef: SessionRef): readonly QueuedComposerMessage[];
   setQueuedComposerEditState(
     sessionRef: SessionRef,
@@ -969,6 +971,7 @@ async function resendWithModel(
   failure: string,
 ): Promise<DesktopAppState> {
   const sessionRef = toSessionRef(target);
+  store.personIsIn(sessionRef);
   const key = sessionKey(sessionRef);
   const rows = () => store.conversationState.transcriptCache.get(key) ?? [];
   const sending = `${key} ${failure}`;
@@ -1098,10 +1101,9 @@ async function deliverBackgroundInstruction(
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
   store.conversationState.sessionErrorsBySession.delete(key);
   try {
-    await sendShown(store, sessionRef, optimisticMessageId, {
-      text: instruction,
-      attachments: [],
-    });
+    await sendShown(store, sessionRef, optimisticMessageId, () =>
+      store.driver.sendUserMessage(sessionRef, { text: instruction, attachments: [] }),
+    );
   } catch (error) {
     // A caller that reports the failure and may retry must not leave an undelivered row.
     // A scheduled run keeps it, labelled with the run's error.
@@ -1122,17 +1124,20 @@ async function deliverBackgroundInstruction(
   return optimisticMessageId;
 }
 
-/** Sends a message whose row is shown already. It stays if the thread is shown anew meanwhile. */
+/**
+ * Sends a message whose row is shown already, with all that has to be waited for first. The row
+ * stays if the thread is shown anew meanwhile.
+ */
 async function sendShown(
   store: ComposerStore,
   sessionRef: SessionRef,
   row: string,
-  message: Parameters<ConversationDriver["sendUserMessage"]>[1],
+  send: () => Promise<void>,
 ): Promise<void> {
   const { rowsOnTheirWay } = store.conversationState;
   rowsOnTheirWay.add(row);
   try {
-    await store.driver.sendUserMessage(sessionRef, message);
+    await send();
   } finally {
     const forget = () => rowsOnTheirWay.delete(row);
     store.newsShown(sessionRef).then(forget, forget);
@@ -1205,23 +1210,25 @@ async function startTurn(
       if (!options.isBoxNewer && draft === draftBefore) takeDraft(store, key);
       takeAttachments(store, key, attachments);
     }
-    // Its history can be shown while it is still opening. The answer is only heard by who listens.
-    if (isLoaded) await store.ensureSessionReady(sessionRef);
-    const { keepDraft, onItsWay } = options;
-    // Saved before the model has the message, so that it never comes back into the box.
-    if (!keepDraft && !onItsWay) await saveAttachments(store, key);
-    await sendShown(store, sessionRef, optimisticMessageId, {
-      text,
-      attachments: toSessionAttachments(attachments),
-      ...(again === undefined ? {} : { again }),
-      ...(onItsWay
-        ? {
-            onKept: (forget) => {
-              onItsWay.forget = forget;
-              return saveAttachments(store, key);
-            },
-          }
-        : {}),
+    await sendShown(store, sessionRef, optimisticMessageId, async () => {
+      // Its history can be shown while it is still opening. The answer is only heard by who listens.
+      if (isLoaded) await store.ensureSessionReady(sessionRef);
+      const { keepDraft, onItsWay } = options;
+      // Saved before the model has the message, so that it never comes back into the box.
+      if (!keepDraft && !onItsWay) await saveAttachments(store, key);
+      await store.driver.sendUserMessage(sessionRef, {
+        text,
+        attachments: toSessionAttachments(attachments),
+        ...(again === undefined ? {} : { again }),
+        ...(onItsWay
+          ? {
+              onKept: (forget) => {
+                onItsWay.forget = forget;
+                return saveAttachments(store, key);
+              },
+            }
+          : {}),
+      });
     });
   } catch (error) {
     if (!isMessageSent(error)) {
