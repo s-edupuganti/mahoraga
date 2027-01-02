@@ -1,6 +1,6 @@
 # Reading a Freefall step
 
-A tool can return successfully while Freefall refuses the requested click. Check the step's `outcome` in the run log and the matching words in the thread. The `ok` field reports tool transport success. The `decision` field records Mahoraga's permission check. Freefall can still ask or refuse after an `allowed` decision.
+A tool can return successfully while Freefall refuses the requested click. Check the step's `outcome` in the run log and the matching words in the thread. The `ok` field reports tool transport success. The `decision` field records Mahoraga's permission check. Freefall can still ask or refuse after an `allowed` decision. `not-run` means that the run ended while the question was still open, so nobody decided.
 
 The [setup pin](../apps/desktop/contracts/setup.ts) is 0.3.2. The reference below covers its [MCP tools](https://github.com/walidboulanouar/freefall/blob/v0.3.2/src/freefall/mcp/__init__.py#L136-L206) and the [0.4.0 tools](https://github.com/walidboulanouar/freefall/blob/v0.4.0/src/freefall/mcp/__init__.py#L162-L237). The installed version and model determine which tools are available.
 
