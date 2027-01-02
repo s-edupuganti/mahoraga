@@ -193,6 +193,62 @@ await test("a reload asked for during a turn waits for the turn to end", async (
   assert.equal(state.loads, loadsAtStart + 2, "an idle session reloads right away");
 });
 
+await test("the folder of a thread is at work while it reloads, and until a deferred reload begins", async (t) => {
+  const { driver, ref, state, loadGate, promptHook, session } = await startHarness(t);
+  const isAtWork = () => driver.isWorkspaceAtWork(ref.workspaceId);
+  const isHeld = async (loadsBefore: number, when: string) => {
+    // Looks at every step, for the one between the end of the turn and the reload is short.
+    while (state.loads === loadsBefore) {
+      for (let step = 0; step < 100 && state.loads === loadsBefore; step += 1) {
+        assert.equal(isAtWork(), true, `before the reload ${when}`);
+        await Promise.resolve();
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await settle();
+    assert.equal(isAtWork(), true, `while the extension starts ${when}`);
+    loadGate.current?.open();
+    await waitFor(() => !isAtWork(), `the end of the reload ${when}`);
+  };
+  await waitFor(() => !isAtWork(), "the thread to be idle");
+
+  loadGate.current = gate();
+  const loadsAtStart = state.loads;
+  const reloading = driver.reloadSessionWhenIdle(ref);
+  await waitFor(() => state.loads > loadsAtStart, "the reload");
+  await isHeld(loadsAtStart, "at once");
+  assert.equal(await reloading, "reloaded");
+
+  // Held until all of the turn was told, so that only the reload is left when it returns.
+  const returnGate = gate();
+  let turnDone = false;
+  promptHook.current = async (prompt) => {
+    await prompt();
+    turnDone = true;
+    await returnGate.wait;
+  };
+  const sent = driver.sendUserMessage(ref, { text: "hello" });
+  await waitFor(() => state.streaming, "the turn to start streaming");
+  assert.equal(await driver.reloadSessionWhenIdle(ref), "deferred");
+  loadGate.current = gate();
+  state.turnGate.open();
+  await waitFor(() => turnDone, "the turn to end inside prompt()");
+  await session().waitForIdle();
+  await settle();
+  returnGate.open();
+  await isHeld(loadsAtStart + 1, "after the turn");
+  await sent;
+
+  // One that never ran ends with its thread, and holds the folder no longer.
+  state.turnGate = gate();
+  const last = driver.sendUserMessage(ref, { text: "once more" });
+  await waitFor(() => state.streaming, "the next turn to start streaming");
+  assert.equal(await driver.reloadSessionWhenIdle(ref), "deferred");
+  await driver.closeSession(ref);
+  await last.catch(() => undefined);
+  await waitFor(() => !isAtWork(), "the closed thread to let the folder go");
+});
+
 await test("a deferred reload runs once when Stop ends the turn", async (t) => {
   const { driver, ref, state, session } = await startHarness(t);
   const loadsAtStart = state.loads;

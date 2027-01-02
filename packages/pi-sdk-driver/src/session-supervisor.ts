@@ -810,14 +810,14 @@ export class SessionSupervisor {
 
   /**
    * Whether a thread of this project, or of one in a folder inside it, works, waits for an answer,
-   * gets a message or is coming.
+   * gets a message, loads its extensions anew or is coming.
    */
   isWorkspaceAtWork(workspaceId: WorkspaceId): boolean {
     const isInside = (id: WorkspaceId) => id === workspaceId || id.startsWith(workspaceId + sep);
     return (
       [...this.comingThreads].some((thread) => isInside(thread.workspaceId)) ||
       [...this.records.values()].some(
-        (record) => isInside(record.ref.workspaceId) && isAtWork(record),
+        (record) => isInside(record.ref.workspaceId) && (isAtWork(record) || isReloading(record)),
       )
     );
   }
@@ -1773,10 +1773,7 @@ export class SessionSupervisor {
     const opened = new Promise<void>((resolve) => (hasOpened = resolve));
     const turn = this.takeTurn(record, async () => {
       const added = this.addedToFile(record);
-      if (added)
-        await this.whileComing(record.ref.workspaceId, () =>
-          this.openAgain(record, added, hasOpened),
-        );
+      if (added) await this.openAgain(record, added, hasOpened);
     });
     const opening = Promise.race([opened, turn]).finally(() => {
       if (record.opening === opening) record.opening = undefined;
@@ -4961,6 +4958,11 @@ function isAtWork(record: ManagedSessionRecord): boolean {
     record.startingQueuedMessage !== undefined ||
     record.pendingHostUiRequests.size > 0
   );
+}
+
+/** Its extensions start anew, or will once what it does is over. One that is closed never does. */
+function isReloading(record: ManagedSessionRecord): boolean {
+  return record.reloadInFlight !== undefined || (record.reloadPending && !record.closed);
 }
 
 /** A turn (or the steps before it), a compaction or an extension command is running. */
