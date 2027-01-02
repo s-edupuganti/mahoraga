@@ -14,7 +14,7 @@ export interface ScriptedChatRequest {
 }
 
 /**
- * One model reply: plain text, a single tool call that pi runs before asking again, an error as the
+ * One model reply: plain text, tool calls that pi runs before asking again, an error as the
  * provider tells it, or a connection that breaks off.
  */
 export type ScriptedReply =
@@ -30,6 +30,12 @@ export type ScriptedReply =
       readonly args: Readonly<Record<string, unknown>>;
       /** `scripted-call-<number>` when omitted. */
       readonly id?: string;
+      /** More calls in the same reply, in order. */
+      readonly further?: readonly {
+        readonly tool: string;
+        readonly args: Readonly<Record<string, unknown>>;
+        readonly id: string;
+      }[];
     };
 
 export interface ScriptedOpenAiServer {
@@ -104,14 +110,12 @@ export async function startScriptedOpenAiServer(
         chunk(
           {
             role: "assistant",
-            tool_calls: [
-              {
-                index: 0,
-                id: next.id ?? `scripted-call-${calls}`,
-                type: "function",
-                function: { name: next.tool, arguments: JSON.stringify(next.args) },
-              },
-            ],
+            tool_calls: [next, ...(next.further ?? [])].map(({ id, tool, args }, index) => ({
+              index,
+              id: id ?? `scripted-call-${calls}`,
+              type: "function",
+              function: { name: tool, arguments: JSON.stringify(args) },
+            })),
           },
           null,
         );
