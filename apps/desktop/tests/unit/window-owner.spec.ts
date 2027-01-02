@@ -36,6 +36,7 @@ function standInStore() {
   const transcripts = new Set<() => void>();
   const updates = new Set<(update: never) => void>();
   let activations = 0;
+  let seen: SelectedTranscriptRecord | undefined;
   const reads: (() => void)[] = [];
   const listen = <T>(listeners: Set<T>, listener: T) => {
     listeners.add(listener);
@@ -52,6 +53,9 @@ function standInStore() {
       const now = record();
       return new Promise((resolve) => reads.push(() => resolve(now)));
     },
+    markTranscriptSeen: (record) => {
+      seen = record;
+    },
     subscribe: (listener) => listen(states, listener),
     subscribeToSelectedTranscript: (listener) => listen(transcripts, listener),
     subscribeToExtensionUi: (listener) => listen(updates, listener as never),
@@ -63,6 +67,7 @@ function standInStore() {
     reads,
     record,
     state: () => state,
+    seen: () => seen,
     /** How often a person came to a window, and so saw what is in it. */
     activations: () => activations,
     /** The agent goes on: another row, and everybody is told. */
@@ -230,6 +235,7 @@ test("of two reads for one page, the one that ends late does not undo the newer 
   older!();
   await nextTick();
   expect(page.app.transcript).toEqual(store.record());
+  expect(store.seen()).toEqual(store.record());
 });
 
 test("a page that is back is sent the whole thread once, and then only what changed", async () => {

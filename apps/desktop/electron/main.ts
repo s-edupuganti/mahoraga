@@ -1347,6 +1347,7 @@ app
     });
     protocol.handle(TOOL_IMAGE_SCHEME, (request) => store.transcriptImageResponse(request.url));
     windowOwner = new WindowOwner(store, {
+      isOnScreen,
       onActiveWindowChanged: (window) => {
         mainWindow = window;
         notificationManager?.trackWindow(window);

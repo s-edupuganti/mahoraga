@@ -776,7 +776,7 @@ export class DesktopAppStore {
       return null;
     }
     await this.ensureTranscriptLoaded(sessionRef);
-    return this.buildSelectedTranscriptRecord(sessionRef, view.activeView);
+    return this.buildSelectedTranscriptRecord(sessionRef);
   }
 
   projectStateForView(
@@ -4610,21 +4610,23 @@ export class DesktopAppStore {
     );
   }
 
-  private buildSelectedTranscriptRecord(
-    sessionRef: SessionRef,
-    activeView = this.state.activeView,
-  ): SelectedTranscriptRecord {
+  // Notifications and reads can outlive their page. Only the owner that handed these
+  // rows to a visible thread can acknowledge them, and only while they are current.
+  markTranscriptSeen(record: SelectedTranscriptRecord): void {
+    const rows = this.sessionState.transcriptCache.get(sessionKey(record));
+    if (!rows || transcriptForWindow(record, rows) !== record.transcript) return;
+    const end = branchEnd(rows);
+    const markSeen = this.markSeenOnDisplay.get(end);
+    if (!markSeen) return;
+    this.markSeenOnDisplay.delete(end);
+    markSeen();
+  }
+
+  private buildSelectedTranscriptRecord(sessionRef: SessionRef): SelectedTranscriptRecord {
     this.ensureSessionSchemaInfo(sessionRef);
     const schemaInfo = this.sessionSchemaInfoCache.get(sessionKey(sessionRef));
     const rows = this.sessionState.transcriptCache.get(sessionKey(sessionRef)) ?? [];
     const transcript = transcriptForWindow(sessionRef, rows);
-    const end = branchEnd(rows);
-    const markSeen = this.markSeenOnDisplay.get(end);
-    // The view that asked can have left the thread while the file lookup was in flight.
-    if (markSeen && activeView === "threads" && this.isSessionShown(sessionRef)) {
-      this.markSeenOnDisplay.delete(end);
-      markSeen();
-    }
     // No defensive clone here: every consumer ships this record over IPC, which
     // structured-clones the payload anyway. Cloning 400+ messages per publish
     // just doubled main-process allocations during streaming.

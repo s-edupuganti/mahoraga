@@ -90,7 +90,6 @@ import { runExtensionAction, type AppOperationHost } from "../extensions/app-ope
 type StateOwner = Pick<
   DesktopAppStore,
   | "getStateForView"
-  | "getSelectedTranscriptForView"
   | "setActiveView"
   | "setSidebarCollapsed"
   | "setThreadGrouping"
@@ -381,7 +380,7 @@ export function registerDesktopIpc({
     owners.state.getStateForView(windows.viewForSender(event.sender)),
   );
   ipcMain.handle(desktopIpc.selectedTranscriptRequest, (event) =>
-    owners.state.getSelectedTranscriptForView(windows.viewForSender(event.sender)),
+    windows.transcriptForSender(event.sender),
   );
   ipcMain.on(desktopIpc.selectedTranscriptResend, (event) => {
     windows.resendSelectedTranscript(event.sender);
