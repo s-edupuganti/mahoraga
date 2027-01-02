@@ -61,14 +61,14 @@ test("a model step and the first step of a script each keep their own row and lo
         );
         return [
           ...files.join("\n").matchAll(/ step\.finished .*call=(\S+) tool=bash .*ok=(true|false)/g),
-        ].map(([, id, ok]) => [id, ok]);
+        ]
+          .map(([, id, ok]) => ({ id, ok: ok === "true" }))
+          .sort((a, b) => Number(a.ok) - Number(b.ok));
       })
-      .toEqual(
-        expect.arrayContaining([
-          ["script/1", "false"],
-          [expect.not.stringMatching(/^script\//), "true"],
-        ]),
-      );
+      .toEqual([
+        { id: "script/1", ok: false },
+        { id: expect.not.stringMatching(/^script\//), ok: true },
+      ]);
 
     await harness.close();
     harness = await app.launch("write");

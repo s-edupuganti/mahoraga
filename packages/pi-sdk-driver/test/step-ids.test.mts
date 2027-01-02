@@ -587,5 +587,13 @@ await test("a replacement ID cannot take a nested step's place either", async ()
   assert.equal(new Set(own).size, ids.length);
   assert.equal(own[0], "step-0");
   assert.deepEqual(own.slice(2), ids.slice(2));
-  assert.notEqual(own[1], "step-1");
+  assert.equal(own[1], "step-2", "keep counting in the provider's format");
+});
+
+await test("counting on from zero cannot create the first inner step", async () => {
+  const ids = ["script/0", "script/0", "script"];
+  const own = (await idsFor(SessionManager.inMemory(), ids)) ?? ids;
+  assert.equal(own[0], "script/0");
+  assert.equal(own[2], "script");
+  assert.doesNotMatch(own[1]!, /^script\//);
 });

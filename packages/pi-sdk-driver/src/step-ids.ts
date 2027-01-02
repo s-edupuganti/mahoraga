@@ -17,14 +17,54 @@ export const ownStepIdsExtension: ExtensionFactory = (pi) => {
   pi.on("message_end", ({ message }, { sessionManager }) => {
     if (message.role !== "assistant") return undefined;
     if (!message.content.some((part) => part.type === "toolCall")) return undefined;
-    const taken = new Set(sessionManager.getEntries().flatMap(stepIdsIn).flatMap(partsOf));
-    const content = withOwnIds(message.content, taken);
+    const previous = sessionManager.getEntries().flatMap(stepIdsIn);
+    const content = newStepIds(message.content, previous);
     return content === message.content ? undefined : { message: { ...message, content } };
   });
 };
 
 type AgentMessage = ContextEvent["messages"][number];
 type Content = Extract<AgentMessage, { role: "assistant" }>["content"];
+
+/** Pi gives the steps inside a script IDs like script/1, script/2 and script/2/1. */
+function parentsOf(id: string): string[] {
+  const parents: string[] = [];
+  while (id) {
+    const slash = id.lastIndexOf("/");
+    if (slash <= 0 || !/^[1-9]\d*$/.test(id.slice(slash + 1))) break;
+    id = id.slice(0, slash);
+    parents.push(id);
+  }
+  return parents;
+}
+
+function newStepIds(content: Content, previous: string[]): Content {
+  // Check whole IDs before splitting Responses IDs. Look ahead so the script keeps its ID
+  // even when the model puts the step named "script/1" first.
+  const incoming = content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []));
+  const roots = new Set([...previous, ...incoming]);
+  const taken = new Set(previous.flatMap(partsOf));
+  const parents = new Set(previous.flatMap(parentsOf));
+  // When counting on from a duplicate, skip names the model still needs later in this reply.
+  const reserved = new Set([...roots, ...parents, ...incoming.flatMap(parentsOf)].flatMap(partsOf));
+  const nested = (id: string) => parentsOf(id).some((parent) => roots.has(parent));
+  return withOwnIds(content, taken, (id) => {
+    const own = ownId(id, taken, Infinity, reserved);
+    // Counting on from script/1 would give script/2, another inner step. Use an ID
+    // without a slash instead. A new script cannot adopt an earlier step either.
+    const next =
+      nested(id) || parents.has(own) || (own !== id && nested(own))
+        ? freeId("", reserved, Infinity)
+        : own;
+    roots.add(next);
+    for (const parent of parentsOf(next)) {
+      parents.add(parent);
+      reserved.add(parent);
+    }
+    for (const part of partsOf(next)) reserved.add(part);
+    return next;
+  });
+}
 
 /** Pi cuts an ID at 40 signs for OpenAI's older API, and at 64 for most others. */
 const LONGEST = 40;
@@ -54,7 +94,9 @@ export function withOwnStepIds(
       (message.provider === model.provider &&
         message.api === model.api &&
         message.model === model.id);
-    const content = withOwnIds(message.content, taken, isOwn ? Infinity : LONGEST);
+    const content = withOwnIds(message.content, taken, (id) =>
+      ownId(id, taken, isOwn ? Infinity : LONGEST),
+    );
     open = message.content.flatMap((part, at) => {
       const own = content[at];
       return part.type === "toolCall" && own?.type === "toolCall"
@@ -72,11 +114,11 @@ export function takeFirst<T extends { readonly id: string }>(open: T[], id: stri
 }
 
 /** The same content if nothing changes. Also adds the IDs of these steps to those that are taken. */
-function withOwnIds(content: Content, taken: Set<string>, longest = Infinity): Content {
+function withOwnIds(content: Content, taken: Set<string>, assign: (id: string) => string): Content {
   let isChanged = false;
   const own = content.map((part) => {
     if (part.type !== "toolCall") return part;
-    const id = ownId(part.id, taken, longest);
+    const id = assign(part.id);
     for (const one of partsOf(id)) taken.add(one);
     if (id === part.id) return part;
     isChanged = true;
@@ -94,11 +136,11 @@ function partsOf(id: string | undefined): string[] {
 }
 
 /** The ID itself, unless its call is missing, taken or too long. */
-function ownId(id: string, taken: ReadonlySet<string>, longest: number): string {
+function ownId(id: string, taken: ReadonlySet<string>, longest: number, reserved = taken): string {
   const parts = partsOf(id);
   const isFree = (part = "") => part !== "" && part.length <= longest && !taken.has(part);
   if (isFree(parts[0])) return id;
-  return parts.map((part) => (isFree(part) ? part : freeId(part, taken, longest))).join("|");
+  return parts.map((part) => (isFree(part) ? part : freeId(part, reserved, longest))).join("|");
 }
 
 /**
