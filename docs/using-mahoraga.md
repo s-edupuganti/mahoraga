@@ -84,12 +84,22 @@ One model does everything, unless you choose otherwise. To give the screen to an
 
 If you once gave Freefall an AI company of its own in Freefall's settings, Freefall may still use that one for its own safety check.
 
+## While the agent is working
+
+- **Send more.** Press <kbd>Enter</kbd>, and your message waits above the message box until the agent is done. **Send now** gives it to the agent after its current step. **Edit** and **Delete** change it or take it back.
+- **Stop.** Press the square button, or <kbd>⌘</kbd> <kbd>.</kbd>, also while you type a message.
+- **Messages left over.** If Mahoraga closes while messages wait, they are there again when you open the thread, marked **Not sent, because Mahoraga closed before.** They wait until you press **Send** or **Delete**. If Mahoraga does not know whether one was sent, it says so: check the thread before you send it again. Until none is left, the sidebar shows a small letter beside the thread's title.
+
 ## Reading a thread
 
 - **chat, shell, screen** say what kind of step it was. The thread header counts the shell and screen steps.
 - **cannot be undone** marks steps such as deleting a file or clicking something live. It is a warning, not a promise that every other step can be reversed.
+- A step that was held back says why: **You said no**, **Not allowed at Look** (or the level you were at), **Nobody answered**, or **Not run** with the reason.
+- **No result was saved for this step** means that nobody knows whether it ran. Check before you have it done again.
 - A screen step that Freefall refused reads **Not done**.
 - **Reopen Freefall to continue** shows under a screen step when Freefall has been stopped. See [If something is wrong](#if-something-is-wrong).
+- **[image: …]** stands for a picture in an answer. Mahoraga does not load it by itself. If it is a link, press it to open the picture.
+- To go back to an earlier point, type `/tree` in the message box. **Thread history** opens: pick a point and go on from there. What came after it stays in the history.
 
 ## Where your data is
 
