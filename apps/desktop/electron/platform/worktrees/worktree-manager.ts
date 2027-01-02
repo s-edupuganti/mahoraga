@@ -343,11 +343,15 @@ export class GitWorktreeManager {
         if (!(await isAsMade(path, made))) throw new Error("something was put there");
         await runGit([...COUNT_NEW_FILES, "-C", repoRoot, "worktree", "remove", path]);
       }
+      const ref = `refs/heads/${branchName}`;
+      // The worktree can have been moved instead, and `update-ref` does not ask for that.
+      const user = await runGit(["-C", repoRoot, "for-each-ref", "--format=%(worktreepath)", ref]);
+      if (user.trim()) throw new Error(`the worktree ${user.trim()} has it`);
       // Only while it is at that commit. `branch -d` would ask whether the first folder has it.
-      await runGit(["-C", repoRoot, "update-ref", "-d", `refs/heads/${branchName}`, madeAt]);
+      await runGit(["-C", repoRoot, "update-ref", "-d", ref, madeAt]);
       return failure;
     } catch (kept) {
-      const isThere = await exists(path);
+      const isThere = await exists(path).catch(() => true);
       const what = isThere ? `the new worktree ${path}` : `the new branch ${branchName}`;
       console.warn(`pi-gui: kept ${what}: ${errorMessage(kept)}`);
       if (!isThere) return failure;
@@ -514,8 +518,9 @@ async function exists(path: string): Promise<boolean> {
   try {
     await lstat(path);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+    throw error;
   }
 }
 

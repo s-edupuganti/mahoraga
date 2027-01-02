@@ -587,6 +587,42 @@ test("a branch that went on meanwhile stays, also when its folder is gone", asyn
   await rm(root, { recursive: true, force: true });
 });
 
+test("a branch stays while a worktree has it, wherever that went meanwhile", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "wt-moved-away-")));
+  const repo = await makeRepo(root);
+  const main: WorkspaceRef = { workspaceId: "main", path: repo, displayName: "repo" };
+  const { manager } = makeManager(join(root, "worktrees"));
+  const at = (name: string) => join(root, "worktrees", "repo", name);
+  const make = (name: string) =>
+    manager.createWorktree(main, { path: at(name), branchName: `pi/${name}` });
+  const failure = new Error("no thread");
+
+  const moved = await make("moved");
+  await git(repo, "worktree", "move", moved.path, join(root, "elsewhere"));
+  expect(await manager.undoWorktree(main, moved, failure)).toBe(failure);
+  expect(await git(join(root, "elsewhere"), "rev-parse", "HEAD")).toBe(moved.madeAt);
+  expect(await git(join(root, "elsewhere"), "branch", "--show-current")).toBe("pi/moved");
+
+  // What cannot be looked at is not gone.
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    const locked = await make("locked");
+    await chmod(dirname(locked.path), 0o000);
+    const told = await manager.undoWorktree(main, locked, failure);
+    await chmod(dirname(locked.path), 0o700);
+    expect(String(told)).toContain("so it was kept");
+    expect(await git(locked.path, "branch", "--show-current")).toBe("pi/locked");
+  }
+
+  // Git itself takes the folder back when it cannot fill it, and then nothing has the branch.
+  await writeFile(join(repo, ".git", "info", "attributes"), "seed.txt filter=broken\n");
+  await git(repo, "config", "filter.broken.smudge", "false");
+  await git(repo, "config", "filter.broken.required", "true");
+  await expect(make("unfilled")).rejects.toThrow("smudge filter broken failed");
+  expect(await pathExists(at("unfilled"))).toBe(false);
+  expect(await branchExists(repo, "pi/unfilled")).toBe(false);
+  await rm(root, { recursive: true, force: true });
+});
+
 test("a worktree whose thread could not be made goes again, unless something was put there", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "wt-thread-")));
   const repo = await makeRepo(root);
