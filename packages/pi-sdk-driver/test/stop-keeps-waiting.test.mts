@@ -264,6 +264,52 @@ await test("a message told to be unsent is not taken in the moment in which Pi w
   assert.deepEqual(thread.left(), aside("A"));
 });
 
+for (const way of ["queued", "sent as a correction"] as const)
+  await test(`what was ${way} before a Stop, and has its turn only after it, waits as well, and what comes after the Stop is sent once`, async (t) => {
+    const [ending, addingA] = [pause(t), pause(t)];
+    let holds = false;
+    const thread = await working(t, (pi) => {
+      pi.on("turn_end", () => (holds ? ending.here() : undefined));
+      pi.on("input", async ({ text }) => {
+        if (text === "A") await addingA.here();
+        return undefined;
+      });
+    });
+    holds = true;
+    thread.answer.release();
+    await ending.arrived;
+    const { agent } = thread.session();
+    for (const mode of ["steer", "followUp"] as const) {
+      const give = agent[mode].bind(agent);
+      // Pi looks for more at once, before anything can take it back.
+      agent[mode] = (message) => {
+        give(message);
+        ending.release();
+      };
+    }
+    const first = thread.queue("A", { id: "a" });
+    await addingA.arrived;
+    const second =
+      way === "queued"
+        ? thread.queue("B", { id: "b" })
+        : thread.driver().sendUserMessage(thread.ref, { text: "B", deliverAs: "steer" });
+    // Time for it to get in line behind A.
+    await rest();
+    const stopped = thread.stop();
+    const later = thread.queue("C", { id: "c" });
+    addingA.release();
+    await Promise.all([first, second, later]);
+    ending.release();
+    await Promise.all([stopped, thread.second]);
+    await until(() => thread.asked.length === 3);
+    await thread.idle();
+    await rest();
+    assert.deepEqual(thread.started, ["C"]);
+    assert.equal(thread.asked.length, 3);
+    assert.deepEqual(thread.asked.at(-1), ["First", "Second", "C"]);
+    assert.deepEqual(thread.left(), aside("A", "B"));
+  });
+
 await test("a correction that an extension still looks at when a Stop comes waits, and does not go out", async (t) => {
   const looking = pause(t);
   const thread = await working(t, (pi) => {

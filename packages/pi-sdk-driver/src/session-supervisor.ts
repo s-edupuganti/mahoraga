@@ -315,6 +315,8 @@ interface ManagedSessionRecord {
   sendsSettling: number;
   /** Queue changes accepted but not yet applied (see queueStep). */
   queueStepsPending: number;
+  /** How often the person pressed Stop, for the changes that were made before one and come after. */
+  stops: number;
   /** Starting one failed, or was stopped; what waits is for the person's next send or change. */
   queuedStartFailed: boolean;
   closed: boolean;
@@ -1466,8 +1468,9 @@ export class SessionSupervisor {
         // Added to pi's queue as it is, in a queue step so it can't interleave with a change.
         const entry = queuedMessageFromInput(input, record.updatedAt);
         let queued = false;
-        await this.queueStep(record, async (current) => {
+        await this.queueStep(record, async (current, isStopped) => {
           if (!current.isStreaming) throw finished();
+          if (isStopped()) this.stoppedMessages.add(entry);
           this.setWaiting(record, [...record.queuedMessages, entry]);
           try {
             await this.giveToPi(current, entry);
@@ -1867,7 +1870,7 @@ export class SessionSupervisor {
     record: ManagedSessionRecord,
     change: (waiting: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
   ): Promise<void> {
-    return this.queueStep(record, async (session) => {
+    return this.queueStep(record, async (session, isStopped) => {
       const leaving = record.queuedMessages.filter((message) =>
         isLeaving(record, session, message),
       );
@@ -1882,23 +1885,28 @@ export class SessionSupervisor {
           `${command.text.trim().split(/\s/, 1)[0]} is a command of an extension and cannot wait.`,
         );
       }
+      if (isStopped()) for (const message of next) this.stoppedMessages.add(message);
       this.setWaiting(record, [...leaving, ...next]);
       await this.fillPiQueue(record, session);
     });
   }
 
-  /** Runs `step` after every earlier queue step (see changeQueue). */
+  /**
+   * Runs `step` after every earlier queue step (see changeQueue). `isStopped` tells whether a Stop
+   * came since it was asked for: what it adds waited at that Stop then, as everything else did.
+   */
   private queueStep(
     record: ManagedSessionRecord,
-    step: (session: AgentSession) => Promise<void>,
+    step: (session: AgentSession, isStopped: () => boolean) => Promise<void>,
   ): Promise<void> {
+    const { stops } = record;
     record.queueStepsPending += 1;
     const run = record.piQueueSync
       .catch(() => undefined)
       .then(async () => {
         const session = record.session;
         if (!session || record.closed) return;
-        await step(session);
+        await step(session, () => record.stops !== stops);
       })
       .finally(() => {
         record.queueStepsPending -= 1;
@@ -2112,19 +2120,16 @@ export class SessionSupervisor {
     }
     // What waits goes on waiting, but from now on only a person sends it. What they write while the
     // turn still ends comes after this, and waits as usual.
-    const keep = () => {
+    if (!this.sendsNoMore) {
+      record.stops += 1;
       for (const message of [...record.leavingMessages, ...record.queuedMessages])
         this.stoppedMessages.add(message);
       this.setStoppedAside(record);
       record.queuedStartFailed = true;
-    };
-    if (!this.sendsNoMore) keep();
+    }
     record.session.clearQueue();
-    // Again after queue changes already on their way, so none of them refills it.
-    this.queueStep(record, (session) => {
-      if (!this.sendsNoMore) keep();
-      return this.fillPiQueue(record, session);
-    }).catch(() => undefined);
+    // Again after the queue changes that are already on their way.
+    this.queueStep(record, (session) => this.fillPiQueue(record, session)).catch(() => undefined);
     try {
       await record.session.abort();
     } catch (error) {
@@ -2518,6 +2523,7 @@ export class SessionSupervisor {
       sendsSettling: 0,
       queueStepsPending: 0,
       queuedStartFailed: false,
+      stops: 0,
       closed: false,
       ending: undefined,
       listeners: new Set<SessionEventListener>(),
