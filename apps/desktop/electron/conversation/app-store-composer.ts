@@ -134,6 +134,8 @@ interface ConversationOwnerHost {
   ): Promise<void>;
   schedulePersistUiState(): void;
   recordUserMessageRecency(sessionRef: SessionRef): boolean;
+  /** A person did something in it, so they have seen what it shows, also without choosing it. */
+  personIsIn(sessionRef: SessionRef): void;
   getQueuedComposerMessages(sessionRef: SessionRef): readonly QueuedComposerMessage[];
   setQueuedComposerEditState(
     sessionRef: SessionRef,
@@ -965,6 +967,7 @@ async function resendWithModel(
   modelId: string,
 ): Promise<DesktopAppState> {
   const sessionRef = toSessionRef(target);
+  store.personIsIn(sessionRef);
   const key = sessionKey(sessionRef);
   const rows = () => store.conversationState.transcriptCache.get(key) ?? [];
   const failure = lastFailure(rows());

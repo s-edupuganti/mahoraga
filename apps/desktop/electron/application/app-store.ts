@@ -470,6 +470,8 @@ export class DesktopAppStore {
         this.persistComposerAttachments(key, attachments),
       schedulePersistUiState: () => this.schedulePersistUiState(),
       recordUserMessageRecency: (sessionRef) => this.recordUserMessageRecency(sessionRef),
+      personIsIn: (sessionRef) =>
+        this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(sessionRef)),
       getQueuedComposerMessages: (sessionRef) => this.getQueuedComposerMessages(sessionRef),
       setQueuedComposerEditState: (sessionRef, editState) =>
         this.setQueuedComposerEditState(sessionRef, editState),
@@ -1780,7 +1782,6 @@ export class DesktopAppStore {
     provider: string,
     modelId: string,
   ): Promise<DesktopAppState> {
-    this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(toSessionRef(target)));
     return this.conversationOwner.resendWithModel(target, provider, modelId);
   }
 
