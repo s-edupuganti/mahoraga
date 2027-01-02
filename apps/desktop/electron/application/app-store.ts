@@ -2749,6 +2749,15 @@ export class DesktopAppStore {
         workspaceId: this.state.selectedWorkspaceId,
         sessionId: this.state.selectedSessionId,
       };
+      const titles = () =>
+        new Map(
+          this.state.workspaces.flatMap(({ id, sessions }) =>
+            sessions.map(
+              (each) => [sessionKey({ workspaceId: id, sessionId: each.id }), each.title] as const,
+            ),
+          ),
+        );
+      const titlesBefore = titles();
       const [workspacesSnapshot, sessionsSnapshot] = await Promise.all([
         this.driver.listWorkspaces(),
         this.driver.listSessions(),
@@ -2792,14 +2801,18 @@ export class DesktopAppStore {
       }
 
       // What a thread does is what its news told. The list that was read above can be ahead of the
-      // last steps of a run, or older than its end.
-      const currentWorkspaces = () =>
-        buildWorkspaceRecords(
+      // last steps of a run, or older than its end. It is also older than a name given since.
+      const currentWorkspaces = () => {
+        const titlesNow = titles();
+        return buildWorkspaceRecords(
           workspacesSnapshot.workspaces,
           worktreeEntries,
           sessionsSnapshot.sessions.map((entry) => {
-            const status = this.sessionState.statusBySession.get(sessionKey(entry.sessionRef));
-            return status ? { ...entry, status } : entry;
+            const key = sessionKey(entry.sessionRef);
+            const status = this.sessionState.statusBySession.get(key) ?? entry.status;
+            const title = titlesNow.get(key);
+            const isRenamed = title !== undefined && title !== titlesBefore.get(key);
+            return { ...entry, status, title: isRenamed ? title : entry.title };
           }),
           this.sessionState.transcriptCache,
           this.sessionState.runningSinceBySession,
@@ -2810,6 +2823,7 @@ export class DesktopAppStore {
           this.sessionState.runMetricsBySession,
           this.sessionState.queuedComposerMessagesBySession,
         );
+      };
       const workspaces = currentWorkspaces();
       const worktreesByWorkspace = buildWorktreeRecords(
         workspacesSnapshot.workspaces,
@@ -4453,7 +4467,9 @@ export class DesktopAppStore {
     }
     const composerDraftsBySession = mapToRecord(this.sessionState.composerDraftsBySession);
     // Nothing else has these yet, as while their thread is still being opened.
-    for (const { sessionRef, text, forget } of this.sessionState.messagesOnTheirWay) {
+    for (const { sessionRef, text, forget } of [
+      ...this.sessionState.messagesOnTheirWay,
+    ].reverse()) {
       const key = sessionKey(sessionRef);
       if (!forget)
         composerDraftsBySession[key] = withReturnedText(text, composerDraftsBySession[key] ?? "");
@@ -4517,10 +4533,15 @@ export class DesktopAppStore {
     attachments: readonly ComposerAttachment[],
   ): Promise<void> {
     const before = this.sessionState.queuedComposerEditsBySession.get(key)?.restoreAttachments;
+    // Nothing else has these yet, as with the text.
+    const leaving = [...this.sessionState.messagesOnTheirWay]
+      .filter(({ sessionRef, forget }) => !forget && sessionKey(sessionRef) === key)
+      .flatMap((message) => message.attachments)
+      .filter(({ id }) => !attachments.some((each) => each.id === id));
     try {
       await this.attachmentStore.write(
         key,
-        cloneComposerAttachments([...attachments, ...(before ?? [])]),
+        cloneComposerAttachments([...leaving, ...attachments, ...(before ?? [])]),
       );
       this.unsavedAttachments.delete(key);
     } catch (error) {
@@ -4763,7 +4784,7 @@ export class DesktopAppStore {
     options: { readonly markViewed?: boolean } = {},
   ): Promise<void> {
     const runtimeMissing = !this.runtimeByWorkspace.has(sessionRef.workspaceId);
-    const [snapshot] = await Promise.all([
+    await Promise.all([
       this.ensureSessionReady(sessionRef),
       this.ensureComposerAttachmentsLoaded(sessionRef),
       runtimeMissing ? this.ensureRuntimeLoaded(sessionRef.workspaceId) : Promise.resolve(),
@@ -4781,12 +4802,7 @@ export class DesktopAppStore {
     }
 
     this.clearSessionError(sessionRef);
-    this.state = this.syncSelectedSessionHydrationState(
-      this.state,
-      sessionRef,
-      snapshot,
-      runtimeByWorkspace,
-    );
+    this.state = this.syncSelectedSessionHydrationState(this.state, sessionRef, runtimeByWorkspace);
     if (options.markViewed ?? true) {
       this.markSessionViewed(sessionRef);
     }
@@ -5188,7 +5204,6 @@ export class DesktopAppStore {
   private syncSelectedSessionHydrationState(
     state: DesktopAppState,
     sessionRef: SessionRef,
-    snapshot?: SessionSnapshot,
     runtimeByWorkspace?: Record<string, RuntimeSnapshot>,
   ): DesktopAppState {
     const key = sessionKey(sessionRef);
@@ -5210,15 +5225,10 @@ export class DesktopAppStore {
                   return session;
                 }
 
+                // What the thread does and its name are told as news, which can be newer than this.
+                const config = this.sessionState.sessionConfigBySession.get(key);
                 return updateSessionRecord(session, {
-                  snapshot:
-                    snapshot || this.sessionState.sessionConfigBySession.has(key)
-                      ? {
-                          ...snapshot,
-                          config:
-                            this.sessionState.sessionConfigBySession.get(key) ?? snapshot?.config,
-                        }
-                      : undefined,
+                  snapshot: config && { config },
                   transcript,
                   preview,
                   runningSince: this.sessionState.runningSinceBySession.get(key),

@@ -587,6 +587,12 @@ async function saveWhenPossible(store: ComposerStore, key: string): Promise<void
   });
 }
 
+/** From here on it is saved as a part of its box, until it is kept beside its thread. */
+function setOnItsWay(store: ComposerStore, message: MessageOnItsWay): void {
+  store.conversationState.messagesOnTheirWay.add(message);
+  store.schedulePersistUiState();
+}
+
 let newestBoxChange = 0;
 
 /** Takes the draft, which is sent, out of the box, also in a page that shows it and did not send it. */
@@ -652,9 +658,10 @@ async function returnToBox(
 
 async function stopSending(store: ComposerStore): Promise<void> {
   const begun = store.driver.stopSending();
-  const unsent = [...store.conversationState.messagesOnTheirWay].filter(
-    ({ sessionRef }) => !begun.has(sessionKey(sessionRef)),
-  );
+  // The newest first, as each goes before what its box has by then.
+  const unsent = [...store.conversationState.messagesOnTheirWay]
+    .reverse()
+    .filter(({ sessionRef }) => !begun.has(sessionKey(sessionRef)));
   for (const message of unsent) {
     // Its send fails now, and must not forget it: its box can fail to be saved.
     store.conversationState.messagesOnTheirWay.delete(message);
@@ -703,7 +710,7 @@ async function submitComposerToSession(
     const { composerDraftsBySession: drafts, messagesOnTheirWay } = store.conversationState;
     const draftBefore = drafts.get(key);
     const onItsWay: MessageOnItsWay = { sessionRef, text: textInput, attachments };
-    if (!options.leaveBox) messagesOnTheirWay.add(onItsWay);
+    if (!options.leaveBox) setOnItsWay(store, onItsWay);
     // Until then it is not known whether this one has to wait for that turn.
     while (store.starting.has(key)) await store.starting.get(key)?.running;
     // Quitting has put it back into the box by now.
@@ -808,7 +815,7 @@ async function submitComposerToSession(
       const onItsWay: MessageOnItsWay | undefined = options.leaveBox
         ? undefined
         : { sessionRef, text: textInput, attachments };
-      if (onItsWay) messagesOnTheirWay.add(onItsWay);
+      if (onItsWay) setOnItsWay(store, onItsWay);
       try {
         await sendMessageToSession(store, sessionRef, text, attachments, {
           keepDraft: options.leaveBox,
@@ -1071,6 +1078,9 @@ async function deliverBackgroundInstruction(
     throw new Error("The instruction is empty.");
   }
   await store.ensureSessionReady(sessionRef);
+  const key = sessionKey(sessionRef);
+  // Until then it is not known whether this one has to wait for that turn.
+  while (store.starting.has(key)) await store.starting.get(key)?.running;
   const session = store.sessionFromState(sessionRef);
   if (!session) {
     throw new Error(`Unknown session: ${sessionRef.workspaceId}:${sessionRef.sessionId}`);
@@ -1091,7 +1101,6 @@ async function deliverBackgroundInstruction(
     return undefined;
   }
 
-  const key = sessionKey(sessionRef);
   const optimisticMessageId = appendUserMessage(
     store.conversationState.transcriptCache,
     sessionRef,
@@ -1102,7 +1111,9 @@ async function deliverBackgroundInstruction(
   store.conversationState.sessionErrorsBySession.delete(key);
   try {
     await sendShown(store, sessionRef, optimisticMessageId, () =>
-      store.driver.sendUserMessage(sessionRef, { text: instruction, attachments: [] }),
+      whileStarting(store, key, () =>
+        store.driver.sendUserMessage(sessionRef, { text: instruction, attachments: [] }),
+      ),
     );
   } catch (error) {
     // A caller that reports the failure and may retry must not leave an undelivered row.
@@ -1144,10 +1155,17 @@ async function sendShown(
   }
 }
 
-async function sendMessageToSession(
-  ...[store, sessionRef, ...message]: Parameters<typeof startTurn>
+function sendMessageToSession(...message: Parameters<typeof startTurn>): Promise<void> {
+  const [store, sessionRef] = message;
+  return whileStarting(store, sessionKey(sessionRef), () => startTurn(...message));
+}
+
+/** What else is sent to the thread waits until the app shows that it works on this one. */
+async function whileStarting(
+  store: ComposerStore,
+  key: string,
+  start: () => Promise<void>,
 ): Promise<void> {
-  const key = sessionKey(sessionRef);
   let tell = () => {};
   const running = new Promise<void>((resolve) => (tell = resolve));
   const turn: StartingTurn = {
@@ -1159,7 +1177,7 @@ async function sendMessageToSession(
   };
   store.starting.set(key, turn);
   try {
-    await startTurn(store, sessionRef, ...message);
+    await start();
   } finally {
     turn.began();
   }
