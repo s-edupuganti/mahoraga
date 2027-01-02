@@ -127,6 +127,13 @@ interface RuntimeContext {
   nativeProviders: readonly ExtensionNativeProviderRegistration[];
   /** Runtime the snapshot is built from, owned by this workspace. */
   modelRuntime: ModelRuntime;
+  /**
+   * Pi's own model settings as the app knows them. Values, because `settingsManager` is read again
+   * for many reasons, and in "Per folder" mode the app writes its own over any change it sees here.
+   * So only a model setting changed in the app, the models a new sign-in or key adds, and
+   * `refreshRuntime` change them.
+   */
+  globalModelSettings: ModelSettingsSnapshot;
 }
 
 export interface RuntimeSupervisorOptions {
@@ -156,8 +163,6 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   private readonly agentName: string | undefined;
   private readonly accountModels: AccountModelStore;
   private readonly contexts = new Map<string, RuntimeContext>();
-  /** Every open folder has a copy of Pi's settings. This one was read again last. */
-  private newestSettings: SettingsManager | undefined;
 
   constructor(options: RuntimeSupervisorOptions = {}) {
     const deps = createRuntimeDependencies(options);
@@ -181,6 +186,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     await context.settingsManager.reload();
     await this.reloadResources(context);
     await this.autoEnableModelsForAuthenticatedProviders(context);
+    context.globalModelSettings = readGlobalModelSettings(context.settingsManager);
     return this.buildSnapshot(context);
   }
 
@@ -384,9 +390,9 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     },
   ): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
-    await this.readSettingsAgain(context);
-    context.settingsManager.setDefaultModelAndProvider(selection.provider, selection.modelId);
-    await context.settingsManager.flush();
+    await this.changeGlobalModelSettings(context, (settings) =>
+      settings.setDefaultModelAndProvider(selection.provider, selection.modelId),
+    );
     return this.buildSnapshot(context);
   }
 
@@ -418,9 +424,9 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     if (!thinkingLevel) {
       throw new Error("Thinking level is required.");
     }
-    await this.readSettingsAgain(context);
-    context.settingsManager.setDefaultThinkingLevel(thinkingLevel);
-    await context.settingsManager.flush();
+    await this.changeGlobalModelSettings(context, (settings) =>
+      settings.setDefaultThinkingLevel(thinkingLevel),
+    );
     return this.buildSnapshot(context);
   }
 
@@ -523,9 +529,9 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     patterns: readonly string[],
   ): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
-    await this.readSettingsAgain(context);
-    context.settingsManager.setEnabledModels(patterns.length > 0 ? [...patterns] : undefined);
-    await context.settingsManager.flush();
+    await this.changeGlobalModelSettings(context, (settings) =>
+      settings.setEnabledModels(patterns.length > 0 ? [...patterns] : undefined),
+    );
     return this.buildSnapshot(context);
   }
 
@@ -553,11 +559,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   }
 
   async getGlobalModelSettings(workspace: WorkspaceRef): Promise<ModelSettingsSnapshot> {
-    const context = await this.ensureContext(workspace);
-    // Not read from the file here. This is asked at every refresh, and in "Per folder" mode the app
-    // then writes its own over whatever Pi's terminal changed.
-    const settingsManager = this.newestSettings ?? context.settingsManager;
-    return toModelSettingsSnapshot(settingsManager.getGlobalSettings() as Record<string, unknown>);
+    return (await this.ensureContext(workspace)).globalModelSettings;
   }
 
   async getCurrentModelSettings(workspace: WorkspaceRef): Promise<ModelSettingsSnapshot> {
@@ -618,7 +620,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     }
 
     // The whole list is written, so it starts from what another folder may have saved since.
-    await this.readSettingsAgain(context);
+    await context.settingsManager.reload();
     this.toggleResource(context, resource, enabled, "skill");
     await context.settingsManager.flush();
     await this.reloadResources(context);
@@ -640,7 +642,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     }
 
     // The whole list is written, so it starts from what another folder may have saved since.
-    await this.readSettingsAgain(context);
+    await context.settingsManager.reload();
     this.toggleResource(context, resource, enabled, "extension");
     await context.settingsManager.flush();
     await this.reloadResources(context);
@@ -728,6 +730,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
       extensionProviders: applied.accepted,
       nativeProviders: applied.acceptedNative,
       modelRuntime: applied.runtime,
+      globalModelSettings: readGlobalModelSettings(settingsManager),
     };
     this.contexts.set(workspace.workspaceId, context);
     return context;
@@ -989,10 +992,16 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
       );
   }
 
-  /** Called right before a change, so that this copy has all that other folders saved. */
-  private async readSettingsAgain({ settingsManager }: RuntimeContext): Promise<void> {
+  /** Each open folder has a copy of Pi's settings, so this one is read again, and all are told. */
+  private async changeGlobalModelSettings(
+    { settingsManager }: RuntimeContext,
+    change: (settings: SettingsManager) => void,
+  ): Promise<void> {
     await settingsManager.reload();
-    this.newestSettings = settingsManager;
+    change(settingsManager);
+    const changed = readGlobalModelSettings(settingsManager);
+    for (const context of this.contexts.values()) context.globalModelSettings = changed;
+    await settingsManager.flush();
   }
 
   private async autoEnableModelsForAuthenticatedProviders(
@@ -1002,7 +1011,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     const providers = await this.buildProviderRecords(context);
     const models = await this.buildModelRecords(context);
     // Nothing is waited for from here until it is written. A sign-in waits for a long time before.
-    await this.readSettingsAgain(context);
+    await context.settingsManager.reload();
     const currentPatterns = context.settingsManager.getEnabledModels() ?? [];
     if (currentPatterns.length === 0) {
       return;
@@ -1031,6 +1040,11 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     }
 
     context.settingsManager.setEnabledModels([...nextPatterns]);
+    // Only the list, and only here: the rest can be what Pi's terminal changed.
+    context.globalModelSettings = {
+      ...context.globalModelSettings,
+      enabledModelPatterns: nextPatterns,
+    };
     await context.settingsManager.flush();
   }
 
@@ -1553,6 +1567,9 @@ function toRuntimeSourceInfo(path: string, metadata: PathMetadata): RuntimeSourc
 function titleForResourceKind(kind: ToggleableResourceKind): string {
   return kind === "skill" ? "Skill" : "Extension";
 }
+
+const readGlobalModelSettings = (settings: SettingsManager): ModelSettingsSnapshot =>
+  toModelSettingsSnapshot(settings.getGlobalSettings() as Record<string, unknown>);
 
 function toModelSettingsSnapshot(settings: Record<string, unknown>): ModelSettingsSnapshot {
   return {

@@ -146,13 +146,13 @@ await test("a skill switched off in one folder stays off when another folder swi
   );
 });
 
-await test("what Pi's terminal changed is shown in every folder, but only once one reads it again", async () => {
-  const { supervisor, here, there, change } = await twoFolders({
+await test("what Pi's terminal changed is known to a folder only once that folder is refreshed", async () => {
+  const { supervisor, here, there, change, extension, skill } = await twoFolders({
     defaultProvider: PROVIDER,
     defaultModel: "first",
   });
   await supervisor.setDefaultModel(here, { provider: PROVIDER, modelId: "second" });
-  const shown = async () =>
+  const known = async () =>
     Promise.all(
       [here, there].map(
         async (folder) => (await supervisor.getGlobalModelSettings(folder)).defaultModelId,
@@ -160,9 +160,19 @@ await test("what Pi's terminal changed is shown in every folder, but only once o
     );
 
   await change({ defaultModel: "third" });
-  assert.deepEqual(await shown(), ["second", "second"]);
+  // Each of these reads Pi's settings again, for something else.
+  await supervisor.setExtensionEnabled(there, extension("one"), false);
+  await supervisor.setSkillEnabled(there, skill("one"), false);
+  await supervisor.setEnableSkillCommands(there, false);
+  await supervisor.getCodemodeAlwaysOn(there);
+  await supervisor.setCodemodeAlwaysOn(there, true);
+  await supervisor.setProjectDefaultThinkingLevel(there, "high");
+  await supervisor.logout(there, PROVIDER);
+  await supervisor.setProviderApiKey(there, "openai", "made-up");
+  assert.deepEqual(await known(), ["second", "second"]);
+
   await supervisor.refreshRuntime(there);
-  assert.deepEqual(await shown(), ["third", "third"]);
+  assert.deepEqual(await known(), ["second", "third"]);
 });
 
 /** An extension of Pi that answers for OpenAI, so that nothing goes out. */
