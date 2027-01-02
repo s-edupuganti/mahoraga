@@ -205,6 +205,7 @@
   color: var(--muted-strong);
   font-size: 12px;
   font-weight: 650;
+  white-space: nowrap;
 }
 
 .file-workbench__mode--active {
@@ -219,7 +220,7 @@
 
 .file-workbench--split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, min(260px, 42%));
   min-height: 0;
   overflow: hidden;
 }
@@ -234,10 +235,11 @@
 
 .file-editor__tab-strip {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-height: 36px;
-  padding: 4px 8px 0;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -317,9 +319,11 @@
 
 .file-editor__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .file-editor__breadcrumb {
@@ -1998,10 +2002,16 @@
 
 .view-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3) var(--space-4);
   margin-bottom: var(--space-5);
+}
+
+.view-header > :first-child {
+  min-width: 0;
+  flex: 1 1 240px;
 }
 
 .view-header__title {
@@ -2022,8 +2032,14 @@
 
 .view-header__actions {
   display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
   align-items: center;
   gap: var(--space-2);
+}
+
+.view-header__actions .button {
+  white-space: nowrap;
 }
 
 /* Codex-style settings page: a centred column of titled sections over grouped cards. */
