@@ -13,6 +13,8 @@ Setup has four short parts. You can skip it, and open it again from **Settings >
 
 Mahoraga needs an Anthropic API key to use Claude. Keys are billed separately from a Claude plan. Anthropic does not let other apps offer Claude sign-in without its approval, so there is no such button.
 
+Anthropic keeps a conversation in memory for up to an hour after its last use, so that the next answer starts sooner. An agreement with Anthropic to keep no data does not cover this. To turn it off, set `compat.supportsMessageThreads` to `false` for `anthropic` in Pi's `models.json`.
+
 ## Permission levels
 
 Choose the level in setup or in **Settings > General**. A change applies from the agent's next step, in every chat. New installs start at **Drive**, which still asks every time before steps it recognises as deleting, publishing or sending something. The message box always shows the level, and pressing it lets you change it there. Wherever you change it, going up to **Drive** takes a second press.
@@ -98,6 +100,7 @@ If you once gave Freefall an AI company of its own in Freefall's settings, Freef
 | API keys and sign-ins                     | `~/.pi/agent/auth.json`                    |
 
 - Threads, keys and skills are shared with the `pi` command-line tool if you use it.
+- If `pi` goes on with a thread that is open in Mahoraga, your next message here goes on from there. If it has no answer yet, or went to another branch, Mahoraga tells you first and sends nothing.
 - Keys are saved in a plain file for now, not in the Mac keychain.
 - What you type, and what the agent reads or sees, is sent to the AI provider you chose. That includes pictures of your screen when it looks. If you chose another [screen model](#another-model-for-the-screen), the pictures go to that company.
 
@@ -123,7 +126,7 @@ It has one line per event: the version, the level, how a model was connected, ea
 
 ## If something is wrong
 
-- **No answer came.** The chat says why in one line, for example that the provider did not accept your key or could not be reached. To try again, write your message once more. If the agent had already begun a step for it, write what should happen next instead. When your account cannot use the model, **Switch to … and send again** sends the same message with its pictures to another one, also after a restart. **Details** shows what the provider sent, without keys.
+- **No answer came.** The chat says why in one line, for example that the provider did not accept your key or could not be reached. **Send again** sends the same message with its pictures in its own place, also after a restart. When your account cannot use the model, **Switch to … and send again** does that with another one. If the chat has gone on since, for example in another window, nothing is sent and the chat says so. If the agent had already begun a step for it, write what should happen next instead. **Details** shows what the provider sent, without keys.
 - **The agent cannot use the screen.** If a line above the message box says why, use its button. It goes away when the screen is back, and × hides it in that chat until the screen is lost again. Otherwise go to **Settings > General > Open setup** and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.
 - **It says Freefall is in practice mode.** Go to **Settings > General > Open setup** and choose **Turn on Drive**.
 - **Every screen step says Not done.** Freefall was most likely stopped, with Esc twice or its Stop button. It listens for Esc twice within a second in every app, Mahoraga included. When you want it to go on, press **Reopen Freefall to continue** under the newest refused step, then tell the agent to go on. It closes Freefall and opens it again in the same mode. Mahoraga never does this by itself, and the agent is told not to. If the connection drops, the button returns when the same Freefall reconnects. After restarting Mahoraga, use Setup to check Freefall instead of repeating a step to get the button back.

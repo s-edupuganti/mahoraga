@@ -56,6 +56,7 @@ type ConversationMutableState = Pick<
   | "composerDraftsBySession"
   | "loadedTranscriptKeys"
   | "messagesOnTheirWay"
+  | "rowsOnTheirWay"
   | "boxChangesBySession"
   | "sessionCommandsBySession"
   | "sessionConfigBySession"
@@ -133,6 +134,8 @@ interface ConversationOwnerHost {
   ): Promise<void>;
   schedulePersistUiState(): void;
   recordUserMessageRecency(sessionRef: SessionRef): boolean;
+  /** A person did something in it, so they have seen what it shows, also without choosing it. */
+  personIsIn(sessionRef: SessionRef): void;
   getQueuedComposerMessages(sessionRef: SessionRef): readonly QueuedComposerMessage[];
   setQueuedComposerEditState(
     sessionRef: SessionRef,
@@ -140,6 +143,8 @@ interface ConversationOwnerHost {
   ): void;
   getQueuedComposerEditState(sessionRef: SessionRef): QueuedComposerEditState | undefined;
   reloadTranscriptFromDriver(sessionRef: SessionRef): Promise<void>;
+  /** Ends once all that a thread has told so far is shown. */
+  newsShown(sessionRef: SessionRef): Promise<void>;
   publishSelectedTranscriptFor(sessionRef: SessionRef): void;
   clearPendingAutoTitle(sessionRef: SessionRef): void;
 }
@@ -228,6 +233,7 @@ export interface ConversationOwner {
     target: WorkspaceSessionTarget,
     provider: string,
     modelId: string,
+    failureId: string,
   ): Promise<DesktopAppState>;
   setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<DesktopAppState>;
   /** `whenLate` is shown in the thread if another run goes on there than the one to stop. */
@@ -282,8 +288,8 @@ export function createConversationOwner(host: ConversationOwnerHost): Conversati
       submitComposerToSession(store, sessionRef, text, attachments, options),
     setSessionModel: (target, provider, modelId) =>
       setSessionModel(store, target, provider, modelId),
-    resendWithModel: (target, provider, modelId) =>
-      resendWithModel(store, target, provider, modelId),
+    resendWithModel: (target, provider, modelId, failureId) =>
+      resendWithModel(store, target, provider, modelId, failureId),
     setSessionThinkingLevel: (sessionRef, thinkingLevel) =>
       setSessionThinkingLevel(store, sessionRef, thinkingLevel),
     cancelCurrentRun: (sessionRef, runId, whenLate) =>
@@ -933,6 +939,8 @@ async function setSessionModel(
 
 /** The failures whose message is being sent again. One that fails anew has another failure. */
 const resending = new Set<string>();
+/** Those whose message was sent again, for a second press that comes after that. */
+const resent = new Set<string>();
 
 const NOT_LAST =
   "The thread has gone on since this message got no answer, so it was not sent again. Write it once more.";
@@ -967,20 +975,23 @@ async function resendWithModel(
   target: WorkspaceSessionTarget,
   provider: string,
   modelId: string,
+  failure: string,
 ): Promise<DesktopAppState> {
   const sessionRef = toSessionRef(target);
+  store.personIsIn(sessionRef);
   const key = sessionKey(sessionRef);
   const rows = () => store.conversationState.transcriptCache.get(key) ?? [];
-  const failure = lastFailure(rows());
   const sending = `${key} ${failure}`;
   // Two presses, or those of two windows, mean the same.
-  if (!failure || resending.has(sending)) return store.emit();
+  if (resending.has(sending)) return store.emit();
   resending.add(sending);
   try {
     await store.initialize();
     await store.ensureSessionReady(sessionRef);
     // An extension can have gone to another branch, which only the driver knows.
     const canSend = await store.driver.canSendAgain(sessionRef, failure);
+    // To tell, it can have opened the thread again with what another program added.
+    await store.newsShown(sessionRef);
     if (!canSend || !unansweredMessage(rows(), failure)) throw new Error(NOT_LAST);
     const config = store.conversationState.sessionConfigBySession.get(key);
     if (config?.provider !== provider || config.modelId !== modelId) {
@@ -999,8 +1010,13 @@ async function resendWithModel(
       keepDraft: true,
       again: failure,
     });
+    resent.add(sending);
     return await store.refreshState({ clearLastError: true, markSelectedSessionViewed: false });
   } catch (error) {
+    if (isMessageSent(error)) resent.add(sending);
+    // It took the place of this failure, so to write it once more would be wrong advice.
+    const isGone = resent.has(sending) && !rows().some(({ id }) => id === failure);
+    if (isGone && error instanceof Error && error.message === NOT_LAST) return store.emit();
     return store.withSessionError(sessionRef, error);
   } finally {
     resending.delete(sending);
@@ -1094,8 +1110,10 @@ async function deliverBackgroundInstruction(
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
   store.conversationState.sessionErrorsBySession.delete(key);
   try {
-    await whileStarting(store, key, () =>
-      store.driver.sendUserMessage(sessionRef, { text: instruction, attachments: [] }),
+    await sendShown(store, sessionRef, optimisticMessageId, () =>
+      whileStarting(store, key, () =>
+        store.driver.sendUserMessage(sessionRef, { text: instruction, attachments: [] }),
+      ),
     );
   } catch (error) {
     // A caller that reports the failure and may retry must not leave an undelivered row.
@@ -1115,6 +1133,26 @@ async function deliverBackgroundInstruction(
     throw error;
   }
   return optimisticMessageId;
+}
+
+/**
+ * Sends a message whose row is shown already, with all that has to be waited for first. The row
+ * stays if the thread is shown anew meanwhile.
+ */
+async function sendShown(
+  store: ComposerStore,
+  sessionRef: SessionRef,
+  row: string,
+  send: () => Promise<void>,
+): Promise<void> {
+  const { rowsOnTheirWay } = store.conversationState;
+  rowsOnTheirWay.add(row);
+  try {
+    await send();
+  } finally {
+    const forget = () => rowsOnTheirWay.delete(row);
+    store.newsShown(sessionRef).then(forget, forget);
+  }
 }
 
 function sendMessageToSession(...message: Parameters<typeof startTurn>): Promise<void> {
@@ -1190,32 +1228,37 @@ async function startTurn(
       if (!options.isBoxNewer && draft === draftBefore) takeDraft(store, key);
       takeAttachments(store, key, attachments);
     }
-    // Its history can be shown while it is still opening. The answer is only heard by who listens.
-    if (isLoaded) await store.ensureSessionReady(sessionRef);
-    const { keepDraft, onItsWay } = options;
-    // Saved before the model has the message, so that it never comes back into the box.
-    if (!keepDraft && !onItsWay) await saveAttachments(store, key);
-    await store.driver.sendUserMessage(sessionRef, {
-      text,
-      attachments: toSessionAttachments(attachments),
-      ...(again === undefined ? {} : { again }),
-      ...(onItsWay
-        ? {
-            onKept: (forget) => {
-              onItsWay.forget = forget;
-              return saveAttachments(store, key);
-            },
-          }
-        : {}),
+    await sendShown(store, sessionRef, optimisticMessageId, async () => {
+      // Its history can be shown while it is still opening. The answer is only heard by who listens.
+      if (isLoaded) await store.ensureSessionReady(sessionRef);
+      const { keepDraft, onItsWay } = options;
+      // Saved before the model has the message, so that it never comes back into the box.
+      if (!keepDraft && !onItsWay) await saveAttachments(store, key);
+      await store.driver.sendUserMessage(sessionRef, {
+        text,
+        attachments: toSessionAttachments(attachments),
+        ...(again === undefined ? {} : { again }),
+        ...(onItsWay
+          ? {
+              onKept: (forget) => {
+                onItsWay.forget = forget;
+                return saveAttachments(store, key);
+              },
+            }
+          : {}),
+      });
     });
   } catch (error) {
     if (!isMessageSent(error)) {
       const transcript = store.conversationState.transcriptCache.get(key) ?? [];
+      // They are there already if the thread was shown anew meanwhile.
+      const isBack = again !== undefined && transcript.some(({ id }) => id === again);
       store.conversationState.transcriptCache.set(
         key,
-        transcript.flatMap((message) =>
-          message.id === optimisticMessageId ? rows.slice(kept) : [message],
-        ),
+        transcript.flatMap((message) => {
+          if (message.id !== optimisticMessageId) return [message];
+          return isBack ? [] : rows.slice(kept);
+        }),
       );
       store.publishSelectedTranscriptFor(sessionRef);
     }

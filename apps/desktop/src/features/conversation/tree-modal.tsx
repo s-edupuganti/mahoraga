@@ -320,13 +320,13 @@ export function TreeModal({
       >
         <div className="tree-modal__header">
           <div>
-            <div className="tree-modal__eyebrow">Session tree</div>
+            <div className="tree-modal__eyebrow">{t("historyWindow.eyebrow")}</div>
             <h2 className="tree-modal__title">
-              {step === "summary" ? "Switch branch" : "Browse branches"}
+              {step === "summary" ? t("historyWindow.titleSwitch") : t("historyWindow.titleBrowse")}
             </h2>
           </div>
           <button
-            aria-label="Close tree modal"
+            aria-label={t("historyWindow.close")}
             className="tree-modal__close"
             type="button"
             onClick={goBackOrClose}
@@ -343,7 +343,7 @@ export function TreeModal({
 
         {loading ? (
           <div className="tree-modal__loading" data-testid="tree-modal-loading">
-            Loading session tree…
+            {t("historyWindow.loading")}
           </div>
         ) : null}
 
@@ -352,10 +352,10 @@ export function TreeModal({
             <div className="tree-modal__search-row">
               <input
                 autoFocus
-                aria-label="Search session tree"
+                aria-label={t("historyWindow.searchLabel")}
                 className="tree-modal__search"
                 data-testid="tree-modal-search"
-                placeholder="Search visible tree entries"
+                placeholder={t("historyWindow.searchPlaceholder")}
                 ref={searchRef}
                 value={search}
                 onChange={(event) => {
@@ -367,16 +367,16 @@ export function TreeModal({
               />
               <div className="tree-modal__meta">
                 {searching
-                  ? "Search expands matching branches."
+                  ? t("historyWindow.metaSearching")
                   : currentId
-                    ? "Tree opens at the most recent entries."
-                    : "Select a node to branch from it."}
+                    ? t("historyWindow.metaRecent")
+                    : t("historyWindow.metaSelect")}
               </div>
             </div>
 
             <div className="tree-modal__list" data-testid="tree-modal-list" ref={setListElement}>
               {displayRows.length === 0 ? (
-                <div className="tree-modal__empty">No matching nodes.</div>
+                <div className="tree-modal__empty">{t("historyWindow.empty")}</div>
               ) : (
                 displayRows.map((row) => {
                   const isSelected = row.node.id === selectedId;
@@ -429,13 +429,10 @@ export function TreeModal({
             </div>
 
             <div className="tree-modal__footer">
-              <div className="tree-modal__hint">
-                Selecting a user prompt reopens it in the composer. Selecting any other node jumps
-                directly there.
-              </div>
+              <div className="tree-modal__hint">{t("historyWindow.hint")}</div>
               <div className="tree-modal__actions">
                 <button className="button button--secondary" type="button" onClick={onClose}>
-                  Cancel
+                  {t("settings.common.cancel")}
                 </button>
                 <button
                   className="button button--primary"
@@ -443,7 +440,7 @@ export function TreeModal({
                   type="button"
                   onClick={() => setStep("summary")}
                 >
-                  {currentSelected ? "Already here" : "Continue"}
+                  {currentSelected ? t("historyWindow.alreadyHere") : t("historyWindow.continue")}
                 </button>
               </div>
             </div>
@@ -452,19 +449,16 @@ export function TreeModal({
 
         {!loading && tree && step === "summary" ? (
           <div className="tree-modal__summary-step" data-testid="tree-summary-step">
-            <div className="tree-modal__summary-copy">
-              You&apos;re leaving the current branch. Choose whether pi should summarize the
-              abandoned path before switching.
-            </div>
+            <div className="tree-modal__summary-copy">{t("historyWindow.summaryPrompt")}</div>
             <div className="tree-summary-options">
               <button
                 className={`tree-summary-option ${summaryMode === "none" ? "tree-summary-option--selected" : ""}`}
                 type="button"
                 onClick={() => setSummaryMode("none")}
               >
-                <span className="tree-summary-option__title">No summary</span>
+                <span className="tree-summary-option__title">{t("historyWindow.noSummary")}</span>
                 <span className="tree-summary-option__description">
-                  Jump immediately with no branch summary.
+                  {t("historyWindow.noSummaryDesc")}
                 </span>
               </button>
               <button
@@ -472,9 +466,9 @@ export function TreeModal({
                 type="button"
                 onClick={() => setSummaryMode("summary")}
               >
-                <span className="tree-summary-option__title">Summarize</span>
+                <span className="tree-summary-option__title">{t("historyWindow.summarize")}</span>
                 <span className="tree-summary-option__description">
-                  Generate a branch summary before switching.
+                  {t("historyWindow.summarizeDesc")}
                 </span>
               </button>
               <button
@@ -482,9 +476,11 @@ export function TreeModal({
                 type="button"
                 onClick={() => setSummaryMode("custom")}
               >
-                <span className="tree-summary-option__title">Summarize with custom prompt</span>
+                <span className="tree-summary-option__title">
+                  {t("historyWindow.summarizeCustom")}
+                </span>
                 <span className="tree-summary-option__description">
-                  Provide extra instructions for the summary.
+                  {t("historyWindow.summarizeCustomDesc")}
                 </span>
               </button>
             </div>
@@ -492,9 +488,9 @@ export function TreeModal({
             {summaryMode === "custom" ? (
               <textarea
                 autoFocus
-                aria-label="Custom summary instructions"
+                aria-label={t("historyWindow.customLabel")}
                 className="tree-modal__custom-instructions"
-                placeholder="Focus the summary on decisions, changed files, and unresolved risks."
+                placeholder={t("historyWindow.customPlaceholder")}
                 ref={customInstructionsRef}
                 value={customInstructions}
                 onChange={(event) => setCustomInstructions(event.target.value)}
@@ -507,14 +503,14 @@ export function TreeModal({
                 {hasBegun
                   ? null
                   : submitting
-                    ? "Switching branches…"
+                    ? t("historyWindow.switching")
                     : summaryMode === "none"
-                      ? "The current branch will be left as-is."
-                      : "The summary will be attached to the branch you switch to."}
+                      ? t("historyWindow.leaveAsIs")
+                      : t("historyWindow.attachSummary")}
               </div>
               <div className="tree-modal__actions">
                 <button className="button button--secondary" type="button" onClick={goBackOrClose}>
-                  {submitting ? t("settings.common.cancel") : "Back"}
+                  {submitting ? t("settings.common.cancel") : t("historyWindow.back")}
                 </button>
                 <button
                   className="button button--primary"
@@ -527,7 +523,7 @@ export function TreeModal({
                   type="button"
                   onClick={handleSubmit}
                 >
-                  {submitting ? "Switching…" : "Switch branch"}
+                  {submitting ? t("historyWindow.switchingButton") : t("historyWindow.titleSwitch")}
                 </button>
               </div>
             </div>

@@ -86,8 +86,13 @@ const KEY_TEST_TIMEOUT_MS = 20_000;
 /**
  * Anthropic does not let other apps offer Claude.ai login or hold the tokens it issues:
  * https://code.claude.com/docs/en/legal-and-compliance
+ * And Google approved the sign-in to its AI Ultra plan for Pi alone. Other apps have to ask Google
+ * themselves, as Pi says beside `PI_GOOGLE_AI_ULTRA_CLIENT`.
  */
-const NO_SIGN_IN = new Set(["anthropic"]);
+const NO_SIGN_IN: ReadonlyMap<string, string> = new Map([
+  ["anthropic", "Anthropic does not allow signing in to Claude from other apps."],
+  ["google-ai-ultra", "Google has not allowed signing in to its AI Ultra plan from this app."],
+]);
 const CLAUDE_PLAN_TOKEN_PREFIX = "sk-ant-oat";
 
 /** The provider said the key itself is wrong, as opposed to a request that failed for another reason. */
@@ -182,9 +187,8 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     providerId: string,
     callbacks: RuntimeLoginCallbacks,
   ): Promise<RuntimeSnapshot> {
-    if (NO_SIGN_IN.has(providerId)) {
-      throw new Error("Anthropic does not allow signing in to Claude from other apps.");
-    }
+    const notAllowed = NO_SIGN_IN.get(providerId);
+    if (notAllowed) throw new Error(notAllowed);
     const context = await this.ensureContext(workspace);
     const provider = context.modelRuntime.getProvider(providerId);
     const authType: LoginAuthType = provider?.auth.oauth ? "oauth" : "api_key";

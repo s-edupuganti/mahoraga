@@ -315,6 +315,7 @@ export class DesktopAppStore {
   private scheduledTaskTimer: NodeJS.Timeout | undefined;
   private scheduledTaskWakeAt: string | undefined;
   private readonly extensionNoticeTimers = new Map<string, NodeJS.Timeout>();
+  /** A thread that was unread when it was restored. It waits for a person, whatever comes later. */
   private readonly restoredSelectedSessionKeysAwaitingSelection = new Set<string>();
   private initPromise: Promise<void> | undefined;
   private selectionEpoch = 0;
@@ -384,6 +385,7 @@ export class DesktopAppStore {
         composerDraftsBySession: this.sessionState.composerDraftsBySession,
         boxChangesBySession: this.sessionState.boxChangesBySession,
         messagesOnTheirWay: this.sessionState.messagesOnTheirWay,
+        rowsOnTheirWay: this.sessionState.rowsOnTheirWay,
         loadedTranscriptKeys: this.sessionState.loadedTranscriptKeys,
         sessionCommandsBySession: this.sessionState.sessionCommandsBySession,
         sessionConfigBySession: this.sessionState.sessionConfigBySession,
@@ -468,11 +470,15 @@ export class DesktopAppStore {
         this.persistComposerAttachments(key, attachments),
       schedulePersistUiState: () => this.schedulePersistUiState(),
       recordUserMessageRecency: (sessionRef) => this.recordUserMessageRecency(sessionRef),
+      personIsIn: (sessionRef) =>
+        this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(sessionRef)),
       getQueuedComposerMessages: (sessionRef) => this.getQueuedComposerMessages(sessionRef),
       setQueuedComposerEditState: (sessionRef, editState) =>
         this.setQueuedComposerEditState(sessionRef, editState),
       getQueuedComposerEditState: (sessionRef) => this.getQueuedComposerEditState(sessionRef),
       reloadTranscriptFromDriver: (sessionRef) => this.reloadTranscriptFromDriver(sessionRef),
+      newsShown: (sessionRef) =>
+        this.sessionEventQueues.get(sessionKey(sessionRef)) ?? Promise.resolve(),
       publishSelectedTranscriptFor: (sessionRef) => this.publishSelectedTranscriptFor(sessionRef),
       clearPendingAutoTitle: (sessionRef) => this.clearPendingAutoTitle(sessionRef),
     });
@@ -1153,6 +1159,7 @@ export class DesktopAppStore {
     if (!this.sessionFromState(sessionRef)) {
       return this.withError(`Unknown session: ${target.workspaceId}:${target.sessionId}`);
     }
+    this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(sessionRef));
     if (!this.markSessionViewed(sessionRef)) {
       return structuredClone(this.state);
     }
@@ -1279,6 +1286,9 @@ export class DesktopAppStore {
     textInput: string,
     options?: SubmitOptions,
   ): Promise<SubmittedState> {
+    // To write in it is to have chosen it.
+    if (sessionRef)
+      this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(sessionRef));
     return this.conversationOwner.submitComposer(sessionRef, textInput, options);
   }
 
@@ -1771,8 +1781,9 @@ export class DesktopAppStore {
     target: WorkspaceSessionTarget,
     provider: string,
     modelId: string,
+    failureId: string,
   ): Promise<DesktopAppState> {
-    return this.conversationOwner.resendWithModel(target, provider, modelId);
+    return this.conversationOwner.resendWithModel(target, provider, modelId, failureId);
   }
 
   async setDefaultModel(
@@ -2522,7 +2533,12 @@ export class DesktopAppStore {
         console.error("[app-store] reconcileWorktrees failed", error);
       });
       const restoredSessionRef = this.selectedSessionRef();
-      if (restoredSessionRef && persisted.selectedWorkspaceId && persisted.selectedSessionId) {
+      if (
+        restoredSessionRef &&
+        persisted.selectedWorkspaceId &&
+        persisted.selectedSessionId &&
+        this.sessionFromState(restoredSessionRef)?.hasUnseenUpdate
+      ) {
         this.restoredSelectedSessionKeysAwaitingSelection.add(sessionKey(restoredSessionRef));
       }
       this.startSelectedSessionHydration(restoredSessionRef, { markViewed: false });
@@ -3894,6 +3910,7 @@ export class DesktopAppStore {
         pendingAssistantMessageBySession: this.sessionState.pendingAssistantMessageBySession,
         extensionToolLabels: (ref) =>
           extensionToolLabels(this.runtimeByWorkspace.get(ref.workspaceId)),
+        rowsOnTheirWay: this.sessionState.rowsOnTheirWay,
       });
       this.state = applySessionEventState(
         this.state,
@@ -3906,7 +3923,10 @@ export class DesktopAppStore {
       if (event.type === "toolFinished") {
         await this.orchestrationOwner.handleOrchestrationThreadToolResult(event);
       }
-      this.markSessionViewedIfShown(event.sessionRef);
+      // What was unread at the start waits for a person, also when more comes in view.
+      if (!this.restoredSelectedSessionKeysAwaitingSelection.has(key)) {
+        this.markSessionViewedIfShown(event.sessionRef);
+      }
       this.state = this.syncDerivedSessionState(this.state, event.sessionRef);
       // Defer derived orchestration work as well as IPC. Otherwise token events
       // still rescan parent evidence before the publisher coalesces them.

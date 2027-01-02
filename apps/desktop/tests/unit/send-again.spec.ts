@@ -29,9 +29,10 @@ const row = (id: string): TranscriptMessage => ({
 function thread(
   on: {
     readonly opening?: (of: { readonly goOn: () => void }) => void;
+    readonly refreshing?: () => void;
     readonly switching?: (of: { readonly goOn: () => void }) => void;
     readonly unarchiving?: (of: { readonly goOn: () => void }) => void | Promise<void>;
-    readonly sending?: () => void;
+    readonly sending?: (of: { readonly goOn: () => void }) => void;
     /** An extension went to another branch, and only the driver knows. */
     readonly elsewhere?: boolean;
     readonly archived?: boolean;
@@ -44,10 +45,16 @@ function thread(
   const models: string[] = [];
   const sent: SessionMessageInput[] = [];
   const errors: string[] = [];
+  const seenBy: string[] = [];
   // Another window sent B, and B got no answer either.
   const goOn = () => {
     transcripts.set(key, [...transcripts.get(key)!, message("B"), row("failure:b")]);
     last = "failure:b";
+  };
+  // Another program did, so the driver shows the thread anew, and the row on its way stays.
+  const goOnElsewhere = () => {
+    const onItsWay = transcripts.get(key)!.slice(-1);
+    transcripts.set(key, [message("A"), row("failure:a"), message("B"), ...onItsWay]);
   };
   const owner = createConversationOwner({
     initialize: async () => undefined,
@@ -57,6 +64,7 @@ function thread(
       composerDraftsBySession: new Map(),
       loadedTranscriptKeys: new Set([key]),
       messagesOnTheirWay: new Set(),
+      rowsOnTheirWay: new Set(),
       sessionConfigBySession: new Map([[key, { provider: "other", modelId: "one" }]]),
       sessionErrorsBySession: new Map(),
       transcriptCache: transcripts,
@@ -70,7 +78,7 @@ function thread(
       unarchiveSession: async () => on.unarchiving?.({ goOn }),
       sendUserMessage: async (_ref: unknown, input: SessionMessageInput) => {
         sent.push(input);
-        on.sending?.();
+        on.sending?.({ goOn: goOnElsewhere });
       },
     },
     sessionFromState: () => ({
@@ -86,17 +94,24 @@ function thread(
     },
     applyLocalSessionUpdate: () => undefined,
     isSelectedSession: () => true,
+    newsShown: async () => undefined,
+    personIsIn: () => seenBy.push("person"),
     recordUserMessageRecency: () => true,
     publishSelectedTranscriptFor: () => undefined,
     schedulePersistUiState: () => undefined,
-    refreshState: async () => ({}),
+    refreshState: async () => {
+      on.refreshing?.();
+      return {};
+    },
     emit: () => ({}),
   } as never);
   return {
-    press: () => owner.resendWithModel(sessionRef, "acme", "one"),
+    press: (failure = "failure:a") => owner.resendWithModel(sessionRef, "acme", "one", failure),
+    goOn,
     models,
     sent,
     errors,
+    seenBy,
     rows: () =>
       transcripts.get(key)!.flatMap((each) => {
         if (each.kind === "message") return [each.text];
@@ -145,6 +160,47 @@ test("a newer message is never sent in its place, and the model stays", async ()
   expect(of.rows()).toEqual(["A", "failure:a", "B", "failure:b"]);
 });
 
+test("a press in a window that still shows an older failure is about that one alone", async () => {
+  const of = thread();
+  of.goOn();
+  await of.press("failure:a");
+  expect(of.models).toEqual([]);
+  expect(of.sent).toEqual([]);
+  expect(of.errors).toEqual(GONE_ON);
+  expect(of.rows()).toEqual(["A", "failure:a", "B", "failure:b"]);
+
+  await of.press("failure:b");
+  expect(of.sent.map(({ text, again }) => [text, again])).toEqual([["B", "failure:b"]]);
+});
+
+test("once a message was sent again, a late press for its old failure does and says nothing", async () => {
+  const of = thread();
+  await of.press();
+  // It got no answer once more, and then the other window went on.
+  of.goOn();
+  await of.press();
+  expect(of.sent.map(({ text }) => text)).toEqual(["A"]);
+  expect(of.errors).toEqual([]);
+});
+
+test("nothing that fails after it was sent makes a late press say to write it once more", async () => {
+  let fails = "the list cannot be read";
+  const fail = (now: string) => () => {
+    if (fails === now) throw new Error(now);
+  };
+  const of = thread({
+    refreshing: fail("the list cannot be read"),
+    opening: fail("the thread does not open"),
+  });
+  await of.press();
+  fails = "the thread does not open";
+  await of.press();
+  fails = "";
+  await of.press();
+  expect(of.sent.map(({ text }) => text)).toEqual(["A"]);
+  expect(of.errors).toEqual(["the list cannot be read", "the thread does not open"]);
+});
+
 test("one that came while the model was set or the thread left the archive is not sent either", async () => {
   for (const on of [
     { switching: ({ goOn }) => goOn() },
@@ -176,4 +232,22 @@ test("when it cannot be sent, its rows are back", async () => {
   await of.press();
   expect(of.errors).toEqual(["no room"]);
   expect(of.rows()).toEqual(["A", "failure:a"]);
+});
+
+test("when the thread was shown anew before that, its rows are there once", async () => {
+  const of = thread({
+    sending: ({ goOn }) => {
+      goOn();
+      throw new Error("no longer the last");
+    },
+  });
+  await of.press();
+  expect(of.errors).toEqual(["no longer the last"]);
+  expect(of.rows()).toEqual(["A", "failure:a", "B"]);
+});
+
+test("to press it is to have seen the thread, also when nobody chose that after the start", async () => {
+  const of = thread();
+  await of.press();
+  expect(of.seenBy).toEqual(["person"]);
 });

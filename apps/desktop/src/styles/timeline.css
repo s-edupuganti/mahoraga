@@ -167,19 +167,16 @@
   align-items: center;
   gap: 8px;
   margin: 6px 0 0 -8px;
-  opacity: 0;
-  transform: translateY(-2px);
-  transition:
-    opacity var(--motion-fast) var(--ease-out),
-    transform var(--motion-fast) var(--ease-out);
+  opacity: 0.72;
+  transition: opacity var(--motion-fast) var(--ease-out);
 }
 
 .timeline-item--assistant:hover .timeline-item__actions,
 .timeline-item--user:hover .timeline-item__actions,
 .timeline-item__actions:hover,
-.timeline-item__actions:focus-within {
+.timeline-item__actions:focus-within,
+.timeline-item__actions--visible {
   opacity: 1;
-  transform: none;
 }
 
 .timeline-item__action {
@@ -211,10 +208,24 @@
   opacity: 0.45;
 }
 
-.timeline-item__action:hover:not(:disabled) {
+.timeline-item__action:hover:not(:disabled),
+.timeline-item__action:focus-visible:not(:disabled) {
   background: var(--surface-muted);
   border-color: var(--line);
   color: var(--ink);
+}
+
+.timeline-item__action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.timeline-item__action[data-copied] {
+  color: var(--ink);
+}
+
+.timeline-item__action[data-copy-state="failed"] {
+  color: var(--error-ink);
 }
 
 .timeline-item__bubble {
@@ -970,6 +981,11 @@
 
 /* ---- Message markdown --------------------------------------------------- */
 
+.message__markdown {
+  max-width: 100%;
+  min-width: 0;
+}
+
 .message__content {
   color: var(--text-strong);
   display: grid;
@@ -994,6 +1010,7 @@
 .message__content ul,
 .message__content ol,
 .message__content pre,
+.message__content .message__code-block,
 .message__content blockquote {
   margin: 0;
   min-width: 0;
@@ -1020,6 +1037,80 @@
   color: var(--code-ink);
 }
 
+.message__content .message__code-block {
+  max-width: 100%;
+  border-radius: var(--radius-lg);
+  background: var(--code-block-bg);
+  border: 1px solid var(--code-border);
+  overflow: hidden;
+}
+
+.message__content .message__code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px 14px;
+  border-bottom: 1px solid var(--code-border);
+  user-select: none;
+}
+
+.message__content .message__code-header::before {
+  content: attr(data-language);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+}
+
+.message__content .message__code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted-strong);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.message__content .message__code-copy svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.message__content .message__code-copy::after {
+  content: attr(data-label);
+}
+
+.message__content .message__code-copy:hover,
+.message__content .message__code-copy:focus-visible {
+  background: var(--surface-muted);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+.message__content .message__code-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.message__content .message__code-copy[data-copied] {
+  color: var(--ink);
+}
+
+.message__content .message__code-copy[data-copy-state="failed"] {
+  color: var(--error-ink);
+}
+
 .message__content pre {
   max-width: 100%;
   padding: 12px 14px;
@@ -1030,6 +1121,11 @@
   background: var(--code-block-bg);
   color: var(--code-ink);
   border: 1px solid var(--code-border);
+}
+
+.message__content .message__code-block pre {
+  border: 0;
+  border-radius: 0;
 }
 
 .message__content pre code {

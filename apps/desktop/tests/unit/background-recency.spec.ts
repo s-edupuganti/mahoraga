@@ -14,6 +14,7 @@ function deliveryHost(status: "idle" | "running") {
       transcriptCache,
       activeAssistantMessageBySession: new Map<string, string>(),
       sessionErrorsBySession: new Map<string, string>(),
+      rowsOnTheirWay: new Set<string>(),
     },
     driver: {
       sendUserMessage: async (_ref: SessionRef, message: { text: string }) => {
@@ -27,6 +28,7 @@ function deliveryHost(status: "idle" | "running") {
       },
     },
     ensureSessionReady: async () => undefined,
+    newsShown: async () => undefined,
     sessionFromState: () => ({
       updatedAt: "2026-09-21T00:00:00.000Z",
       title: "Target",

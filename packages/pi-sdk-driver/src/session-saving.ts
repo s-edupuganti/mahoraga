@@ -11,15 +11,18 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import type { FileEntry, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
-import { markPiSessionFileExists, piSessionFileExists } from "./compat/pi-session-entries.js";
+import {
+  keepPiEntriesThatFail,
+  markPiSessionFileExists,
+  piSessionFileExists,
+} from "./compat/pi-session-entries.js";
 import { cannotSave, cannotSaveAnew, CHANGED_MEANWHILE } from "./disk-errors.js";
 import { fillGaps, takeUnreadable, wholeThread } from "./session-history.js";
 import { sessionIdIn } from "./session-schema.js";
 
 /**
- * Pi keeps an entry that it could not save and never tries again, so later ones point to a parent
- * that is not in the file. Here it is saved again, in its place, with the next entry, when the
- * thread is closed and when the app ends.
+ * Pi never tries again to save an entry that it could not save. Here it stays in the open thread and is
+ * saved again, in its place, with the next entry, when the thread is closed and when the app ends.
  *
  * When the file was deleted from outside, Pi would begin a new one with the next entry alone, and
  * nobody could open that. So all of the thread is saved in a new file, as this app still has it, once
@@ -66,6 +69,7 @@ export function makeReady(manager: SessionManager, holder?: SessionHolder): void
 export function keepUnsavedEntries(manager: SessionManager, holder?: SessionHolder): void {
   if (kept.has(manager)) return;
   kept.add(manager);
+  keepPiEntriesThatFail(manager);
   const persist = manager._persist.bind(manager);
   let waiting: FileEntry[] = [];
   /** The file as it was left. Undefined when that could not be read. */
@@ -215,20 +219,45 @@ export function closeOthers(file: string | undefined, but?: SessionManager): voi
   }
 }
 
-/** The last try for a thread that is closed. What still cannot be saved is lost. */
-export function closeSaving(manager: SessionManager): void {
+/** From now on a deleted file does not come back for this thread, whatever its last run still says. */
+export function markClosed(manager: SessionManager): void {
   closed.add(manager);
-  saveLast(manager);
 }
 
-function saveLast(manager: SessionManager): void {
+/** The last try for a thread that is closed. What still cannot be saved is lost. */
+export function closeSaving(manager: SessionManager): boolean {
+  markClosed(manager);
+  return saveLast(manager);
+}
+
+/** The same, and nothing of this session is saved any more, whatever still goes on in it. */
+export function stopSaving(manager: SessionManager): void {
+  closeSaving(manager);
+  manager._persist = () => undefined;
+}
+
+/**
+ * The same while the app quits. What could not be saved still gets its last try when the process
+ * ends, for that one notices when anybody else had the thread in between.
+ */
+export function stopSavingAtQuit(manager: SessionManager): void {
   const waiting = unsaved.get(manager);
-  if (!waiting) return;
+  const isSaved = closeSaving(manager);
+  stopSaving(manager);
+  if (waiting && !isSaved) unsaved.set(manager, waiting);
+}
+
+/** Answers whether nothing waits any more. */
+function saveLast(manager: SessionManager): boolean {
+  const waiting = unsaved.get(manager);
+  if (!waiting) return true;
   unsaved.delete(manager);
   try {
     waiting.save(true);
+    return true;
   } catch (error) {
     console.warn("[pi-sdk-driver] the end of a session was not saved:", error);
+    return false;
   }
 }
 

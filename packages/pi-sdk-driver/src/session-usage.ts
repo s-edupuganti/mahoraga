@@ -106,7 +106,7 @@ function promptCache(
 }
 
 /**
- * Mirrors pi's `getPromptCacheTtlMs`, which pi does not export. AgentSession
+ * Mirrors `getPromptCacheTtlMs` of pi-ai, which this package has only for its tests. AgentSession
  * never sets `cacheRetention`, so the tier comes from `PI_CACHE_RETENTION`.
  */
 function promptCacheTtlMs(model: SessionModel): number | undefined {

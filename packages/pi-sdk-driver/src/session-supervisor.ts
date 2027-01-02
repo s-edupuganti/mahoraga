@@ -60,7 +60,14 @@ import { describeModelFailure, failureId } from "./model-failure.js";
 import { cannotGoOn, cannotKeep, cannotSaveAnew } from "./disk-errors.js";
 import { copySession, viewSession } from "./session-history.js";
 import { openHeldSession, prepareHeldFile } from "./session-opening.js";
-import { moveTo, shownSession } from "./session-place.js";
+import {
+  addedElsewhere,
+  endFor,
+  halfWritten,
+  moveTo,
+  newsOf,
+  shownSession,
+} from "./session-place.js";
 import {
   nameInThread,
   namesInThread,
@@ -69,10 +76,12 @@ import {
   type KeptMessages,
 } from "./session-queue-file.js";
 import {
-  closeSaving,
   hasUnsavedEntries,
   isFileDeleted,
+  markClosed,
   saveUnsavedEntries,
+  stopSaving,
+  stopSavingAtQuit,
   type SessionHolder,
 } from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
@@ -157,6 +166,7 @@ import {
   type PiCreateAgentSessionOptions,
   type PiModelInfo,
 } from "./npm-package-fallback.js";
+import { within } from "./within.js";
 import { sendOnce, sentMessageExtension, unansweredMessage } from "./sent-message.js";
 import { markEndedAfterStop, noteStop, stoppedRowIdOf } from "./stopped-answer.js";
 
@@ -294,6 +304,8 @@ interface ManagedSessionRecord {
   /** Starting one failed, or was stopped; what waits is for the person's next send or change. */
   queuedStartFailed: boolean;
   closed: boolean;
+  /** While its session ends, until the lease was given back. */
+  ending: Promise<void> | undefined;
   listeners: Set<SessionEventListener>;
   eventQueue: Promise<void>;
   /** How much of that is not told yet. */
@@ -328,8 +340,23 @@ interface ManagedSessionRecord {
   reloadPending: boolean;
   /** The reload running now, and any queued behind it; reloads of one session never overlap. */
   reloadInFlight: Promise<void> | undefined;
+  /** Until a thread that is opened again has its new session, or cannot have it. */
+  opening: Promise<void> | undefined;
   /** Extension commands (such as `/mcp login`) still running; a reload would end them. */
   extensionCommandsRunning: number;
+  /** The end of what another program added, if that was shown and the open thread lacks it. */
+  seenEnd: string | undefined;
+  /** What the person has to know before a message goes on from what another program added. */
+  untold: string | undefined;
+  /** How long the file was when the person was told that it ends within a line. */
+  toldHalf: number | undefined;
+}
+
+interface AddedToFile {
+  readonly session: AgentSession;
+  readonly file: string;
+  /** Undefined if there is only a part of a line. */
+  readonly saved: SessionManager | undefined;
 }
 
 type NotifyHostUiRequest = Extract<
@@ -353,7 +380,14 @@ interface PromptTemplateAdapter {
 }
 
 const NEW_THREAD_PLACEHOLDER_TITLE = "New thread";
+/** As long as the app waits for its runs when it quits. */
+const END_LIMIT_MS = 2_000;
 const QUITTING = "Mahoraga is quitting, so this was not sent.";
+const BEING_WRITTEN =
+  "Another program is just writing to this chat, so nothing was sent or changed here. Try again in a moment.";
+const CLOSED_MEANWHILE = "This chat was closed meanwhile, so nothing was sent or changed.";
+const BUSY_HERE =
+  "Another program went on with this chat, and something in it is still running or waiting for an answer here. Nothing was sent or changed. End or answer that first, then try again.";
 
 interface SkillAdapter {
   readonly name: string;
@@ -391,7 +425,10 @@ export class SessionSupervisor {
   private readonly readMachineId: () => Promise<string | undefined>;
   private leaseIdentity: Promise<LeaseIdentity> | undefined;
   private readonly heldLeasePaths = new Set<string>();
-  private readonly leaseWork = new Set<Promise<unknown>>();
+  /** The last of it for each lease. */
+  private readonly leaseWork = new Map<string, Promise<unknown>>();
+  /** One for each that is opening a file right now, or going to it. */
+  private readonly leaseUses = new Set<{ readonly leasePath: string }>();
   private leasesClosed = false;
   private sendsNoMore = false;
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
@@ -642,7 +679,7 @@ export class SessionSupervisor {
       record.unsubscribeAgent?.();
       record.unsubscribeAgent = undefined;
       record.listeners.clear();
-      await this.disposeRecordRuntimeSafely(record);
+      await this.disposeRecordRuntime(record);
       this.records.delete(key);
     }
 
@@ -710,7 +747,7 @@ export class SessionSupervisor {
         record.unsubscribeAgent?.();
         record.unsubscribeAgent = undefined;
         record.listeners.clear();
-        await this.disposeRecordRuntimeSafely(record);
+        await this.disposeRecordRuntime(record);
         this.records.delete(key);
       }
     });
@@ -719,7 +756,10 @@ export class SessionSupervisor {
   async getTranscript(sessionRef: SessionRef): Promise<SessionTranscriptItem[]> {
     const record = this.records.get(sessionKey(sessionRef));
     if (record && record.session && !record.closed) {
-      return transcriptFromSession(shownSession(record.session), record.updatedAt);
+      const shown = shownSession(record.session);
+      const isAdded = shown !== record.session.sessionManager;
+      record.seenEnd = (isAdded && shown.getLeafId()) || undefined;
+      return transcriptFromSession(shown, record.updatedAt);
     }
     return this.readTranscriptFromDisk(sessionRef);
   }
@@ -1114,12 +1154,12 @@ export class SessionSupervisor {
     let sending: Promise<void>;
     try {
       if (kept) await this.keepSentMessage(record, kept, onKept);
-      await this.settleReloadsBeforeSend(record);
+      await this.settleBeforeSend(record, input.text);
       // The last turn can still be ending, and may have to take its message back out of Pi.
       while (record.startedPrompt && record.session && !record.session.isStreaming) {
         if (this.isExtensionCommand(record.session, input.text)) break;
         await record.startedPrompt.catch(() => undefined);
-        await this.settleReloadsBeforeSend(record);
+        await this.settleBeforeSend(record, input.text);
       }
       record.queuedStartFailed = false;
       sending = this.sendReadyMessage(record, { ...input, kept, revivesArchived: true });
@@ -1516,8 +1556,10 @@ export class SessionSupervisor {
    * It waits for reloads in flight (looping, as one can queue behind another) and, when a turn
    * just ended with a reload pending that has not started yet (its run waits for the event
    * queue), starts that reload now rather than letting a new turn slip in with the old tools.
+   * Then it goes on from what another program added to the thread. Throws if the person has to know
+   * something before that.
    */
-  private async settleReloadsBeforeSend(record: ManagedSessionRecord): Promise<void> {
+  private async settleBeforeSend(record: ManagedSessionRecord, text: string): Promise<void> {
     for (;;) {
       if (record.reloadInFlight) {
         await record.reloadInFlight.catch(() => undefined);
@@ -1528,10 +1570,187 @@ export class SessionSupervisor {
             error,
           );
         });
+      } else if (!record.session || record.closed) {
+        return;
+      } else if (this.isExtensionCommand(record.session, text)) {
+        // No message, and it can be what ends the thing that runs here.
+        const opening = isRecordBusy(record) ? undefined : this.catchUp(record);
+        if (opening) await opening;
+        return;
       } else {
+        const opening = this.catchUp(record);
+        if (opening) await opening;
+        const { untold } = record;
+        record.untold = undefined;
+        if (untold) throw new Error(untold);
         return;
       }
     }
+  }
+
+  /**
+   * For what adds to a thread: that follows what its file ends with, or would hide it. It waits only
+   * until the new session has the thread, and never for a reload. An extension that ends or starts
+   * then, and whoever is told of it, can be what asks for the change.
+   */
+  private async ensureCurrent(sessionRef: SessionRef): Promise<ManagedSessionRecord> {
+    const record = await this.ensureRecord(sessionRef);
+    while (record.opening) await record.opening.catch(() => undefined);
+    if (record.reloadInFlight) return record;
+    this.catchUp(record)?.catch((error: unknown) => {
+      console.warn(`[pi-sdk-driver] opening ${sessionKey(record.ref)} again failed:`, error);
+    });
+    await record.opening;
+    return record;
+  }
+
+  /** For what asks the extensions first: they have started as well. */
+  private async ensureStarted(sessionRef: SessionRef): Promise<ManagedSessionRecord> {
+    const record = await this.ensureRecord(sessionRef);
+    while (record.reloadInFlight) await record.reloadInFlight.catch(() => undefined);
+    await this.catchUp(record);
+    return record;
+  }
+
+  /**
+   * Has the open thread go on from its file, if another program added something there. Nothing waits
+   * if there is nothing to do. Throws if it cannot be done now.
+   */
+  private catchUp(record: ManagedSessionRecord): Promise<void> | undefined {
+    if (!this.addedToFile(record)) return undefined;
+    let hasOpened!: () => void;
+    const opened = new Promise<void>((resolve) => (hasOpened = resolve));
+    const turn = this.takeTurn(record, async () => {
+      const added = this.addedToFile(record);
+      if (added) await this.openAgain(record, added, hasOpened);
+    });
+    const opening = Promise.race([opened, turn]).finally(() => {
+      if (record.opening === opening) record.opening = undefined;
+    });
+    // Whoever waits for the turn is told.
+    opening.catch(() => undefined);
+    record.opening = opening;
+    return turn.then(() => {
+      if (this.addedToFile(record)) throw new Error(BEING_WRITTEN);
+    });
+  }
+
+  /**
+   * What the file of an open thread has and its session does not. During a run that is not asked: it
+   * goes on from what is shown. Throws if the thread cannot be opened again now.
+   */
+  private addedToFile(record: ManagedSessionRecord): AddedToFile | undefined {
+    const { session, sessionFile: file } = record;
+    if (!session || !file || session.isStreaming || record.promptStarting) return undefined;
+    const half = hasUnsavedEntries(session.sessionManager) ? undefined : halfWritten(file);
+    const saved = addedElsewhere(session);
+    if (!saved && half === undefined) return undefined;
+    // An open question would be thrown away, and what runs would be broken off.
+    if (isRecordBusy(record) || record.runAwaitingSettle || record.pendingHostUiRequests.size > 0) {
+      throw new Error(BUSY_HERE);
+    }
+    // Opening the file ends the line, which must not happen in the middle of a write.
+    if (half !== undefined && half !== record.toldHalf) {
+      record.toldHalf = half;
+      throw new Error(BEING_WRITTEN);
+    }
+    return { session, file, saved };
+  }
+
+  /**
+   * Opens a thread of ours again from its file, in place of the session that is open. The new one is
+   * there before the old one ends, so if that fails, the thread is as it was. It takes the place of
+   * the old one at once, so nothing reaches one that the thread has left. What waits, who listens and
+   * the lease stay with the record.
+   */
+  private async openAgain(
+    record: ManagedSessionRecord,
+    { session, file, saved }: AddedToFile,
+    hasOpened: () => void,
+  ): Promise<void> {
+    const { model, thinkingLevel } = session;
+    const count = session.sessionManager.getEntryCount();
+    const news = saved && newsOf(session, saved, record.seenEnd);
+    const opened = await openHeldSession(file, record.ref.sessionId, await this.getLeaseIdentity());
+    const runtime = await this.createAgentSessionRuntimeImpl({
+      ...this.baseCreateOptions(
+        record.workspace,
+        opened,
+        this.extensionFlagValuesForSession?.(record.ref),
+      ),
+      sessionStartEvent: { type: "session_start", reason: "resume", previousSessionFile: file },
+      // What the person sees chosen here, whatever the other program used.
+      ...(model
+        ? { resolveInitialModel: (models) => models.getModel(model.provider, model.id) }
+        : {}),
+      thinkingLevel,
+    });
+    const next = runtime.session;
+    const isLeft = (now: AgentSession) => record.closed || record.session !== now;
+    try {
+      // Once the lease is given back, another one can have the file.
+      if (isLeft(session) || this.leasesClosed || this.sessionHolder(file) !== "us") {
+        throw new Error(CLOSED_MEANWHILE);
+      }
+      if (
+        isRecordBusy(record) ||
+        record.pendingHostUiRequests.size > 0 ||
+        session.sessionManager.getEntryCount() !== count
+      ) {
+        throw new Error(BUSY_HERE);
+      }
+      // What came since would be hidden by what is added here from now on.
+      if (addedElsewhere(next)) throw new Error(BEING_WRITTEN);
+      // The choice is the newest again, also for the next start.
+      const chosen = opened.buildSessionContext();
+      if (
+        next.model &&
+        (next.model.provider !== chosen.model?.provider || next.model.id !== chosen.model.modelId)
+      ) {
+        opened.appendModelChange(next.model.provider, next.model.id);
+      }
+      if (next.thinkingLevel !== chosen.thinkingLevel) {
+        opened.appendThinkingLevelChange(next.thinkingLevel);
+      }
+    } catch (error) {
+      // The session that is open goes on, with what began in it meanwhile.
+      stopSaving(opened);
+      await runtime.dispose();
+      throw error;
+    }
+    const previous = this.requireRuntime(record);
+    this.resetExtensionUi(record);
+    record.unsubscribeAgent?.();
+    record.unsubscribeAgent = undefined;
+    stopSaving(session.sessionManager);
+    record.runtime = runtime;
+    record.session = next;
+    hasOpened();
+    await endFor(next, session, () => previous.dispose()).catch((error: unknown) => {
+      console.warn(`[pi-sdk-driver] ending the session before failed:`, error);
+    });
+    if (isLeft(next)) throw new Error(CLOSED_MEANWHILE);
+    await this.bindSessionRuntimeOrDispose(record);
+    if (isLeft(next)) throw new Error(CLOSED_MEANWHILE);
+    record.untold = news?.first;
+    record.seenEnd = undefined;
+    this.queueDriverEvents(
+      record,
+      [
+        {
+          type: "transcriptReplaced",
+          sessionRef: record.ref,
+          timestamp: nowIso(),
+          transcript: transcriptFromSession(opened, record.updatedAt),
+        },
+      ],
+      { persistSnapshot: false },
+    );
+    if (news?.aside) this.notify(record, "warning", news.aside);
+    // Whoever shows the thread has all of it before a message goes on from there.
+    await record.eventQueue;
+    await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
+    await this.queueStep(record, (current) => this.fillPiQueue(record, current));
   }
 
   async holdQueuedMessage(
@@ -1698,7 +1917,14 @@ export class SessionSupervisor {
     let started = false;
     record.eventQueue
       .then(async () => {
-        await this.settleReloadsBeforeSend(record);
+        if (record.queuedStartFailed || this.sendsNoMore) return;
+        try {
+          await this.settleBeforeSend(record, "");
+        } catch (error) {
+          record.queuedStartFailed = true;
+          this.notify(record, "error", error instanceof Error ? error.message : String(error));
+          return;
+        }
         let first: SessionQueuedMessage | undefined;
         let sent: Promise<void> | undefined;
         await this.queueStep(record, async (session) => {
@@ -1805,7 +2031,7 @@ export class SessionSupervisor {
   }
 
   async setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {
-    const record = await this.ensureRecord(sessionRef);
+    const record = await this.ensureCurrent(sessionRef);
     const session = record.session;
     if (!session) {
       throw new Error(`Session ${sessionKey(record.ref)} is not active.`);
@@ -1823,6 +2049,12 @@ export class SessionSupervisor {
     const auth = await registry.getApiKeyAndHeaders(model);
     if (!auth.ok) {
       throw new Error(auth.error);
+    }
+    // Nobody asked for a closed thread to be opened for this, and its file can be somebody else's.
+    if (record.closed || !record.session || this.leasesClosed) throw new Error(CLOSED_MEANWHILE);
+    // The thread has been opened again since, or is just now.
+    if (record.opening || record.session !== session) {
+      return this.setSessionModel(sessionRef, selection);
     }
 
     const previousModel = session.model;
@@ -1842,7 +2074,7 @@ export class SessionSupervisor {
   }
 
   async setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<void> {
-    const record = await this.ensureRecord(sessionRef);
+    const record = await this.ensureCurrent(sessionRef);
     const session = this.requireSession(record);
     this.applySessionThinkingLevel(session, thinkingLevel);
     forcePersistPiSession(session.sessionManager);
@@ -1852,7 +2084,7 @@ export class SessionSupervisor {
   }
 
   async renameSession(sessionRef: SessionRef, title: string): Promise<void> {
-    const record = await this.ensureRecord(sessionRef);
+    const record = await this.ensureCurrent(sessionRef);
     const nextTitle = title.trim();
     if (!nextTitle) {
       throw new Error("Session title cannot be empty.");
@@ -1867,7 +2099,7 @@ export class SessionSupervisor {
   }
 
   async compactSession(sessionRef: SessionRef, customInstructions?: string): Promise<void> {
-    const record = await this.ensureRecord(sessionRef);
+    const record = await this.ensureStarted(sessionRef);
     if (!record.session) {
       throw new Error(`Session ${sessionKey(sessionRef)} is not active.`);
     }
@@ -1927,38 +2159,44 @@ export class SessionSupervisor {
   }
 
   /**
-   * Every reload of a session goes through here, so they run one at a time. The pending flag is
-   * cleared before anything awaits, so a deferred reload asked for twice runs once.
+   * Every reload of a session goes through here. The pending flag is cleared before anything
+   * awaits, so a deferred reload asked for twice runs once.
    */
   private runReload(record: ManagedSessionRecord): Promise<void> {
     record.reloadPending = false;
+    return this.takeTurn(record, async () => {
+      this.resetExtensionUi(record);
+      await this.requireSession(record).reload();
+      await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
+    });
+  }
+
+  /** Runs what loads the extensions of a thread anew, after what does so already. */
+  private takeTurn(record: ManagedSessionRecord, load: () => Promise<void>): Promise<void> {
     const previous = record.reloadInFlight ?? Promise.resolve();
-    const reload = previous
+    const turn = previous
       .catch(() => undefined)
-      .then(async () => {
-        this.resetExtensionUi(record);
-        await this.requireSession(record).reload();
-        await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
-      })
+      .then(load)
       .finally(() => {
-        if (record.reloadInFlight === reload) record.reloadInFlight = undefined;
+        if (record.reloadInFlight === turn) record.reloadInFlight = undefined;
       });
-    record.reloadInFlight = reload;
-    return reload;
+    record.reloadInFlight = turn;
+    return turn;
   }
 
   /** Asks the open session, for its file does not tell to which branch it went. */
   async canSendAgain(sessionRef: SessionRef, failure: string): Promise<boolean> {
-    const { sessionManager } = this.requireSession(await this.ensureRecord(sessionRef));
+    const { sessionManager } = this.requireSession(await this.ensureStarted(sessionRef));
     return unansweredMessage(sessionManager, failure) !== undefined;
   }
 
   async getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot> {
     const record = await this.ensureRecord(sessionRef);
     const session = this.requireSession(record);
+    const manager = addedElsewhere(session) ?? session.sessionManager;
     return {
-      nodes: toSessionTreeNodeSnapshots(session.sessionManager.getTree()),
-      leafId: session.sessionManager.getLeafId(),
+      nodes: toSessionTreeNodeSnapshots(manager.getTree()),
+      leafId: manager.getLeafId(),
     };
   }
 
@@ -1967,7 +2205,7 @@ export class SessionSupervisor {
     targetId: string,
     options: NavigateSessionTreeOptions = {},
   ): Promise<NavigateSessionTreeResult> {
-    const record = await this.ensureRecord(sessionRef);
+    const record = await this.ensureStarted(sessionRef);
     const session = this.requireSession(record);
     const result = await moveTo(session, targetId, options);
     if (result.cancelled || result.aborted) {
@@ -2022,18 +2260,7 @@ export class SessionSupervisor {
     this.clearExtensionUiState(record);
     this.cancelPendingHostUiRequests(record);
 
-    if (record.session) {
-      try {
-        await record.session.abort();
-      } catch {
-        // Best effort.
-      }
-      record.unsubscribeAgent?.();
-      record.unsubscribeAgent = undefined;
-      // Guard dispose so a failure still lets us persist and emit sessionClosed
-      // below — otherwise the UI never learns the session closed.
-      await this.disposeRecordRuntimeSafely(record);
-    }
+    await this.disposeRecordRuntime(record);
 
     // Whoever listens stops with that, so what came before has to be told first.
     await record.eventQueue;
@@ -2073,6 +2300,9 @@ export class SessionSupervisor {
       return existing;
     }
 
+    // It gives the lease back at its end, and that would be the lease of the one that is opened here.
+    await existing?.ending;
+
     const sessionEntry = await this.catalogs.sessions.getSession(sessionRef);
     if (!sessionEntry) {
       throw new Error(`Session ${key} is not in the catalog.`);
@@ -2095,37 +2325,33 @@ export class SessionSupervisor {
     // Claim the lease before opening a writable runtime. A live foreign holder
     // or a lease we cannot write both refuse the reopen, so two pi-gui
     // processes never write the same file.
-    const leasePath = await this.claimSessionLease(sessionFile);
-
-    let runtime: AgentSessionRuntime;
-    try {
+    const { record, runtime } = await this.withLease(sessionFile, async (leasePath) => {
       const self = await this.getLeaseIdentity();
       const opened = await openHeldSession(sessionFile, sessionRef.sessionId, self);
-      runtime = await this.createAgentSessionRuntimeImpl(
+      const runtime = await this.createAgentSessionRuntimeImpl(
         this.baseCreateOptions(workspace, opened, this.extensionFlagValuesForSession?.(sessionRef)),
       );
-    } catch (error) {
-      await this.releaseLeasePath(leasePath);
-      throw error;
-    }
-    const session = runtime.session;
+      const session = runtime.session;
 
-    const record =
-      existing ?? this.createRecord(workspaceToRef(workspace), runtime, sessionEntry.title);
-    record.runtime = runtime;
-    record.session = session;
-    record.sessionFile = sessionFile;
-    record.title = sessionEntry.title;
-    record.status = sessionEntry.status;
-    record.updatedAt = sessionEntry.updatedAt;
-    record.archivedAt = sessionEntry.archivedAt;
-    record.stoppedReplyId = sessionEntry.stoppedReplyId;
-    record.preview = sessionEntry.previewSnippet ?? undefined;
-    record.config = deriveSessionConfig(session.sessionManager);
-    record.closed = false;
-    record.leasePath = leasePath;
-
-    this.records.set(key, record);
+      const record =
+        existing ?? this.createRecord(workspaceToRef(workspace), runtime, sessionEntry.title);
+      record.runtime = runtime;
+      record.session = session;
+      record.sessionFile = sessionFile;
+      record.title = sessionEntry.title;
+      record.status = sessionEntry.status;
+      record.updatedAt = sessionEntry.updatedAt;
+      record.archivedAt = sessionEntry.archivedAt;
+      record.stoppedReplyId = sessionEntry.stoppedReplyId;
+      record.preview = sessionEntry.previewSnippet ?? undefined;
+      record.config = deriveSessionConfig(session.sessionManager);
+      record.closed = false;
+      // The app quits, so the lease goes back right after this.
+      if (this.leasesClosed) stopSaving(session.sessionManager);
+      else record.leasePath = leasePath;
+      this.records.set(key, record);
+      return { record, runtime };
+    });
     this.syncLeaseHeartbeat();
     this.restoreMessages(record);
     await this.bindSessionRuntimeOrDispose(record);
@@ -2178,6 +2404,7 @@ export class SessionSupervisor {
       queueStepsPending: 0,
       queuedStartFailed: false,
       closed: false,
+      ending: undefined,
       listeners: new Set<SessionEventListener>(),
       eventQueue: Promise.resolve(),
       eventsWaiting: 0,
@@ -2195,7 +2422,11 @@ export class SessionSupervisor {
       appendedCustomEntryIds: new Set(),
       reloadPending: false,
       reloadInFlight: undefined,
+      opening: undefined,
       extensionCommandsRunning: 0,
+      seenEnd: undefined,
+      untold: undefined,
+      toldHalf: undefined,
     };
     return record;
   }
@@ -2222,39 +2453,63 @@ export class SessionSupervisor {
     return record.runtime;
   }
 
-  private async disposeRecordRuntime(record: ManagedSessionRecord): Promise<void> {
-    const runtime = record.runtime;
-    const session = record.session;
-    // Before the last try for the thread itself: what is still not in its file then waits.
-    this.keepOrTell(record);
-    if (session) closeSaving(session.sessionManager);
-    record.runtime = undefined;
-    record.session = undefined;
-    record.sessionCommands = [];
-    // Release the lease before disposing so another writer can take
-    // over promptly. Runs on every teardown path (close/remove/sync/rebind).
-    await this.releaseSessionLease(record);
-    if (runtime) {
-      await runtime.dispose();
-      return;
+  /**
+   * Ends what runs in a session that is given up. A model or a step that does not listen must not
+   * hold whoever closes the thread.
+   */
+  private async endRun(session: AgentSession): Promise<void> {
+    if (!(await within(END_LIMIT_MS, session.abort()).catch(() => false))) {
+      console.warn(`[pi-sdk-driver] ${session.sessionId} is closed while its run goes on`);
     }
-    session?.dispose();
+    // Pi would wait for the run again before it tells the extensions that the session ends.
+    session.abort = () => Promise.resolve();
   }
 
   /**
-   * Dispose without letting a failure abort the caller. Used by bulk teardown
-   * loops (workspace removal/sync) and closeSession, where one runtime failing
-   * to dispose must not skip disposing the rest or skip the sessionClosed emit.
+   * Ends the session of a record, once: whoever comes while it ends waits for that. Never rejects,
+   * so one that fails to end keeps nobody from ending the others, or from telling that it is closed.
    */
-  private async disposeRecordRuntimeSafely(record: ManagedSessionRecord): Promise<void> {
-    try {
-      await this.disposeRecordRuntime(record);
-    } catch (error) {
-      console.warn(
-        `[pi-sdk-driver] failed to dispose runtime for ${sessionKey(record.ref)}:`,
-        error,
-      );
+  private disposeRecordRuntime(record: ManagedSessionRecord): Promise<void> {
+    return (record.ending ??= this.endSession(record)
+      .catch((error: unknown) => this.tellNotDisposed(record, error))
+      .finally(() => {
+        record.ending = undefined;
+      }));
+  }
+
+  /**
+   * Another writer can have the file once the lease is given back. So that comes last: what a run and
+   * the extensions save as they end is kept if it comes in time, and nothing is saved after it.
+   */
+  private async endSession(record: ManagedSessionRecord): Promise<void> {
+    const { runtime, session } = record;
+    if (session) {
+      markClosed(session.sessionManager);
+      await this.endRun(session);
     }
+    // Whoever still listens has heard how the run ended.
+    record.unsubscribeAgent?.();
+    record.unsubscribeAgent = undefined;
+    // Before the last try for the thread itself: what is still not in its file then waits.
+    this.keepOrTell(record);
+    record.runtime = undefined;
+    record.session = undefined;
+    record.sessionCommands = [];
+    try {
+      if (runtime) {
+        const disposed = runtime.dispose();
+        if (!(await within(END_LIMIT_MS, disposed))) {
+          disposed.catch((error: unknown) => this.tellNotDisposed(record, error));
+        }
+      } else session?.dispose();
+    } finally {
+      if (session) stopSaving(session.sessionManager);
+      await this.releaseSessionLease(record);
+    }
+  }
+
+  private tellNotDisposed(record: ManagedSessionRecord, error: unknown): void {
+    console.warn(`[pi-sdk-driver] failed to dispose runtime for ${sessionKey(record.ref)}:`, error);
   }
 
   private getLeaseIdentity(): Promise<LeaseIdentity> {
@@ -2284,41 +2539,72 @@ export class SessionSupervisor {
     };
   }
 
-  /** Claim the lease for `sessionFile` or throw. Returns the lease path now held. */
+  /**
+   * Claims the lease for `sessionFile` or throws. It is held while `run` goes on, whoever else of
+   * ours gives it back meanwhile, and after that if a thread has it.
+   */
+  private async withLease<T>(
+    sessionFile: string,
+    run: (leasePath: string) => T | Promise<T>,
+  ): Promise<T> {
+    const use = { leasePath: sessionLeasePath(sessionFile) };
+    this.leaseUses.add(use);
+    try {
+      return await run(await this.claimSessionLease(sessionFile));
+    } finally {
+      this.leaseUses.delete(use);
+      await this.releaseLeasePath(use.leasePath);
+    }
+  }
+
   private async claimSessionLease(sessionFile: string): Promise<string> {
     if (this.leasesClosed) {
       throw new Error(`Cannot open session file ${sessionFile}: the app is quitting.`);
     }
-    return this.trackLeaseWork(async () => {
-      const leasePath = sessionLeasePath(sessionFile);
+    const leasePath = sessionLeasePath(sessionFile);
+    await this.trackLeaseWork(leasePath, async () => {
       const staleness = await this.leaseStaleness();
       const result = await acquireLeaseFile(leasePath, staleness);
       if (result.status === "held") {
         throw new SessionLeasedError(sessionFile, result.holder, staleness.self);
       }
       this.heldLeasePaths.add(leasePath);
-      return leasePath;
     });
+    return leasePath;
   }
 
-  private async trackLeaseWork<T>(run: () => Promise<T>): Promise<T> {
-    const work = run();
-    this.leaseWork.add(work);
+  /** One after the other for each lease, so that giving it back never removes one just claimed. */
+  private async trackLeaseWork(leasePath: string, run: () => Promise<void>): Promise<void> {
+    const before = this.leaseWork.get(leasePath);
+    const work = before ? before.then(run, run) : run();
+    this.leaseWork.set(leasePath, work);
     try {
-      return await work;
+      await work;
     } finally {
-      this.leaseWork.delete(work);
+      if (this.leaseWork.get(leasePath) === work) this.leaseWork.delete(leasePath);
     }
   }
 
+  /**
+   * For quitting. What is open saves nothing any more, and is given back. What still ends gives its
+   * own lease back once that is over. If the app is gone before, that lease just stays behind, and
+   * nobody takes it for that of a process that runs.
+   */
   async releaseSessionLeases(): Promise<void> {
     this.leasesClosed = true;
-    await Promise.allSettled(this.leaseWork);
+    await Promise.allSettled(this.leaseWork.values());
+    const ending: Promise<void>[] = [];
     for (const record of this.records.values()) {
+      if (record.ending) {
+        ending.push(record.ending);
+        continue;
+      }
+      if (record.session) stopSavingAtQuit(record.session.sessionManager);
       record.leasePath = undefined;
     }
     this.syncLeaseHeartbeat();
     await Promise.all([...this.heldLeasePaths].map((path) => this.releaseLeasePath(path)));
+    await Promise.all(ending);
   }
 
   /**
@@ -2340,7 +2626,10 @@ export class SessionSupervisor {
       await this.releaseSessionLease(record);
     }
     try {
-      record.leasePath = await this.claimSessionLease(sessionFile);
+      await this.withLease(sessionFile, (leasePath) => {
+        // Quitting has given back what there was, and this one goes back as well.
+        if (!this.leasesClosed) record.leasePath = leasePath;
+      });
       this.syncLeaseHeartbeat();
     } catch (error) {
       console.warn(
@@ -2360,12 +2649,16 @@ export class SessionSupervisor {
     await this.releaseLeasePath(leasePath);
   }
 
+  /** Gives a lease back, unless something else of ours still needs it. */
   private async releaseLeasePath(leasePath: string): Promise<void> {
-    this.heldLeasePaths.delete(leasePath);
+    const needsIt = (one: { readonly leasePath?: string | undefined }) =>
+      one.leasePath === leasePath;
     try {
-      await this.trackLeaseWork(async () =>
-        releaseLeaseFile(leasePath, await this.getLeaseIdentity()),
-      );
+      await this.trackLeaseWork(leasePath, async () => {
+        if ([...this.leaseUses, ...this.records.values()].some(needsIt)) return;
+        if (!this.heldLeasePaths.delete(leasePath)) return;
+        await releaseLeaseFile(leasePath, await this.getLeaseIdentity());
+      });
     } catch (error) {
       console.warn(`[pi-sdk-driver] failed to release session lease ${leasePath}:`, error);
     }
@@ -2460,7 +2753,12 @@ export class SessionSupervisor {
       this.records.set(nextKey, record);
     }
 
-    if (record.session && record.session !== session) closeSaving(record.session.sessionManager);
+    const { sessionManager } = session;
+    const left = record.session?.sessionManager;
+    // Its lease is given back after this.
+    if (left && left !== sessionManager) stopSaving(left);
+    // One that comes up only now has no lease any more, or will have none.
+    if (this.leasesClosed) stopSaving(sessionManager);
     record.session = session;
     // The old session's agent_settled will not reach this record any more.
     record.runAwaitingSettle = session.isStreaming;
@@ -2512,7 +2810,7 @@ export class SessionSupervisor {
     try {
       await this.bindSessionRuntime(record);
     } catch (error) {
-      await this.disposeRecordRuntimeSafely(record);
+      await this.disposeRecordRuntime(record);
       throw error;
     }
   }
@@ -2528,7 +2826,8 @@ export class SessionSupervisor {
       await this.acquireSessionLease(record);
     });
     await this.rebindRuntimeSession(record, runtime.session);
-    await this.acquireSessionLease(record);
+    // It can have been closed since, and has given its lease back.
+    if (record.runtime === runtime) await this.acquireSessionLease(record);
   }
 
   private createCommandContextActions(
@@ -2557,23 +2856,12 @@ export class SessionSupervisor {
         // switchSession adopts an arbitrary existing JSONL. Claim it before the
         // runtime opens it, mirroring the reopen path, so this seam can't fork
         // a session another process holds. The rebind then moves our lease.
-        const claimedPath = await this.claimSessionLease(sessionPath);
-        const releaseUnusedClaim = async () => {
-          if (record.leasePath !== claimedPath) {
-            await this.releaseLeasePath(claimedPath);
-          }
-        };
-        let cancelled: boolean;
-        try {
-          await prepareHeldFile(sessionPath, await this.getLeaseIdentity());
-          ({ cancelled } = await this.requireRuntime(record).switchSession(sessionPath, options));
-        } catch (error) {
-          await releaseUnusedClaim();
-          throw error;
-        }
-        if (cancelled) {
-          await releaseUnusedClaim();
-        }
+        // It can be open here as well, and then that one and this share the lease until one is left.
+        const file = resolve(sessionPath);
+        const { cancelled } = await this.withLease(file, async () => {
+          await prepareHeldFile(file, await this.getLeaseIdentity());
+          return this.requireRuntime(record).switchSession(file, options);
+        });
         await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
         return { cancelled };
       },

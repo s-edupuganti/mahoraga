@@ -137,7 +137,25 @@ export function FileEditorPane({
             );
           })}
         </div>
-        {activePath ? (
+      </div>
+      {activePath ? (
+        <div className="file-editor__toolbar">
+          <nav
+            aria-label="File path"
+            className="file-editor__breadcrumb"
+            data-testid="file-editor-breadcrumb"
+          >
+            {breadcrumbSegments(activePath).map((segment, index, segments) => (
+              <span key={`${segment}-${index}`}>
+                {index > 0 ? <span className="file-editor__breadcrumb-sep">›</span> : null}
+                <span
+                  className={index === segments.length - 1 ? "file-editor__breadcrumb-file" : ""}
+                >
+                  {segment}
+                </span>
+              </span>
+            ))}
+          </nav>
           <div className="file-editor__actions">
             {markdown ? (
               <button
@@ -184,23 +202,7 @@ export function FileEditorPane({
               Open
             </button>
           </div>
-        ) : null}
-      </div>
-      {activePath ? (
-        <nav
-          aria-label="File path"
-          className="file-editor__breadcrumb"
-          data-testid="file-editor-breadcrumb"
-        >
-          {breadcrumbSegments(activePath).map((segment, index, segments) => (
-            <span key={`${segment}-${index}`}>
-              {index > 0 ? <span className="file-editor__breadcrumb-sep">›</span> : null}
-              <span className={index === segments.length - 1 ? "file-editor__breadcrumb-file" : ""}>
-                {segment}
-              </span>
-            </span>
-          ))}
-        </nav>
+        </div>
       ) : null}
       <div className="file-editor__body">
         {renderEditorBody({

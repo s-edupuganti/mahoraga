@@ -4,8 +4,8 @@ import { join } from "node:path";
 import {
   getDesktopState,
   launchDesktop,
+  makeGitWorkspace,
   makeUserDataDir,
-  makeWorkspace,
   seedAgentDir,
   seedForkSessionFixture,
   selectSession,
@@ -20,7 +20,7 @@ test("records a fork-from-message walkthrough", async () => {
 
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
-  const workspacePath = await makeWorkspace("fork-demo-workspace");
+  const workspacePath = await makeGitWorkspace("fork-demo-workspace");
   await seedAgentDir(agentDir);
   await seedForkSessionFixture(agentDir, workspacePath);
 
@@ -66,7 +66,7 @@ test("records a fork-from-message walkthrough", async () => {
     await expect(window.getByTestId("fork-modal-preview")).toContainText("Second fork answer");
     await window.waitForTimeout(2_200);
 
-    // Show the worktree choice, then settle back on "Same worktree".
+    // Show the worktree choice, then settle back on "Same folder".
     await window.getByTestId("fork-environment-worktree").hover();
     await window.waitForTimeout(1_400);
     await window.getByTestId("fork-environment-local").hover();

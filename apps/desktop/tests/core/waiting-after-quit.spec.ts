@@ -144,7 +144,7 @@ test("the second click of a double click leaves alone what took the place of its
     await expect(notSent).toHaveCount(6);
     await expect(thread.waiting()).toHaveCount(6);
     // A turn goes on now, so this one waits. It does not go into that turn.
-    await doubleClick("Fourth", "Send", ["Fourth", "Steer"]);
+    await doubleClick("Fourth", "Send", ["Fourth", "Send now"]);
     await expect(notSent).toHaveCount(5);
     await expect(thread.waiting()).toHaveCount(6);
     await expect(thread.rows().last()).toHaveText(/Third$/);
@@ -154,7 +154,7 @@ test("the second click of a double click leaves alone what took the place of its
     // A key that is held down presses once. A new press, and a click of its own, count.
     await thread.button("Fifth", "Send").focus();
     await keyboard.down("Enter");
-    await expect(thread.button("Fifth", "Steer")).toBeFocused();
+    await expect(thread.button("Fifth", "Send now")).toBeFocused();
     await keyboard.down("Enter");
     await thread.window().waitForTimeout(500);
     await expect(thread.waiting()).toHaveCount(5);
