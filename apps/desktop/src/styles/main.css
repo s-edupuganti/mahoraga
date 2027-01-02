@@ -235,19 +235,20 @@
 
 .file-editor__tab-strip {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
+  align-items: flex-end;
+  gap: 8px;
   min-height: 36px;
-  padding: 4px 8px;
+  padding: 4px 8px 0;
   border-bottom: 1px solid var(--border);
 }
 
 .file-editor__worktree-chip {
   display: inline-flex;
   align-items: center;
+  align-self: center;
   gap: 4px;
   max-width: 140px;
+  margin-bottom: 4px;
   padding: 2px 8px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -317,12 +318,22 @@
   background: var(--surface);
 }
 
+.file-editor__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
 .file-editor__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
   margin-left: auto;
 }
 
@@ -331,8 +342,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--border);
+  flex: 1 1 80px;
+  min-width: 0;
   color: var(--muted-soft);
   font-size: 11px;
 }
@@ -2033,7 +2044,8 @@
 .view-header__actions {
   display: flex;
   flex-wrap: wrap;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   gap: var(--space-2);
 }

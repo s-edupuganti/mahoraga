@@ -31,6 +31,15 @@ test("keeps Files preview toolbar actions inside the editor pane in a narrow win
     const editor = page.getByTestId("file-editor");
     await expect(editor.getByTestId("file-workbench-preview")).toContainText("Buy everything");
 
+    // In a wide window, the open file tab's foot stays flush on the tab-strip bottom border.
+    const tabStripBox = await editor.locator(".file-editor__tab-strip").boundingBox();
+    const tabBox = await editor.getByTestId("file-workbench-tab").boundingBox();
+    expect(tabStripBox).not.toBeNull();
+    expect(tabBox).not.toBeNull();
+    expect(
+      Math.abs(tabBox!.y + tabBox!.height - (tabStripBox!.y + tabStripBox!.height)),
+    ).toBeLessThanOrEqual(2);
+
     // Collapse the sidebar and shrink to a narrow window so the Files side panel gets tight.
     await page.getByRole("button", { name: "Toggle sidebar" }).click();
     await page.setViewportSize({ width: 720, height: 700 });
