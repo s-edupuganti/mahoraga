@@ -16,6 +16,7 @@ import { createAgentSessionRuntimeWithNpmFallback } from "../dist/npm-package-fa
 import { PiSdkDriver } from "../dist/pi-sdk-driver.js";
 import { transcriptFromMessages } from "../dist/session-supervisor-utils.js";
 import { markEndedAfterStop } from "../dist/stopped-answer.js";
+import { StepEnds } from "../dist/untold-ends.js";
 
 const LINE = "stopped here";
 
@@ -33,7 +34,6 @@ type Reply =
       readonly tool: string;
       /** A second step in the same reply. */
       readonly and?: string;
-      readonly andId?: string;
       readonly args?: object;
       readonly ends?: boolean;
     }
@@ -66,7 +66,7 @@ async function setUp(t: TestContext, replies: readonly Reply[], extension?: Exte
         role: "assistant",
         tool_calls: names.map((name, index) => ({
           index,
-          id: index ? (reply.andId ?? `step-${asked}-${index}`) : `step-${asked}`,
+          id: index ? `step-${asked}-${index}` : `step-${asked}`,
           type: "function",
           function: { name, arguments: JSON.stringify(reply.args ?? {}) },
         })),
@@ -705,39 +705,82 @@ await test("a step that had begun is told at once, also if one beside it in the 
   );
 });
 
-/** How often each step was told to begin and to end, and in which order they ended. */
-async function endsAfterStop(t: TestContext, reply: Reply, questions: number) {
+await test("two steps with one ID, one of them inside another one, are both told", () => {
+  // At the list itself, because Mahoraga can give such a step another ID before Pi begins it.
+  const ends = new StepEnds();
+  const signal = AbortSignal.abort();
+  const result = { content: [{ type: "text", text: ABORTED }] };
+  const inside = (parentToolCallId?: string) => (parentToolCallId ? { parentToolCallId } : {});
+  const start = (toolCallId: string, parent?: string) =>
+    ends.start(
+      { type: "tool_execution_start", toolCallId, toolName: "a", args: {}, ...inside(parent) },
+      "run",
+    );
+  const end = (toolCallId: string, parent?: string) =>
+    ends.end(
+      {
+        type: "tool_execution_end",
+        toolCallId,
+        toolName: "a",
+        result,
+        // The inner ones never began.
+        ...(parent ? { isError: true } : { isError: false, durationMs: 1 }),
+        ...inside(parent),
+      },
+      "now",
+      signal,
+      "run",
+    );
+  const message = (toolCallId: string) =>
+    ends
+      .message({
+        role: "toolResult",
+        toolCallId,
+        toolName: "a",
+        content: [],
+        isError: false,
+        timestamp: 0,
+      })
+      .map((told) => [told.toolCallId, told.isError]);
+  start("step-1");
+  start("step-1/1");
+  start("step-1/1", "step-1");
+  start("step-1/1/1", "step-1/1");
+  assert.deepEqual(
+    [end("step-1/1", "step-1"), end("step-1/1/1", "step-1/1"), end("step-1"), end("step-1/1")],
+    [[], [], [], []],
+  );
+  assert.deepEqual(message("step-1"), [
+    ["step-1/1", true],
+    ["step-1", false],
+  ]);
+  assert.deepEqual(message("step-1/1"), [
+    ["step-1/1/1", true],
+    ["step-1/1", false],
+  ]);
+  assert.deepEqual(ends.over(), []);
+});
+
+await test("every step of a script is told before the script, also those that Pi does not list", async (t) => {
   begun = new Set();
   let asks = 0;
-  const thread = await setUp(t, [reply, { text: "Another answer" }], async (pi) => {
+  // Pi lists 256.
+  const code = "await Promise.all(Array.from({ length: 258 }, () => tools.quick({})))";
+  const thread = await setUp(t, [script(code), { text: "Another answer" }], async (pi) => {
     pi.on("tool_call", ({ toolName }) => void (toolName === "quick" && (asks += 1)));
     await saysInside(pi);
   });
   const sent = thread.send("Begin");
-  await until(() => asks === questions);
+  await until(() => asks === 258);
   await thread.stop();
   await sent;
   await thread.send("Go on");
   await has("runCompleted")(thread);
   const ids = (type: "toolStarted" | "toolFinished") =>
     thread.events.flatMap((event) => (event.type === type ? [event.callId] : []));
-  return { started: ids("toolStarted"), ended: ids("toolFinished") };
-}
-
-await test("two steps with one ID, one of them inside another one, are both told", async (t) => {
-  const reply = { tool: "outer", and: "outer", andId: "step-1/1" };
-  const { started, ended } = await endsAfterStop(t, reply, 2);
-  assert.deepEqual([...started].sort(), ["step-1", "step-1/1", "step-1/1", "step-1/1/1"]);
-  assert.deepEqual(ended, ["step-1/1", "step-1", "step-1/1/1", "step-1/1"]);
-});
-
-await test("every step of a script is told before the script, also those that Pi does not list", async (t) => {
-  // Pi lists 256.
-  const code = "await Promise.all(Array.from({ length: 258 }, () => tools.quick({})))";
-  const { started, ended } = await endsAfterStop(t, script(code), 258);
-  assert.equal(started.length, 259);
-  assert.deepEqual([...ended].sort(), [...started].sort());
-  assert.equal(ended.at(-1), "step-1");
+  assert.equal(ids("toolStarted").length, 259);
+  assert.deepEqual(ids("toolFinished").sort(), ids("toolStarted").sort());
+  assert.equal(ids("toolFinished").at(-1), "step-1");
 });
 
 await test("an app that is just gone leaves nothing that says it was stopped", async (t) => {
