@@ -220,12 +220,9 @@ test("a question about a file says what happens to it and shows the text", async
           await expect(yes).toHaveAttribute("aria-disabled", "true");
           await window.screenshot({ path: join(ARTIFACTS, picture) });
           const content = dialog.locator(".extension-dialog__content");
-          await expect
-            .poll(async () => {
-              await content.evaluate((area) => area.scrollTo({ top: area.scrollHeight }));
-              return content.getAttribute("data-scrolls");
-            })
-            .toBe("at-end");
+          // One drag to the bottom must reveal the final line even after it is measured.
+          await content.evaluate((area) => area.scrollTo({ top: area.scrollHeight }));
+          await expect(content).toHaveAttribute("data-scrolls", "at-end");
           await expect(yes).toHaveAttribute("aria-disabled", "false");
         } else {
           await expect(yes).toHaveAttribute("aria-disabled", "false");

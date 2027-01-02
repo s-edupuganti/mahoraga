@@ -288,8 +288,10 @@ export function inPieces(parts: readonly AskedPart[]): readonly (readonly AskedP
 /** About how high a piece is, for the scrollbar, until it comes into view. */
 function linesOf(parts: readonly AskedPart[]): CSSProperties {
   const ends = parts.filter(({ text }) => text === "\n").length;
+  // The last line has height even when it has no newline after it.
+  const lines = parts.at(-1)?.text === "\n" ? ends : ends + 1;
   const characters = parts.reduce((sum, { text }) => sum + text.length, 0);
-  return { "--lines": Math.max(ends, Math.ceil(characters / 80)) } as CSSProperties;
+  return { "--lines": Math.max(lines, Math.ceil(characters / 80)) } as CSSProperties;
 }
 
 const drawParts = (parts: readonly AskedPart[]) =>
