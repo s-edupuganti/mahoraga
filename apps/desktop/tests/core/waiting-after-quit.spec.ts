@@ -116,7 +116,8 @@ test("what waits when the person presses Stop still does, in every window and af
     await thread.box().fill("Draft");
     await thread.boxIsSaved("Draft");
     const other = await thread.openOther();
-    await expect(other.getByTestId("queued-composer-message")).toHaveCount(3);
+    // The correction is in the thread, as if it were sent, and not in the list.
+    await expect(other.getByTestId("queued-composer-message")).toHaveCount(2);
 
     await thread.window().getByRole("button", { name: "Stop" }).click();
     thread.answer();
