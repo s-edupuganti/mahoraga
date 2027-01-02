@@ -744,20 +744,28 @@ export class SessionSupervisor {
   }
 
   /**
-   * To be called right before a thread that was just opened gets its record. Only threads with one are
-   * ended with their project, and it can have been removed since the opening began. Throws then.
+   * Lets `add` give a thread that was just opened its record. Only threads with one are ended with
+   * their project, so this waits for a removal that goes on, and the next one waits for this. If the
+   * project is gone by then, the thread is ended and this throws.
    */
-  private async endIfProjectIsGone(
-    runtime: AgentSessionRuntime,
+  private async addToProject<T>(
     workspaceId: WorkspaceId,
-  ): Promise<void> {
-    if (await this.catalogs.workspaces.getWorkspace(workspaceId)) return;
+    runtime: AgentSessionRuntime,
+    add: () => T,
+  ): Promise<T> {
     try {
-      await runtime.dispose();
-    } finally {
-      stopSaving(runtime.session.sessionManager);
+      return await this.runWorkspaceMutation(workspaceId, async () => {
+        if (await this.catalogs.workspaces.getWorkspace(workspaceId)) return add();
+        throw new Error(`Workspace ${workspaceId} is not in the catalog.`);
+      });
+    } catch (error) {
+      try {
+        await runtime.dispose();
+      } finally {
+        stopSaving(runtime.session.sessionManager);
+      }
+      throw error;
     }
-    throw new Error(`Workspace ${workspaceId} is not in the catalog.`);
   }
 
   /** Ends a thread that is not in the catalog any more, and nothing that waits in it lists it again. */
@@ -896,13 +904,11 @@ export class SessionSupervisor {
     forcePersistPiSession(session.sessionManager);
     record.config = deriveSessionConfig(session.sessionManager);
     const sessionFile = record.sessionFile ?? session.sessionManager.getSessionFile();
-    if (sessionFile) {
-      record.sessionFile = sessionFile;
-      await this.catalogs.setSessionFile(record.ref, sessionFile);
-    }
+    if (sessionFile) record.sessionFile = sessionFile;
 
-    await this.endIfProjectIsGone(runtime, record.ref.workspaceId);
-    this.records.set(sessionKey(record.ref), record);
+    await this.addToProject(record.ref.workspaceId, runtime, () =>
+      this.records.set(sessionKey(record.ref), record),
+    );
     await this.bindSessionRuntimeOrDispose(record);
     this.reportLoadDiagnostics(record, runtime);
     await this.persistSnapshot(record);
@@ -968,7 +974,11 @@ export class SessionSupervisor {
     }
 
     const targetWorkspace = options.targetWorkspace;
-    await this.registerWorkspaceRef(targetWorkspace);
+    const { workspaceId } = targetWorkspace;
+    // Its own project is there already, or was removed since, and then it does not come back.
+    if (workspaceId !== sourceRef.workspaceId) await this.registerWorkspaceRef(targetWorkspace);
+    else if (!(await this.touchWorkspace(workspaceId)))
+      throw new Error(`Workspace ${workspaceId} is not in the catalog.`);
     const sameWorkspace = resolve(targetWorkspace.path) === resolve(sourceRecord.workspace.path);
 
     // The copy is made from the file.
@@ -1022,13 +1032,11 @@ export class SessionSupervisor {
     forcePersistPiSession(session.sessionManager);
     record.config = deriveSessionConfig(session.sessionManager);
     const sessionFile = record.sessionFile ?? session.sessionManager.getSessionFile();
-    if (sessionFile) {
-      record.sessionFile = sessionFile;
-      await this.catalogs.setSessionFile(record.ref, sessionFile);
-    }
+    if (sessionFile) record.sessionFile = sessionFile;
 
-    await this.endIfProjectIsGone(runtime, record.ref.workspaceId);
-    this.records.set(sessionKey(record.ref), record);
+    await this.addToProject(record.ref.workspaceId, runtime, () =>
+      this.records.set(sessionKey(record.ref), record),
+    );
     await this.bindSessionRuntimeOrDispose(record);
     this.reportLoadDiagnostics(record, runtime);
     await this.persistSnapshot(record);
@@ -2348,27 +2356,28 @@ export class SessionSupervisor {
       const runtime = await this.createAgentSessionRuntimeImpl(
         this.baseCreateOptions(workspace, opened, this.extensionFlagValuesForSession?.(sessionRef)),
       );
-      await this.endIfProjectIsGone(runtime, workspace.workspaceId);
-      const session = runtime.session;
+      return this.addToProject(workspace.workspaceId, runtime, () => {
+        const session = runtime.session;
 
-      const record =
-        existing ?? this.createRecord(workspaceToRef(workspace), runtime, sessionEntry.title);
-      record.runtime = runtime;
-      record.session = session;
-      record.sessionFile = sessionFile;
-      record.title = sessionEntry.title;
-      record.status = sessionEntry.status;
-      record.updatedAt = sessionEntry.updatedAt;
-      record.archivedAt = sessionEntry.archivedAt;
-      record.stoppedReplyId = sessionEntry.stoppedReplyId;
-      record.preview = sessionEntry.previewSnippet ?? undefined;
-      record.config = deriveSessionConfig(session.sessionManager);
-      record.closed = false;
-      // The app quits, so the lease goes back right after this.
-      if (this.leasesClosed) stopSaving(session.sessionManager);
-      else record.leasePath = leasePath;
-      this.records.set(key, record);
-      return { record, runtime };
+        const record =
+          existing ?? this.createRecord(workspaceToRef(workspace), runtime, sessionEntry.title);
+        record.runtime = runtime;
+        record.session = session;
+        record.sessionFile = sessionFile;
+        record.title = sessionEntry.title;
+        record.status = sessionEntry.status;
+        record.updatedAt = sessionEntry.updatedAt;
+        record.archivedAt = sessionEntry.archivedAt;
+        record.stoppedReplyId = sessionEntry.stoppedReplyId;
+        record.preview = sessionEntry.previewSnippet ?? undefined;
+        record.config = deriveSessionConfig(session.sessionManager);
+        record.closed = false;
+        // The app quits, so the lease goes back right after this.
+        if (this.leasesClosed) stopSaving(session.sessionManager);
+        else record.leasePath = leasePath;
+        this.records.set(key, record);
+        return { record, runtime };
+      });
     });
     this.syncLeaseHeartbeat();
     this.restoreMessages(record);

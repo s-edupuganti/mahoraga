@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { SessionManager, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
+import type { SessionRef, WorkspaceRef } from "@pi-gui/session-driver";
 import { pause, setUp, until } from "./fixtures/scripted-thread.mts";
 
 const PROJECT = "sent-workspace";
@@ -172,6 +174,7 @@ await test("a thread that is being made when its project is removed is not kept 
     pi.on("session_shutdown", () => void ends.push("told"));
   });
   const { workspaces } = await thread.driver().listWorkspaces();
+  const noted = t.mock.method(catalogsOf(thread.driver()), "setSessionFile");
   opening = pause(t);
   const made = assert.rejects(thread.driver().createSession(workspaces[0]!), /not in the catalog/);
   await opening.arrived;
@@ -181,7 +184,61 @@ await test("a thread that is being made when its project is removed is not kept 
   await made;
   assert.deepEqual(ends, ["told", "told"]);
   assert.deepEqual(await thread.listed(), []);
+  assert.equal(noted.mock.callCount(), 0);
 });
+
+type Thread = Awaited<ReturnType<typeof setUp>>;
+const fork = ({ driver }: Thread, project: WorkspaceRef, ref: SessionRef) =>
+  driver().forkSession(ref, { targetWorkspace: project, sourceMessageIndex: 0 });
+for (const [what, opening, open] of [
+  ["opened", 1, ({ open }) => open()],
+  ["made", 1, async ({ driver }, project) => driver().createSession(project)],
+  // A fork opens its source first.
+  ["opened for a fork", 1, fork],
+  ["forked", 2, fork],
+] satisfies [
+  string,
+  number,
+  (thread: Thread, project: WorkspaceRef, ref: SessionRef) => Promise<unknown>,
+][]) {
+  await test(`a project that is removed just when a thread of it was ${what} takes the thread with it`, async (t) => {
+    let opened = Infinity;
+    let isReady = false;
+    const extension: ExtensionFactory = () => void (isReady = ++opened === opening);
+    const thread = await setUp(t, extension);
+    await thread.send("First");
+    await until(() => thread.snapshot()?.status === "idle");
+    const ref = thread.snapshot()!.ref;
+    const file = await thread.file();
+    const project = (await thread.driver().listWorkspaces()).workspaces[0]!;
+    await thread.close();
+    const { workspaces } = catalogsOf(thread.driver());
+    const looking = pause(t);
+    const look = workspaces.getWorkspace.bind(workspaces);
+    workspaces.getWorkspace = async (id) => {
+      const found = await look(id);
+      if (isReady) {
+        isReady = false;
+        await looking.here();
+      }
+      return found;
+    };
+    opened = 0;
+    const done = open(thread, project, ref).catch(() => undefined);
+    await looking.arrived;
+    const removed = thread.driver().removeWorkspace(PROJECT);
+    await setTimeout(200);
+    looking.release();
+    await Promise.all([done, removed]);
+    assert.deepEqual(await thread.listed(), []);
+    assert.deepEqual((await thread.driver().listWorkspaces()).workspaces, []);
+    const folder = dirname(file);
+    assert.deepEqual(
+      readdirSync(folder).filter((name) => name.endsWith(".lease")),
+      [],
+    );
+  });
+}
 
 await test("a project that cannot be removed stays, and its thread goes on", async (t) => {
   const thread = await setUp(t);
