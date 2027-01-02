@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -58,7 +58,8 @@ export function pause(t: TestContext) {
 
 /** A thread with one answered message, whose file can be made impossible to write. */
 export async function setUp(t: TestContext, extension?: ExtensionFactory) {
-  const root = await mkdtemp(join(tmpdir(), "pi-gui-sent-message-"));
+  // By the name that a project is added with, so that it finds its threads.
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pi-gui-sent-message-")));
   const [agentDir, cwd] = [join(root, "agent"), join(root, "workspace")];
   await mkdir(agentDir);
   await mkdir(cwd);

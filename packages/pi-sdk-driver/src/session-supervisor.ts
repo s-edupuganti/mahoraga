@@ -304,7 +304,8 @@ interface ManagedSessionRecord {
   queueStepsPending: number;
   /** Starting one failed, or was stopped; what waits is for the person's next send or change. */
   queuedStartFailed: boolean;
-  closed: boolean;
+  /** One that is removed, with its project or its file, is not in the catalog any more. */
+  closed: false | "closed" | "removed";
   /** While its session ends, until the lease was given back. */
   ending: Promise<void> | undefined;
   listeners: Set<SessionEventListener>;
@@ -535,7 +536,7 @@ export class SessionSupervisor {
                     isInterrupted: (sessionId) =>
                       this.records.get(
                         sessionKey({ workspaceId: workspace.workspaceId, sessionId }),
-                      )?.closed ?? true,
+                      )?.closed !== false,
                   }),
                 },
               ]
@@ -663,17 +664,9 @@ export class SessionSupervisor {
         continue;
       }
 
-      await this.catalogs.sessions.deleteSession(session.sessionRef);
       const record = this.records.get(key);
-      if (!record) {
-        continue;
-      }
-
-      record.unsubscribeAgent?.();
-      record.unsubscribeAgent = undefined;
-      record.listeners.clear();
-      await this.disposeRecordRuntime(record);
-      this.records.delete(key);
+      if (record) await this.removeRecord(record);
+      await this.catalogs.sessions.deleteSession(session.sessionRef);
     }
 
     return {
@@ -727,23 +720,42 @@ export class SessionSupervisor {
 
   async removeWorkspace(workspaceId: WorkspaceId): Promise<void> {
     await this.runWorkspaceMutation(workspaceId, async () => {
-      const sessions = (await this.catalogs.sessions.listSessions(workspaceId)).sessions;
-      await this.catalogs.workspaces.deleteWorkspace(workspaceId);
-
-      for (const session of sessions) {
-        const key = sessionKey(session.sessionRef);
-        const record = this.records.get(key);
-        if (!record) {
-          continue;
-        }
-
-        record.unsubscribeAgent?.();
-        record.unsubscribeAgent = undefined;
-        record.listeners.clear();
-        await this.disposeRecordRuntime(record);
-        this.records.delete(key);
+      const records = () =>
+        [...this.records.values()].filter((record) => record.ref.workspaceId === workspaceId);
+      // From now on, because what is told meanwhile would be written behind the removal.
+      const before = records().map((record) => ({ record, closed: record.closed }));
+      for (const { record } of before) record.closed = "removed";
+      try {
+        await this.catalogs.workspaces.deleteWorkspace(workspaceId);
+      } catch (error) {
+        for (const { record, closed } of before) record.closed = closed;
+        throw error;
       }
+      for (const record of records()) await this.removeRecord(record);
     });
+  }
+
+  /**
+   * To be called right before a thread that was just opened gets its record. Only threads with one are
+   * ended with their project, and it can have been removed since the opening began. Throws then.
+   */
+  private async endIfProjectIsGone(
+    runtime: AgentSessionRuntime,
+    workspaceId: WorkspaceId,
+  ): Promise<void> {
+    if (await this.catalogs.workspaces.getWorkspace(workspaceId)) return;
+    await runtime.dispose();
+    throw new Error(`Workspace ${workspaceId} is not in the catalog.`);
+  }
+
+  /** Ends a thread that is not in the catalog any more, and nothing that waits in it lists it again. */
+  private async removeRecord(record: ManagedSessionRecord): Promise<void> {
+    record.closed = "removed";
+    record.unsubscribeAgent?.();
+    record.unsubscribeAgent = undefined;
+    record.listeners.clear();
+    await this.disposeRecordRuntime(record);
+    this.records.delete(sessionKey(record.ref));
   }
 
   async getTranscript(sessionRef: SessionRef): Promise<SessionTranscriptItem[]> {
@@ -877,6 +889,7 @@ export class SessionSupervisor {
       await this.catalogs.setSessionFile(record.ref, sessionFile);
     }
 
+    await this.endIfProjectIsGone(runtime, record.ref.workspaceId);
     this.records.set(sessionKey(record.ref), record);
     await this.bindSessionRuntimeOrDispose(record);
     this.reportLoadDiagnostics(record, runtime);
@@ -1002,6 +1015,7 @@ export class SessionSupervisor {
       await this.catalogs.setSessionFile(record.ref, sessionFile);
     }
 
+    await this.endIfProjectIsGone(runtime, record.ref.workspaceId);
     this.records.set(sessionKey(record.ref), record);
     await this.bindSessionRuntimeOrDispose(record);
     this.reportLoadDiagnostics(record, runtime);
@@ -2252,7 +2266,7 @@ export class SessionSupervisor {
       return;
     }
 
-    record.closed = true;
+    record.closed ||= "closed";
     record.runningRunId = undefined;
     record.status = "idle";
     this.clearExtensionUiState(record);
@@ -2294,10 +2308,6 @@ export class SessionSupervisor {
     key: string,
   ): Promise<ManagedSessionRecord> {
     const existing = this.records.get(key);
-    if (existing && existing.session && !existing.closed) {
-      return existing;
-    }
-
     // It gives the lease back at its end, and that would be the lease of the one that is opened here.
     await existing?.ending;
 
@@ -2306,11 +2316,13 @@ export class SessionSupervisor {
       throw new Error(`Session ${key} is not in the catalog.`);
     }
 
-    const workspace = await this.catalogs.workspaces.getWorkspace(sessionEntry.workspaceId);
+    // This waits while its project is being removed.
+    const workspace = await this.touchWorkspace(sessionEntry.workspaceId);
     if (!workspace) {
       throw new Error(`Workspace ${sessionEntry.workspaceId} is not in the catalog.`);
     }
-    await this.touchWorkspace(workspace.workspaceId);
+    // That can have failed, and then the thread goes on.
+    if (existing?.session && !existing.closed) return existing;
 
     const sessionFile =
       existing?.sessionFile ??
@@ -2332,6 +2344,7 @@ export class SessionSupervisor {
       runtime = await this.createAgentSessionRuntimeImpl(
         this.baseCreateOptions(workspace, opened, this.extensionFlagValuesForSession?.(sessionRef)),
       );
+      await this.endIfProjectIsGone(runtime, workspace.workspaceId);
     } catch (error) {
       await this.releaseLeasePath(leasePath);
       throw error;
@@ -3828,6 +3841,7 @@ export class SessionSupervisor {
   }
 
   private async persistSnapshot(record: ManagedSessionRecord): Promise<void> {
+    if (isRemoved(record)) return;
     const snapshot = buildSnapshot(record);
     await this.catalogs.sessions.upsertSession({
       sessionRef: snapshot.ref,
@@ -3839,7 +3853,7 @@ export class SessionSupervisor {
       ...(snapshot.preview !== undefined ? { previewSnippet: snapshot.preview } : {}),
       ...(record.sessionFile ? { sessionFilePath: record.sessionFile } : {}),
     });
-    if (record.sessionFile) {
+    if (record.sessionFile && !isRemoved(record)) {
       await this.catalogs.setSessionFile(record.ref, record.sessionFile);
     }
   }
@@ -3895,8 +3909,10 @@ export class SessionSupervisor {
     return listing.workspaces.length;
   }
 
-  private async touchWorkspace(workspaceId: WorkspaceId): Promise<void> {
-    await this.runWorkspaceMutation(workspaceId, () => this.touchWorkspaceNow(workspaceId));
+  private async touchWorkspace(
+    workspaceId: WorkspaceId,
+  ): ReturnType<SessionSupervisor["touchWorkspaceNow"]> {
+    return this.runWorkspaceMutation(workspaceId, () => this.touchWorkspaceNow(workspaceId));
   }
 
   private async touchWorkspaceNow(
@@ -4612,6 +4628,11 @@ function asTold(record: ManagedSessionRecord): ManagedSessionRecord {
 function isBeingContinued(record: ManagedSessionRecord): boolean {
   const manager = record.session?.sessionManager;
   return isRecordBusy(record) || (manager !== undefined && hasUnsavedEntries(manager));
+}
+
+/** Asked anew after each wait, for it can have been removed meanwhile. */
+function isRemoved(record: ManagedSessionRecord): boolean {
+  return record.closed === "removed";
 }
 
 /** A turn (or the steps before it), a compaction or an extension command is running. */
