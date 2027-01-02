@@ -1,7 +1,7 @@
 import { JsonCatalogStore } from "@pi-gui/catalogs/node";
 import { sessionKey } from "@pi-gui/session-driver";
 import type { ExtensionFlagValues, SessionSchemaInfo } from "@pi-gui/session-driver";
-import type { BrowserWindow } from "electron";
+import { powerMonitor, type BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -177,6 +177,7 @@ import {
   type ScheduledTaskOwner,
 } from "../scheduled-tasks/app-store-scheduled-tasks";
 import { earliestScheduledWakeAt } from "../scheduled-tasks/scheduled-task-schedule";
+import { scheduleTaskWake } from "../scheduled-tasks/scheduled-task-timer";
 import {
   readScheduledTasksFile,
   writeScheduledTasksFile,
@@ -312,8 +313,7 @@ export class DesktopAppStore {
   private persistenceReadiness: "pending" | "ready" | "blocked" = "pending";
   private orchestrationSupervisionTimer: NodeJS.Timeout | undefined;
   private scheduledOrchestrationSupervisionRunAt: string | undefined;
-  private scheduledTaskTimer: NodeJS.Timeout | undefined;
-  private scheduledTaskWakeAt: string | undefined;
+  private scheduledTaskTimer: ReturnType<typeof scheduleTaskWake> | undefined;
   private readonly extensionNoticeTimers = new Map<string, NodeJS.Timeout>();
   private readonly restoredSelectedSessionKeysAwaitingSelection = new Set<string>();
   private initPromise: Promise<void> | undefined;
@@ -922,39 +922,26 @@ export class DesktopAppStore {
   }
 
   private scheduleScheduledTasks(): void {
-    if (!this.scheduledTasksWritable) {
-      if (this.scheduledTaskTimer) {
-        clearTimeout(this.scheduledTaskTimer);
-        this.scheduledTaskTimer = undefined;
-      }
-      this.scheduledTaskWakeAt = undefined;
-      return;
-    }
     // A task whose run is still in flight re-arms the timer when that run settles.
-    const nextRunAt = earliestScheduledWakeAt(
-      this.state.scheduledTasks.filter((task) => !isScheduledTaskInFlight(task.id)),
-    );
-    if (nextRunAt && nextRunAt === this.scheduledTaskWakeAt && this.scheduledTaskTimer) {
-      return;
-    }
-    if (this.scheduledTaskTimer) {
-      clearTimeout(this.scheduledTaskTimer);
+    const nextRunAt =
+      this.scheduledTasksWritable && !this.runsAreStopped
+        ? earliestScheduledWakeAt(
+            this.state.scheduledTasks.filter((task) => !isScheduledTaskInFlight(task.id)),
+          )
+        : undefined;
+    if (nextRunAt === this.scheduledTaskTimer?.at) return;
+    this.scheduledTaskTimer?.cancel();
+    this.scheduledTaskTimer = undefined;
+    if (!nextRunAt) return;
+
+    this.scheduledTaskTimer = scheduleTaskWake(nextRunAt, powerMonitor, () => {
       this.scheduledTaskTimer = undefined;
-    }
-    this.scheduledTaskWakeAt = nextRunAt;
-    if (!nextRunAt) {
-      return;
-    }
-    const delayMs = Math.min(Math.max(0, Date.parse(nextRunAt) - Date.now()), 2_147_483_647);
-    this.scheduledTaskTimer = setTimeout(() => {
-      this.scheduledTaskTimer = undefined;
-      this.scheduledTaskWakeAt = undefined;
+      if (this.runsAreStopped) return;
       void this.fireDueScheduledTasks().catch((error: unknown) => {
         console.error("[app-store] fireDueScheduledTasks failed", error);
         this.scheduleScheduledTasks();
       });
-    }, delayMs);
-    this.scheduledTaskTimer.unref?.();
+    });
   }
 
   private async persistScheduledTasks(): Promise<void> {
