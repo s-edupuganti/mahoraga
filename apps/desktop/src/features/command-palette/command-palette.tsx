@@ -53,6 +53,8 @@ export interface PaletteSelection {
   readonly scope: string;
   readonly id: string | undefined;
   readonly index: number;
+  /** Signed movement queued while results settle; wraps once the new list arrives. */
+  readonly wrap?: boolean;
 }
 
 /** Keeps the chosen item by id as the list changes; falls back to the nearest row if it left. */
@@ -72,6 +74,9 @@ export function resolvePalettePosition(
     if (found >= 0) {
       return found;
     }
+  }
+  if (selection.wrap) {
+    return ((selection.index % items.length) + items.length) % items.length;
   }
   return Math.max(0, Math.min(selection.index, items.length - 1));
 }
@@ -127,7 +132,10 @@ export function CommandPalette<F extends string>({
     const nextId = active?.id;
     const nextIndex = activePosition < 0 ? 0 : activePosition;
     setSelection((current) =>
-      current.scope === scopeKey && current.id === nextId && current.index === nextIndex
+      current.scope === scopeKey &&
+      current.id === nextId &&
+      current.index === nextIndex &&
+      !current.wrap
         ? current
         : { scope: scopeKey, id: nextId, index: nextIndex },
     );
@@ -166,11 +174,14 @@ export function CommandPalette<F extends string>({
       case "ArrowDown":
       case "ArrowUp": {
         event.preventDefault();
+        if (enterQueued) {
+          return;
+        }
         const step = event.key === "ArrowDown" ? 1 : -1;
         if (settling) {
           setSelection((current) => {
-            const from = current.scope === scopeKey ? current.index : 0;
-            return { scope: scopeKey, id: undefined, index: Math.max(0, from + step) };
+            const from = current.scope === scopeKey && current.wrap ? current.index : 0;
+            return { scope: scopeKey, id: undefined, index: from + step, wrap: true };
           });
           return;
         }
@@ -321,6 +332,9 @@ export function CommandPalette<F extends string>({
                             return;
                           }
                           lastPointerRef.current = { x: event.clientX, y: event.clientY };
+                          if (settling || enterQueued) {
+                            return;
+                          }
                           if (!selected) {
                             setSelection({ scope: scopeKey, id: item.id, index });
                           }

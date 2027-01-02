@@ -401,6 +401,71 @@ test("the row chosen in the command window stays chosen when the list changes un
     await expect(
       window.getByTestId("file-workbench").locator(".file-editor__tab--active"),
     ).toContainText("beta-notes.md");
+
+    // ArrowUp + Enter while file ranking is still settling wraps to the last match.
+    await openPalette(window, "P");
+    const sawSettlingUp = await window.evaluate(() => {
+      const input = document.querySelector<HTMLInputElement>(
+        '[data-testid="command-palette-input"]',
+      );
+      const list = document.querySelector('[role="listbox"]');
+      if (!input || !list) {
+        return false;
+      }
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setValue?.call(input, "notes");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      const stillSettling = !list.textContent?.includes("0-notes.md");
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+      );
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      return stillSettling;
+    });
+    expect(sawSettlingUp).toBe(true);
+    await expect(palette(window)).toHaveCount(0);
+    await expect(
+      window.getByTestId("file-workbench").locator(".file-editor__tab--active"),
+    ).toContainText("alpha-notes.md");
+
+    // Hovering an old row after Enter while results settle must not redirect the queued Enter.
+    await openPalette(window, "P");
+    const sawSettlingHover = await window.evaluate(() => {
+      const input = document.querySelector<HTMLInputElement>(
+        '[data-testid="command-palette-input"]',
+      );
+      const list = document.querySelector('[role="listbox"]');
+      if (!input || !list) {
+        return false;
+      }
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setValue?.call(input, "notes");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      const stillSettling = !list.textContent?.includes("0-notes.md");
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      const staleRow = list.querySelector<HTMLElement>('[role="option"][aria-selected="false"]');
+      if (!staleRow || staleRow.textContent?.includes("0-notes.md")) {
+        return false;
+      }
+      const rect = staleRow.getBoundingClientRect();
+      staleRow.dispatchEvent(
+        new MouseEvent("mousemove", {
+          bubbles: true,
+          clientX: rect.left + rect.width / 2 + 13,
+          clientY: rect.top + rect.height / 2 + 7,
+        }),
+      );
+      return stillSettling;
+    });
+    expect(sawSettlingHover).toBe(true);
+    await expect(palette(window)).toHaveCount(0);
+    await expect(
+      window.getByTestId("file-workbench").locator(".file-editor__tab--active"),
+    ).toContainText("0-notes.md");
   } finally {
     await harness.close();
   }
