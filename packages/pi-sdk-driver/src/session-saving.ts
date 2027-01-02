@@ -225,9 +225,9 @@ export function markClosed(manager: SessionManager): void {
 }
 
 /** The last try for a thread that is closed. What still cannot be saved is lost. */
-export function closeSaving(manager: SessionManager): void {
+export function closeSaving(manager: SessionManager): boolean {
   markClosed(manager);
-  saveLast(manager);
+  return saveLast(manager);
 }
 
 /** The same, and nothing of this session is saved any more, whatever still goes on in it. */
@@ -242,14 +242,28 @@ export function giveUpSaving(manager: SessionManager): void {
   stopSaving(manager);
 }
 
-function saveLast(manager: SessionManager): void {
+/**
+ * The same while the app quits. What could not be saved still gets its last try when the process
+ * ends, for that one notices when anybody else had the thread in between.
+ */
+export function stopSavingAtQuit(manager: SessionManager): void {
   const waiting = unsaved.get(manager);
-  if (!waiting) return;
+  const isSaved = closeSaving(manager);
+  stopSaving(manager);
+  if (waiting && !isSaved) unsaved.set(manager, waiting);
+}
+
+/** Answers whether nothing waits any more. */
+function saveLast(manager: SessionManager): boolean {
+  const waiting = unsaved.get(manager);
+  if (!waiting) return true;
   unsaved.delete(manager);
   try {
     waiting.save(true);
+    return true;
   } catch (error) {
     console.warn("[pi-sdk-driver] the end of a session was not saved:", error);
+    return false;
   }
 }
 

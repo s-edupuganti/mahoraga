@@ -5,7 +5,16 @@ import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
 import { screenRowWords } from "../../contracts/screen-words";
 import { undoMarkOf } from "../../contracts/undo-mark";
 import { createMahoragaExtension } from "../../electron/mahoraga/extension";
-import { CALCULATOR, CALCULATOR_CLEARED, CALCULATOR_READ } from "./screen-driver-results";
+import {
+  CALCULATOR,
+  CALCULATOR_CLEARED,
+  CALCULATOR_READ,
+  CHROME_READ,
+  CHROME_WINDOWS,
+  SHEET_READ,
+  SHEET_WINDOWS,
+  SINCE_READ,
+} from "./screen-driver-results";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -187,12 +196,13 @@ test("a reply too long to save leaves its step unclaimed and the others whole", 
   expect(JSON.stringify(details).length).toBeLessThan(33 * 1024);
 });
 
+const builtIn = (tool: string, input: object, reply: readonly string[]): InnerStep => ({
+  tool: builtInScreenToolName(tool),
+  input: { ...CALCULATOR, ...input },
+  reply,
+});
+
 test("a built-in step keeps what its row reads, and one too long to save is left out whole", async () => {
-  const builtIn = (tool: string, input: object, reply: readonly string[]): InnerStep => ({
-    tool: builtInScreenToolName(tool),
-    input: { ...CALCULATOR, ...input },
-    reply,
-  });
   const click = (more = "") =>
     builtIn("click", { element_token: "s00000001:15" }, [
       `Sent, effect not verified: performed AXPress on element [15] AXButton "" in window 102987 of pid 64873, in the background.${more}`,
@@ -210,6 +220,7 @@ test("a built-in step keeps what its row reads, and one too long to save is left
   expect(details).toEqual({
     calls: [],
     nestedOutputs: {
+      "1": { content: [{ type: "text", text: '- [0] AXWindow "Calculator"' }] },
       "2": { content: [{ type: "text", text: click().reply?.[0] }], details: one },
       "4": { details: one },
       "5": { content: [{ type: "text", text: click().reply?.[0] }], details: one },
@@ -221,7 +232,80 @@ test("a built-in step keeps what its row reads, and one too long to save is left
   });
   expect(live[2]?.[0]).toBe("Clicked the button “1”");
   expect(reopened[2]?.[0]).toBe("Screen step: click an element");
-  for (const index of [1, 3, 4, 5]) expect(reopened[index]).toEqual(live[index]);
+  for (const index of [0, 1, 3, 4, 5]) expect(reopened[index]).toEqual(live[index]);
+});
+
+test("a look of a built-in step keeps only the name that its row reads", async () => {
+  const listing = `\n  - [1] AXStaticText = "${"x".repeat(40_000)}"`;
+  const read = (title: string) => `window_id=1 pid=1\n\n- [0] AXWindow "${title}" [id=main]`;
+  const long = "“é”".repeat(20_000);
+  const look = (reply: string, input = {}) => builtIn("get_window_state", input, [reply]);
+  const list = (reply: string, input = {}) => builtIn("list_windows", input, [reply]);
+  const { live, reopened, details } = await runScript([
+    look(CALCULATOR_READ + listing),
+    { ...look(CHROME_READ), picture: true },
+    look(SHEET_READ),
+    look(read(long)),
+    look(read("")),
+    look(SINCE_READ, { since: "s00000002" }),
+    look(`since=s1; full read follows.\n${CHROME_READ}`, { since: "s1" }),
+    list(CHROME_WINDOWS),
+    list(SHEET_WINDOWS + listing),
+    list("Found 1 window(s).\n- Notes (pid 7) (no title) [window_id: 9] 1x1+0+0"),
+    list(CHROME_WINDOWS, { pid: undefined }),
+    list("Found 0 window(s)."),
+    builtIn("list_apps", {}, [`Found 1 app(s).${listing}`]),
+    { ...look("the window is gone"), isError: true },
+    { ...look(userSaidNoReason("screen")), isError: true },
+  ]);
+  const name = `${long.slice(0, 79)}…`;
+  expect(live.map(([words]) => words)).toEqual([
+    "Looked at “Calculator”",
+    "Looked at “Freefall lab - Google Chrome”",
+    "Looked at “save”",
+    `Looked at “${name.replace(/[“”]/g, '"')}”`,
+    "Looked at a window",
+    "Looked at a window",
+    "Looked at a window",
+    "Listed the windows of “Google Chrome”",
+    "Listed the windows of “TextEdit”",
+    "Listed the windows of “Notes”",
+    "Listed the open windows",
+    "Listed the open windows",
+    "Listed the apps",
+    "Failed: look at a window",
+    "Not done: look at a window",
+  ]);
+  expect(reopened).toEqual(live);
+  const kept = (text: string) => ({ content: [{ type: "text", text }] });
+  expect(details).toEqual({
+    calls: [],
+    nestedOutputs: {
+      "1": kept('- [0] AXWindow "Calculator"'),
+      "2": kept('- [0] AXWindow "Freefall lab - Google Chrome"'),
+      "3": kept("- [0] AXSheet (save)"),
+      "4": kept(`- [0] AXWindow "${name}"`),
+      "8": kept('- Google Chrome (pid 1663) "Freefall lab" [window_id: 240]'),
+      "9": kept('- TextEdit (pid 1754) "Untitled 3" [window_id: 718]'),
+      "10": kept("- Notes (pid 7) (no title) [window_id: 9]"),
+    },
+  });
+  expect(JSON.stringify(details).length).toBeLessThan(1_000);
+});
+
+test("the looks of a long script do not crowd out what its clicks keep", async () => {
+  const click = builtIn("click", { element_token: "s00000001:15" }, [
+    'Sent, effect not verified: performed AXPress on element [15] AXButton "" in window 102987 of pid 64873, in the background.',
+  ]);
+  const pairs = Array.from({ length: 125 }, () => [
+    builtIn("get_window_state", {}, [CALCULATOR_READ]),
+    click,
+  ]);
+  const { live, reopened, details } = await runScript(pairs.flat());
+  const clicks = (rows: readonly unknown[]) => rows.filter((_, index) => index % 2 === 1);
+  expect(clicks(reopened)).toEqual(clicks(live));
+  expect(reopened[0]).toEqual(live[0]);
+  expect(JSON.stringify(details).length).toBeLessThan(33 * 1024);
 });
 
 test("two scripts running together keep their own steps", async () => {

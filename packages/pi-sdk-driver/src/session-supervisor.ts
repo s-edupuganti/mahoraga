@@ -76,13 +76,13 @@ import {
   type KeptMessages,
 } from "./session-queue-file.js";
 import {
-  closeSaving,
   giveUpSaving,
   hasUnsavedEntries,
   isFileDeleted,
   markClosed,
   saveUnsavedEntries,
   stopSaving,
+  stopSavingAtQuit,
   type SessionHolder,
 } from "./session-saving.js";
 import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
@@ -314,6 +314,11 @@ interface ManagedSessionRecord {
   eventsWaiting: number;
   /** What the thread did by the newest news that was told (see asTold). */
   told: Pick<ManagedSessionRecord, "status" | "runningRunId"> | undefined;
+  /** Counts the changes to what waits (see setWaiting). */
+  waitingChanges: number;
+  /** What was told to wait by the newest news of that, and after how many changes. */
+  toldWaiting:
+    { readonly changes: number; readonly messages: SessionSnapshot["queuedMessages"] } | undefined;
   unsubscribeAgent: (() => void) | undefined;
   pendingHostUiRequests: Map<
     string,
@@ -422,7 +427,10 @@ export class SessionSupervisor {
   private readonly readMachineId: () => Promise<string | undefined>;
   private leaseIdentity: Promise<LeaseIdentity> | undefined;
   private readonly heldLeasePaths = new Set<string>();
-  private readonly leaseWork = new Set<Promise<unknown>>();
+  /** The last of it for each lease. */
+  private readonly leaseWork = new Map<string, Promise<unknown>>();
+  /** One for each that is opening a file right now, or going to it. */
+  private readonly leaseUses = new Set<{ readonly leasePath: string }>();
   private leasesClosed = false;
   private sendsNoMore = false;
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
@@ -744,7 +752,11 @@ export class SessionSupervisor {
     workspaceId: WorkspaceId,
   ): Promise<void> {
     if (await this.catalogs.workspaces.getWorkspace(workspaceId)) return;
-    await runtime.dispose();
+    try {
+      await runtime.dispose();
+    } finally {
+      stopSaving(runtime.session.sessionManager);
+    }
     throw new Error(`Workspace ${workspaceId} is not in the catalog.`);
   }
 
@@ -1073,13 +1085,7 @@ export class SessionSupervisor {
   async openSession(sessionRef: SessionRef): Promise<SessionSnapshot> {
     const record = await this.ensureRecord(sessionRef);
     await this.touchWorkspace(record.workspace.workspaceId);
-    const snapshot = buildSnapshot(record);
-    await this.emit(record, {
-      type: "sessionOpened",
-      sessionRef: record.ref,
-      timestamp: nowIso(),
-      snapshot,
-    });
+    // No news: whoever listens by now began while it was opening, and was told then what it does.
     return buildSnapshot(asTold(record));
   }
 
@@ -1222,6 +1228,7 @@ export class SessionSupervisor {
   /** Every change to what waits goes through here, so that it is kept beside the thread. */
   private setWaiting(record: ManagedSessionRecord, waiting: readonly SessionQueuedMessage[]): void {
     record.queuedMessages = waiting;
+    record.waitingChanges += 1;
     this.keepOrTell(record);
   }
 
@@ -1726,7 +1733,7 @@ export class SessionSupervisor {
       }
     } catch (error) {
       // The session that is open goes on, with what began in it meanwhile.
-      closeSaving(opened);
+      stopSaving(opened);
       await runtime.dispose();
       throw error;
     }
@@ -1734,7 +1741,7 @@ export class SessionSupervisor {
     this.resetExtensionUi(record);
     record.unsubscribeAgent?.();
     record.unsubscribeAgent = undefined;
-    closeSaving(session.sessionManager);
+    stopSaving(session.sessionManager);
     record.runtime = runtime;
     record.session = next;
     hasOpened();
@@ -2335,38 +2342,34 @@ export class SessionSupervisor {
     // Claim the lease before opening a writable runtime. A live foreign holder
     // or a lease we cannot write both refuse the reopen, so two pi-gui
     // processes never write the same file.
-    const leasePath = await this.claimSessionLease(sessionFile);
-
-    let runtime: AgentSessionRuntime;
-    try {
+    const { record, runtime } = await this.withLease(sessionFile, async (leasePath) => {
       const self = await this.getLeaseIdentity();
       const opened = await openHeldSession(sessionFile, sessionRef.sessionId, self);
-      runtime = await this.createAgentSessionRuntimeImpl(
+      const runtime = await this.createAgentSessionRuntimeImpl(
         this.baseCreateOptions(workspace, opened, this.extensionFlagValuesForSession?.(sessionRef)),
       );
       await this.endIfProjectIsGone(runtime, workspace.workspaceId);
-    } catch (error) {
-      await this.releaseLeasePath(leasePath);
-      throw error;
-    }
-    const session = runtime.session;
+      const session = runtime.session;
 
-    const record =
-      existing ?? this.createRecord(workspaceToRef(workspace), runtime, sessionEntry.title);
-    record.runtime = runtime;
-    record.session = session;
-    record.sessionFile = sessionFile;
-    record.title = sessionEntry.title;
-    record.status = sessionEntry.status;
-    record.updatedAt = sessionEntry.updatedAt;
-    record.archivedAt = sessionEntry.archivedAt;
-    record.stoppedReplyId = sessionEntry.stoppedReplyId;
-    record.preview = sessionEntry.previewSnippet ?? undefined;
-    record.config = deriveSessionConfig(session.sessionManager);
-    record.closed = false;
-    record.leasePath = leasePath;
-
-    this.records.set(key, record);
+      const record =
+        existing ?? this.createRecord(workspaceToRef(workspace), runtime, sessionEntry.title);
+      record.runtime = runtime;
+      record.session = session;
+      record.sessionFile = sessionFile;
+      record.title = sessionEntry.title;
+      record.status = sessionEntry.status;
+      record.updatedAt = sessionEntry.updatedAt;
+      record.archivedAt = sessionEntry.archivedAt;
+      record.stoppedReplyId = sessionEntry.stoppedReplyId;
+      record.preview = sessionEntry.previewSnippet ?? undefined;
+      record.config = deriveSessionConfig(session.sessionManager);
+      record.closed = false;
+      // The app quits, so the lease goes back right after this.
+      if (this.leasesClosed) stopSaving(session.sessionManager);
+      else record.leasePath = leasePath;
+      this.records.set(key, record);
+      return { record, runtime };
+    });
     this.syncLeaseHeartbeat();
     this.restoreMessages(record);
     await this.bindSessionRuntimeOrDispose(record);
@@ -2424,6 +2427,8 @@ export class SessionSupervisor {
       eventQueue: Promise.resolve(),
       eventsWaiting: 0,
       told: undefined,
+      waitingChanges: 0,
+      toldWaiting: undefined,
       unsubscribeAgent: undefined,
       pendingHostUiRequests: new Map(),
       extensionUiState: createEmptyExtensionUiState(),
@@ -2552,41 +2557,72 @@ export class SessionSupervisor {
     };
   }
 
-  /** Claim the lease for `sessionFile` or throw. Returns the lease path now held. */
+  /**
+   * Claims the lease for `sessionFile` or throws. It is held while `run` goes on, whoever else of
+   * ours gives it back meanwhile, and after that if a thread has it.
+   */
+  private async withLease<T>(
+    sessionFile: string,
+    run: (leasePath: string) => T | Promise<T>,
+  ): Promise<T> {
+    const use = { leasePath: sessionLeasePath(sessionFile) };
+    this.leaseUses.add(use);
+    try {
+      return await run(await this.claimSessionLease(sessionFile));
+    } finally {
+      this.leaseUses.delete(use);
+      await this.releaseLeasePath(use.leasePath);
+    }
+  }
+
   private async claimSessionLease(sessionFile: string): Promise<string> {
     if (this.leasesClosed) {
       throw new Error(`Cannot open session file ${sessionFile}: the app is quitting.`);
     }
-    return this.trackLeaseWork(async () => {
-      const leasePath = sessionLeasePath(sessionFile);
+    const leasePath = sessionLeasePath(sessionFile);
+    await this.trackLeaseWork(leasePath, async () => {
       const staleness = await this.leaseStaleness();
       const result = await acquireLeaseFile(leasePath, staleness);
       if (result.status === "held") {
         throw new SessionLeasedError(sessionFile, result.holder, staleness.self);
       }
       this.heldLeasePaths.add(leasePath);
-      return leasePath;
     });
+    return leasePath;
   }
 
-  private async trackLeaseWork<T>(run: () => Promise<T>): Promise<T> {
-    const work = run();
-    this.leaseWork.add(work);
+  /** One after the other for each lease, so that giving it back never removes one just claimed. */
+  private async trackLeaseWork(leasePath: string, run: () => Promise<void>): Promise<void> {
+    const before = this.leaseWork.get(leasePath);
+    const work = before ? before.then(run, run) : run();
+    this.leaseWork.set(leasePath, work);
     try {
-      return await work;
+      await work;
     } finally {
-      this.leaseWork.delete(work);
+      if (this.leaseWork.get(leasePath) === work) this.leaseWork.delete(leasePath);
     }
   }
 
+  /**
+   * For quitting. What is open saves nothing any more, and is given back. What still ends gives its
+   * own lease back once that is over. If the app is gone before, that lease just stays behind, and
+   * nobody takes it for that of a process that runs.
+   */
   async releaseSessionLeases(): Promise<void> {
     this.leasesClosed = true;
-    await Promise.allSettled(this.leaseWork);
+    await Promise.allSettled(this.leaseWork.values());
+    const ending: Promise<void>[] = [];
     for (const record of this.records.values()) {
+      if (record.ending) {
+        ending.push(record.ending);
+        continue;
+      }
+      if (record.session) stopSavingAtQuit(record.session.sessionManager);
       record.leasePath = undefined;
     }
     this.syncLeaseHeartbeat();
     await Promise.all([...this.heldLeasePaths].map((path) => this.releaseLeasePath(path)));
+    await Promise.all(ending);
   }
 
   /**
@@ -2608,7 +2644,10 @@ export class SessionSupervisor {
       await this.releaseSessionLease(record);
     }
     try {
-      record.leasePath = await this.claimSessionLease(sessionFile);
+      await this.withLease(sessionFile, (leasePath) => {
+        // Quitting has given back what there was, and this one goes back as well.
+        if (!this.leasesClosed) record.leasePath = leasePath;
+      });
       this.syncLeaseHeartbeat();
     } catch (error) {
       console.warn(
@@ -2628,12 +2667,16 @@ export class SessionSupervisor {
     await this.releaseLeasePath(leasePath);
   }
 
+  /** Gives a lease back, unless something else of ours still needs it. */
   private async releaseLeasePath(leasePath: string): Promise<void> {
-    this.heldLeasePaths.delete(leasePath);
+    const needsIt = (one: { readonly leasePath?: string | undefined }) =>
+      one.leasePath === leasePath;
     try {
-      await this.trackLeaseWork(async () =>
-        releaseLeaseFile(leasePath, await this.getLeaseIdentity()),
-      );
+      await this.trackLeaseWork(leasePath, async () => {
+        if ([...this.leaseUses, ...this.records.values()].some(needsIt)) return;
+        if (!this.heldLeasePaths.delete(leasePath)) return;
+        await releaseLeaseFile(leasePath, await this.getLeaseIdentity());
+      });
     } catch (error) {
       console.warn(`[pi-sdk-driver] failed to release session lease ${leasePath}:`, error);
     }
@@ -2755,7 +2798,12 @@ export class SessionSupervisor {
       this.records.set(nextKey, record);
     }
 
-    if (record.session && record.session !== session) closeSaving(record.session.sessionManager);
+    const { sessionManager } = session;
+    const left = record.session?.sessionManager;
+    // Its lease is given back after this.
+    if (left && left !== sessionManager) stopSaving(left);
+    // One that comes up only now has no lease any more, or will have none.
+    if (this.leasesClosed) stopSaving(sessionManager);
     record.session = session;
     // The old session's agent_settled will not reach this record any more.
     record.runAwaitingSettle = session.isStreaming;
@@ -2853,23 +2901,12 @@ export class SessionSupervisor {
         // switchSession adopts an arbitrary existing JSONL. Claim it before the
         // runtime opens it, mirroring the reopen path, so this seam can't fork
         // a session another process holds. The rebind then moves our lease.
-        const claimedPath = await this.claimSessionLease(sessionPath);
-        const releaseUnusedClaim = async () => {
-          if (record.leasePath !== claimedPath) {
-            await this.releaseLeasePath(claimedPath);
-          }
-        };
-        let cancelled: boolean;
-        try {
-          await prepareHeldFile(sessionPath, await this.getLeaseIdentity());
-          ({ cancelled } = await this.requireRuntime(record).switchSession(sessionPath, options));
-        } catch (error) {
-          await releaseUnusedClaim();
-          throw error;
-        }
-        if (cancelled) {
-          await releaseUnusedClaim();
-        }
+        // It can be open here as well, and then that one and this share the lease until one is left.
+        const file = resolve(sessionPath);
+        const { cancelled } = await this.withLease(file, async () => {
+          await prepareHeldFile(file, await this.getLeaseIdentity());
+          return this.requireRuntime(record).switchSession(file, options);
+        });
         await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
         return { cancelled };
       },
@@ -3365,6 +3402,7 @@ export class SessionSupervisor {
       return;
     }
 
+    const { waitingChanges } = record;
     record.eventsWaiting += 1;
     record.eventQueue = chainRecoveringEventQueue(
       record.eventQueue,
@@ -3374,7 +3412,7 @@ export class SessionSupervisor {
             await this.tryPersistSnapshot(record);
           }
           for (const event of events) {
-            await this.deliver(record, event);
+            await this.deliver(record, event, waitingChanges);
           }
         } finally {
           record.eventsWaiting -= 1;
@@ -3814,10 +3852,24 @@ export class SessionSupervisor {
     }
   }
 
-  private async deliver(record: ManagedSessionRecord, event: SessionDriverEvent): Promise<void> {
+  /** News that had to wait can be older than what was told of the waiting messages meanwhile. */
+  private async deliver(
+    record: ManagedSessionRecord,
+    news: SessionDriverEvent,
+    waitingChanges = record.waitingChanges,
+  ): Promise<void> {
+    let event = news;
     if ("snapshot" in event) {
       const { status, runningRunId } = event.snapshot;
       record.told = { status, runningRunId };
+      const { queuedMessages: messages, ...snapshot } = event.snapshot;
+      const { toldWaiting } = record;
+      if (toldWaiting && waitingChanges < toldWaiting.changes) {
+        const now = toldWaiting.messages && { queuedMessages: toldWaiting.messages };
+        event = { ...event, snapshot: { ...snapshot, ...now } };
+      } else {
+        record.toldWaiting = { changes: waitingChanges, messages };
+      }
     }
     for (const listener of [...record.listeners]) {
       try {

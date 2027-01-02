@@ -6,6 +6,7 @@ The primary product flow is to send a prompt, watch an assistant response grow, 
 
 - `conversation-send`: create a real thread by filling New thread prompt and clicking Start thread.
 - `conversation-stream`: observe at least two increasing assistant text lengths while the thread shows running.
+- `conversation-while-opening`: send in a thread whose extensions are still starting. The answer shows as it arrives, once, also after going to another thread and back and after a restart (core `thread-still-opening.spec.ts`).
 - `conversation-complete`: observe the final assistant marker and the running indicator clearing without an error.
 - `conversation-tool`: execute a real tool, inspect its output, and corroborate a file written in the scratch workspace.
 - `conversation-stop`: send a follow-up that starts a bounded shell tool, click Stop run while it is executing, and verify cancellation before its completion file can be written.
