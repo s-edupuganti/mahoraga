@@ -31,6 +31,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
   const activeTerminalIdRef = useRef("");
   const mountedRef = useRef(false);
   const lastSizeRef = useRef<TerminalSize>({ cols: 80, rows: 24 });
+  const lastSizedTerminalIdRef = useRef("");
   const [panel, setPanel] = useState<TerminalPanelSnapshot | null>(null);
   const [error, setError] = useState<string>("");
   const activeTheme = useActiveTheme();
@@ -128,10 +129,16 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     }
     fitAddon.fit();
     const nextSize = { cols: terminal.cols, rows: terminal.rows };
-    if (nextSize.cols === lastSizeRef.current.cols && nextSize.rows === lastSizeRef.current.rows) {
+    // The panel may have changed size while another tab was shown, which told only that one.
+    if (
+      terminalId === lastSizedTerminalIdRef.current &&
+      nextSize.cols === lastSizeRef.current.cols &&
+      nextSize.rows === lastSizeRef.current.rows
+    ) {
       return;
     }
     lastSizeRef.current = nextSize;
+    lastSizedTerminalIdRef.current = terminalId;
     void api.resizeTerminal(terminalId, nextSize).catch((error: unknown) => {
       setError(error instanceof Error ? error.message : String(error));
     });

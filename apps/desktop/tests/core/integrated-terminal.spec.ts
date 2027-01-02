@@ -305,6 +305,60 @@ test("showing a terminal again does not carry out its old output again", async (
   }
 });
 
+test("a terminal tab learns the size that the panel got while another tab was shown", async () => {
+  test.setTimeout(90_000);
+  const userDataDir = await makeUserDataDir();
+  const workspacePath = await makeWorkspace("terminal-size");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+  });
+
+  try {
+    const window = await harness.firstWindow();
+    await waitForWorkspaceByPath(window, workspacePath);
+    await createNamedThread(window, "Terminal size");
+    await selectSidePanel(window, "Terminal");
+    const terminal = window.getByTestId("integrated-terminal");
+    const tabs = window.getByTestId("terminal-tab");
+    /** Asks the shell in the shown tab, which may not have been told yet. */
+    const expectSize = async (matches: (size: string) => boolean) => {
+      let size = "";
+      await expect(async () => {
+        await terminal.locator(".xterm").click();
+        await window.keyboard.type("stty size > size.txt");
+        await window.keyboard.press("Enter");
+        await expect
+          .poll(async () => {
+            size = await readFile(join(workspacePath, "size.txt"), "utf8").catch(() => "");
+            return matches(size);
+          })
+          .toBe(true);
+      }).toPass({ timeout: 20_000 });
+      await rm(join(workspacePath, "size.txt"));
+      return size;
+    };
+
+    const first = await expectSize((size) => /^\d+ \d+\n$/.test(size) && size !== "24 80\n");
+    await window.getByLabel("New terminal").click();
+    await expect(tabs).toHaveCount(2);
+    await harness.electronApp.evaluate(({ BrowserWindow }) => {
+      const [shown] = BrowserWindow.getAllWindows();
+      const [width = 0, height = 0] = shown?.getSize() ?? [];
+      shown?.setSize(width, height - 120);
+    });
+    const second = await expectSize((size) => /^\d+ \d+\n$/.test(size) && size !== first);
+
+    await tabs.first().click();
+    await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
+    await expectSize((size) => size === second);
+  } finally {
+    await harness.close();
+    await rm(userDataDir, { recursive: true, force: true });
+    await rm(dirname(workspacePath), { recursive: true, force: true });
+  }
+});
+
 function countOccurrences(value: string, needle: string): number {
   let count = 0;
   let index = value.indexOf(needle);
