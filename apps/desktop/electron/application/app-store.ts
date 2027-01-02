@@ -1282,6 +1282,9 @@ export class DesktopAppStore {
     textInput: string,
     options?: SubmitOptions,
   ): Promise<SubmittedState> {
+    // To write in it is to have chosen it.
+    if (sessionRef)
+      this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(sessionRef));
     return this.conversationOwner.submitComposer(sessionRef, textInput, options);
   }
 
@@ -1775,6 +1778,7 @@ export class DesktopAppStore {
     provider: string,
     modelId: string,
   ): Promise<DesktopAppState> {
+    this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(toSessionRef(target)));
     return this.conversationOwner.resendWithModel(target, provider, modelId);
   }
 
@@ -3748,6 +3752,7 @@ export class DesktopAppStore {
     const deferPublish = this.streamingUiPublisher.shouldDefer(event);
     try {
       const knownSession = this.sessionFromState(event.sessionRef);
+      const wasUnread = this.isUnreadSinceStart(event.sessionRef);
       const shouldFollowSessionMutation =
         subscriptionKey !== key && this.currentSelectedSessionKey() === subscriptionKey;
       let refreshedFollowedSession = false;
@@ -3896,7 +3901,7 @@ export class DesktopAppStore {
       if (event.type === "toolFinished") {
         await this.orchestrationOwner.handleOrchestrationThreadToolResult(event);
       }
-      this.markSessionViewedIfShown(event.sessionRef);
+      if (!wasUnread) this.markSessionViewedIfShown(event.sessionRef);
       this.state = this.syncDerivedSessionState(this.state, event.sessionRef);
       // Defer derived orchestration work as well as IPC. Otherwise token events
       // still rescan parent evidence before the publisher coalesces them.
@@ -4847,6 +4852,14 @@ export class DesktopAppStore {
       isSessionShownNow(this.state, sessionRef, this.isSessionShown) &&
       this.markSessionViewed(sessionRef)
     );
+  }
+
+  /** It was only restored at the start, and what was unread in it then waits for a person. */
+  private isUnreadSinceStart(sessionRef: SessionRef): boolean {
+    const key = sessionKey(sessionRef);
+    if (!this.restoredSelectedSessionKeysAwaitingSelection.has(key)) return false;
+    const viewedAt = this.sessionState.lastViewedAtBySession.get(key);
+    return viewedAt !== undefined && this.resolveViewedAt(sessionRef, viewedAt) > viewedAt;
   }
 
   private markSessionViewed(
