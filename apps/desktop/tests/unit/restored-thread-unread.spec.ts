@@ -125,6 +125,16 @@ async function restore(lastViewed: number) {
   return { started, thread: { workspaceId, sessionId }, isUnread, tellMore, goTo };
 }
 
+function nextRunEnd(started: DesktopAppStore) {
+  return new Promise<"runCompleted" | "runFailed">((resolve) => {
+    const unsubscribe = started.subscribeToSessionEvents(({ type }) => {
+      if (type !== "runCompleted" && type !== "runFailed") return;
+      unsubscribe();
+      resolve(type);
+    });
+  });
+}
+
 /** A scheduled task writes in the thread, and a model of this computer answers it. */
 async function runTask(started: DesktopAppStore, target: SessionRef) {
   const at = new Date(Date.now() + HOUR);
@@ -134,11 +144,7 @@ async function runTask(started: DesktopAppStore, target: SessionRef) {
     schedule: { kind: "once", at: at.toISOString() },
     target: { kind: "existing-thread", ...target },
   });
-  const ended = new Promise<SessionDriverEvent["type"]>((resolve) => {
-    started.subscribeToSessionEvents(({ type }) => {
-      if (type === "runCompleted" || type === "runFailed") resolve(type);
-    });
-  });
+  const ended = nextRunEnd(started);
   await started.fireDueScheduledTasks(at);
   expect(await ended).toBe("runCompleted");
 }
@@ -218,11 +224,7 @@ test("focus shows a saved message once while the running event waits in the queu
     await events.get(key);
     // A slow earlier event keeps the store from learning that Pi is running.
     events.set(key, held);
-    const ended = new Promise<void>((resolve) => {
-      started.subscribeToSessionEvents(({ type }) => {
-        if (type === "runCompleted" || type === "runFailed") resolve();
-      });
-    });
+    const ended = nextRunEnd(started);
     const sending = started.submitComposer(thread, "Water the garden");
     await expect.poll(() => server.requests.length).toBeGreaterThan(0);
     expect(events.get(key)).not.toBe(held);
@@ -238,7 +240,7 @@ test("focus shows a saved message once while the running event waits in the queu
     const shown = await started.getSelectedTranscript();
     answer();
     await sending;
-    await ended;
+    expect(await ended).toBe("runCompleted");
     expect(
       shown?.transcript.filter((row) => row.kind === "message" && row.text === "Water the garden"),
     ).toHaveLength(1);
@@ -264,8 +266,10 @@ test("focus does not replace an answer that arrived during the transcript read",
     driver.transcriptForDisplay = async (ref) => {
       driver.transcriptForDisplay = read;
       const old = await read(ref);
+      // The store queue can be empty while the driver still has the answer to deliver.
+      const ended = nextRunEnd(started);
       await started.submitComposer(thread, "Water the garden");
-      await events.get(key);
+      expect(await ended).toBe("runCompleted");
       return old;
     };
     await started["reloadSelectedTranscriptIfChangedOnFocus"](thread.workspaceId);
