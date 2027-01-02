@@ -33,6 +33,7 @@ type Reply =
       readonly tool: string;
       /** A second step in the same reply. */
       readonly and?: string;
+      readonly andId?: string;
       readonly args?: object;
       readonly ends?: boolean;
     }
@@ -65,7 +66,7 @@ async function setUp(t: TestContext, replies: readonly Reply[], extension?: Exte
         role: "assistant",
         tool_calls: names.map((name, index) => ({
           index,
-          id: `step-${asked}${index ? `-${index}` : ""}`,
+          id: index ? (reply.andId ?? `step-${asked}-${index}`) : `step-${asked}`,
           type: "function",
           function: { name, arguments: JSON.stringify(reply.args ?? {}) },
         })),
@@ -188,6 +189,10 @@ const steps: ExtensionFactory = (pi) => {
   step("waits", async (signal) => {
     await stopped(signal);
     throw new Error("The step was stopped");
+  });
+  step("cut", async (signal) => {
+    await stopped(signal);
+    throw new Error(ABORTED);
   });
   step("finishes", stopped);
   step("fine", async () => undefined);
@@ -330,6 +335,8 @@ for (const [moment, replies, shows] of [
   });
 }
 
+/** What Pi says of a step that never began, and some tools of one that did. */
+const ABORTED = "Operation aborted";
 const NOT_RUN = "It was not run, because nobody answered before the Stop.";
 /** Asks before `quick`, and puts its own words in the result if a Stop ends the question. */
 const asksFirst: ExtensionFactory = async (pi) => {
@@ -350,6 +357,7 @@ const asksFirst: ExtensionFactory = async (pi) => {
   );
 };
 
+const script = (code: string) => ({ tool: "codemode", args: { code } });
 const wordsOf = (output: unknown) =>
   (output as { content?: { text?: string }[] } | undefined)?.content?.[0]?.text;
 
@@ -395,21 +403,42 @@ for (const [what, reply, begins, says] of [
   });
 }
 
-for (const [what, reply, stops] of [
-  ["a no", { tool: "wrong", and: "deaf" }, false],
-  ["a Stop while it ran", { tool: "waits", and: "deaf" }, true],
+for (const [what, reply, stops, ends] of [
+  ["a no", { tool: "wrong", and: "deaf" }, false, [["step-1", "The person said no"]]],
+  [
+    "a Stop while it ran",
+    { tool: "waits", and: "deaf" },
+    true,
+    [["step-1", "The step was stopped"]],
+  ],
+  [
+    "a Stop while it ran in a script, in the words of one that never began",
+    { ...script("await tools.cut({})"), and: "deaf" },
+    true,
+    [
+      ["step-1/1", ABORTED],
+      ["step-1", undefined],
+    ],
+  ],
 ] as const) {
   await test(`a step that ended with ${what} is told while another one of the reply still runs`, async (t) => {
     begun = new Set();
     const thread = await setUp(t, [reply, { text: "All of it" }], asksFirst);
     const sent = thread.send("Begin");
     await stepBegan("deaf")();
+    if ("args" in reply) await stepBegan("cut")();
     const stopped = stops ? thread.stop() : undefined;
     const ended = () =>
-      thread.events.flatMap((event) => (event.type === "toolFinished" ? [event.callId] : []));
+      thread.events.flatMap((event) =>
+        event.type === "toolFinished" ? [[event.callId, wordsOf(event.output)]] : [],
+      );
     try {
-      await until(() => ended().length > 0);
-      assert.deepEqual(ended(), ["step-1"]);
+      await until(() => ended().length >= ends.length);
+      for (const [index, [id, words]] of ends.entries()) {
+        assert.equal(ended()[index]?.[0], id);
+        if (words) assert.equal(ended()[index]?.[1], words);
+      }
+      assert.equal(ended().length, ends.length);
     } finally {
       goOn();
       await Promise.all([sent, stopped]);
@@ -417,7 +446,6 @@ for (const [what, reply, stops] of [
   });
 }
 
-const ABORTED = "Operation aborted";
 const INSIDE = "It was not run, and the message of the outer step says so.";
 /** Puts its words for the steps inside another one that never ran where Mahoraga does. */
 const saysInside: ExtensionFactory = async (pi) => {
@@ -448,7 +476,6 @@ const saysInside: ExtensionFactory = async (pi) => {
     };
   });
 };
-const script = (code: string) => ({ tool: "codemode", args: { code } });
 const both = "await Promise.all([tools.quick({}), tools.quick({})])";
 
 for (const [what, reply, begins, inner] of [
@@ -523,45 +550,95 @@ await test("a no in a script is told at once, and so is a step that had begun", 
   }
 });
 
-await test("a step that ends after its script is told in the words that are saved", async (t) => {
-  begun = new Set();
-  let release = () => {};
-  const code = script("await tools.fine({})");
-  const thread = await setUp(t, [code, { text: "Another answer" }], async (pi) => {
-    await steps(pi);
-    // Its script is over and saved before this has let go of the step.
-    pi.on("tool_call", async ({ toolName }) => {
-      if (toolName !== "fine") return undefined;
-      begun.add("question");
-      await new Promise<void>((resolve) => (release = resolve));
-      return { block: true, reason: INSIDE };
+for (const meanwhile of ["the run ends", "the next one is in a step"] as const)
+  await test(`a step that ends after its script, when ${meanwhile}, is told at once, as what it is`, async (t) => {
+    begun = new Set();
+    let release = () => {};
+    const replies = [script("await tools.fine({})"), { tool: "deaf" }, { text: "All of it" }];
+    const thread = await setUp(t, replies, async (pi) => {
+      await steps(pi);
+      // Its script is over and saved before this has let go of the step.
+      pi.on("tool_call", async ({ toolName }) => {
+        if (toolName !== "fine") return undefined;
+        begun.add("question");
+        await new Promise<void>((resolve) => (release = resolve));
+        return { block: true, reason: INSIDE };
+      });
+      pi.on("message_end", ({ message }) =>
+        message.role === "toolResult" && message.toolName === "codemode"
+          ? {
+              message: {
+                ...message,
+                details: { nestedOutputs: { 1: { content: [{ type: "text", text: INSIDE }] } } },
+              },
+            }
+          : undefined,
+      );
     });
-    pi.on("message_end", ({ message }) =>
-      message.role === "toolResult"
-        ? {
-            message: {
-              ...message,
-              details: { nestedOutputs: { 1: { content: [{ type: "text", text: INSIDE }] } } },
-            },
-          }
-        : undefined,
-    );
+    const ended = () =>
+      thread.events.flatMap((event) => (event.type === "toolFinished" ? [event] : []));
+    const sent = thread.send("Begin");
+    await stepBegan("question")();
+    const stopped = thread.stop();
+    await until(() => ended().length === 1);
+    let next: Promise<unknown> | undefined;
+    if (meanwhile === "the next one is in a step") {
+      await Promise.all([sent, stopped]);
+      next = thread.send("Go on");
+      await stepBegan("deaf")();
+    }
+    release();
+    try {
+      await until(() => ended().length === 2);
+      const [last] = ended().slice(1);
+      assert.deepEqual([last?.callId, wordsOf(last?.output)], ["step-1/1", INSIDE]);
+      const began = thread.events.find(
+        (event) => event.type === "toolStarted" && event.callId === "step-1/1",
+      );
+      assert.ok(began?.runId);
+      assert.equal(last?.runId, began.runId);
+      const rows = await thread.afterRestart();
+      const saved = rows.find((item) => item.kind === "tool" && item.callId === "step-1/1");
+      assert.equal(saved?.kind === "tool" && wordsOf(saved.output), INSIDE);
+    } finally {
+      goOn();
+      await Promise.all([sent, stopped, next]);
+    }
   });
-  const ended = () =>
-    thread.events.flatMap((event) =>
-      event.type === "toolFinished" ? [[event.callId, wordsOf(event.output)]] : [],
-    );
+
+/** How often each step was told to begin and to end, and in which order they ended. */
+async function endsAfterStop(t: TestContext, reply: Reply, questions: number) {
+  begun = new Set();
+  let asks = 0;
+  const thread = await setUp(t, [reply, { text: "Another answer" }], async (pi) => {
+    pi.on("tool_call", ({ toolName }) => void (toolName === "quick" && (asks += 1)));
+    await saysInside(pi);
+  });
   const sent = thread.send("Begin");
-  await stepBegan("question")();
-  const stopped = thread.stop();
-  await until(() => ended().length === 1);
-  release();
-  await Promise.all([sent, stopped]);
-  await until(() => ended().length === 2);
-  assert.deepEqual(ended()[1], ["step-1/1", INSIDE]);
-  const rows = await thread.afterRestart();
-  const saved = rows.find((item) => item.kind === "tool" && item.callId === "step-1/1");
-  assert.equal(saved?.kind === "tool" && wordsOf(saved.output), INSIDE);
+  await until(() => asks === questions);
+  await thread.stop();
+  await sent;
+  await thread.send("Go on");
+  await has("runCompleted")(thread);
+  const ids = (type: "toolStarted" | "toolFinished") =>
+    thread.events.flatMap((event) => (event.type === type ? [event.callId] : []));
+  return { started: ids("toolStarted"), ended: ids("toolFinished") };
+}
+
+await test("two steps with one ID, one of them inside another one, are both told", async (t) => {
+  const reply = { tool: "outer", and: "outer", andId: "step-1/1" };
+  const { started, ended } = await endsAfterStop(t, reply, 2);
+  assert.deepEqual([...started].sort(), ["step-1", "step-1/1", "step-1/1", "step-1/1/1"]);
+  assert.deepEqual(ended, ["step-1/1", "step-1", "step-1/1/1", "step-1/1"]);
+});
+
+await test("every step of a script is told before the script, also those that Pi does not list", async (t) => {
+  // Pi lists 256.
+  const code = "await Promise.all(Array.from({ length: 258 }, () => tools.quick({})))";
+  const { started, ended } = await endsAfterStop(t, script(code), 258);
+  assert.equal(started.length, 259);
+  assert.deepEqual([...ended].sort(), [...started].sort());
+  assert.equal(ended.at(-1), "step-1");
 });
 
 await test("an app that is just gone leaves nothing that says it was stopped", async (t) => {

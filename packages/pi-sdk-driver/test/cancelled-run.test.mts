@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionDriverEvent } from "@pi-gui/session-driver";
 import { SessionSupervisor } from "../dist/index.js";
+import { StepEnds } from "../dist/untold-ends.js";
 
 await test("requested abort emits only idle state, without completion or failure notifications", () => {
   const record = {
@@ -13,7 +14,7 @@ await test("requested abort emits only idle state, without completion or failure
     runningRunId: "run",
     cancellationRequested: true,
     queuedMessages: [],
-    untoldEnds: new Map(),
+    stepEnds: new StepEnds(),
   };
   // Exercise the runtime-event translation directly; no live session, provider,
   // disk state or credentials are needed to prove the emitted event contract.

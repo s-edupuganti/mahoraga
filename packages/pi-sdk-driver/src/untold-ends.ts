@@ -1,82 +1,126 @@
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { nestedCallsOf } from "./session-supervisor-utils.js";
 
-type Message = AgentSession["messages"][number];
-type ResultMessage = Extract<Message, { role: "toolResult" }>;
+type ResultMessage = Extract<AgentSession["messages"][number], { role: "toolResult" }>;
+type StartEvent = Extract<AgentSessionEvent, { type: "tool_execution_start" }>;
 type EndEvent = Extract<AgentSessionEvent, { type: "tool_execution_end" }>;
 
-/** How a step ended, and when. It is told later if the message that is saved can say it better. */
-export interface StepEnd extends Pick<
-  EndEvent,
-  "toolCallId" | "parentToolCallId" | "isError" | "durationMs" | "result"
-> {
+export interface StepEnd extends Pick<EndEvent, "toolCallId" | "isError" | "result"> {
+  readonly runId: string | undefined;
   readonly timestamp: string;
 }
+
+type End = EndEvent & { readonly timestamp: string };
+
+interface Step {
+  readonly toolCallId: string;
+  readonly parentToolCallId: string | undefined;
+  /** The step around it, if that was running when this one began. */
+  readonly parent: Step | undefined;
+  readonly depth: number;
+  readonly runId: string | undefined;
+  /** Of a step that the model asked for. */
+  message?: ResultMessage;
+  /** Set while the end waits to be told. */
+  end?: End;
+}
+
+const outermost = (step: Step): Step => (step.parent ? outermost(step.parent) : step);
 
 /** What Pi says of each step that was stopped before it began, and some tools of one that ran. */
 const ABORTED = "Operation aborted";
 
 /** Pi times each step that it begins. */
-const neverBegan = ({ isError, durationMs }: StepEnd) => isError && durationMs === undefined;
+const neverBegan = ({ isError, durationMs }: EndEvent) => isError && durationMs === undefined;
 
-function isPisOwn(result: unknown): boolean {
-  const { content } = (result ?? {}) as { readonly content?: readonly { text?: unknown }[] };
-  return content?.length === 1 && content[0]?.text === ABORTED;
+/** A tool can also give up a step of its own, without a Stop. A no has its own words. */
+function wasGivenUp(end: EndEvent): boolean {
+  const { content } = (end.result ?? {}) as { readonly content?: readonly { text?: unknown }[] };
+  return neverBegan(end) && content?.length === 1 && content[0]?.text === ABORTED;
 }
 
 /**
- * Whether an end waits for the message of its step, or for that of the step around it. Pi puts its
- * own words over the reason an extension gave for not letting a step run, and the extension can only
- * put that into the message. One with such a step inside waits too: the message can change what it
- * repeats of it, and it ends after it.
+ * When to tell how a step ended, and how. Pi puts its own words over the reason an extension gave
+ * for not letting a step run, and the extension can only put that into the message that is saved:
+ * that of the step, or of the outermost one around it. So such an end waits for that message. A step
+ * with one that waits inside waits too: the message can change what it repeats of it, and it ends
+ * after it.
+ *
+ * A step is in the list from its start until its end is told, and is found there by its own ID and
+ * that of the step around it: a model can give a step the ID that Pi gives to one inside another.
  */
-export function waitsForMessage(
-  end: StepEnd,
-  untold: ReadonlyMap<string, StepEnd>,
-  signal: AbortSignal | undefined,
-): boolean {
-  if (!signal) return false;
-  for (const { parentToolCallId } of untold.values()) {
-    if (parentToolCallId === end.toolCallId) return true;
+export class StepEnds {
+  private readonly untold: Step[] = [];
+  /** Those the model asked for whose message can still come. */
+  private outer: Step[] = [];
+
+  start({ toolCallId, parentToolCallId }: StartEvent, runId: string | undefined): void {
+    // If two have its ID, the first is the one the model asked for: those begin before any inside.
+    const parent =
+      parentToolCallId === undefined
+        ? undefined
+        : this.untold.find((step) => step.toolCallId === parentToolCallId && !step.end);
+    const depth = parent ? parent.depth + 1 : 0;
+    const step: Step = { toolCallId, parentToolCallId, parent, depth, runId };
+    this.untold.push(step);
+    if (parentToolCallId === undefined) this.outer.push(step);
   }
-  if (!neverBegan(end)) return false;
-  // A tool can also give up a step of its own, without a Stop.
-  return end.parentToolCallId === undefined ? signal.aborted : isPisOwn(end.result);
+
+  /** The ends to tell now: this one, or none. */
+  end(
+    event: EndEvent,
+    timestamp: string,
+    signal: AbortSignal | undefined,
+    runId: string | undefined,
+  ): readonly StepEnd[] {
+    const step = this.untold.find(
+      ({ toolCallId, parentToolCallId, end }) =>
+        toolCallId === event.toolCallId && parentToolCallId === event.parentToolCallId && !end,
+    );
+    if (!step) return [{ ...event, timestamp, runId }];
+    step.end = { ...event, timestamp };
+    const waits =
+      this.outer.includes(outermost(step)) &&
+      (this.untold.some(({ parent, end }) => parent === step && end) ||
+        (step.parent ? wasGivenUp(event) : neverBegan(event) && signal?.aborted));
+    return waits ? [] : this.tell([step]);
+  }
+
+  /** The ends that waited for this message. */
+  message(message: ResultMessage): readonly StepEnd[] {
+    // Pi sends them in the order of the steps, each after the end of its step.
+    const step = this.outer.find(({ toolCallId }) => toolCallId === message.toolCallId);
+    if (!step) return [];
+    step.message = message;
+    this.outer = this.outer.filter((other) => other !== step);
+    return this.tell(this.untold.filter((inner) => inner.end && outermost(inner) === step));
+  }
+
+  /** The run is over, so no message comes any more. */
+  over(): readonly StepEnd[] {
+    this.outer = [];
+    return this.tell(this.untold.filter(({ end }) => end));
+  }
+
+  /** Inner steps first. */
+  private tell(steps: readonly Step[]): readonly StepEnd[] {
+    return [...steps]
+      .sort((one, other) => other.depth - one.depth)
+      .flatMap((step) => {
+        this.untold.splice(this.untold.indexOf(step), 1);
+        return step.end ? [asSaved(step, step.end)] : [];
+      });
+  }
 }
 
-/** The end as this message has it. Undefined if the message is of another step. */
-function endIn(message: ResultMessage, end: StepEnd): StepEnd | undefined {
-  if (end.parentToolCallId === undefined) {
-    if (message.toolCallId !== end.toolCallId) return undefined;
-    return { ...end, isError: message.isError, result: message };
-  }
-  const call = nestedCallsOf(message, message.toolCallId).find(({ id }) => id === end.toolCallId);
-  if (!call) return undefined;
-  if (!call.keptOutput || !neverBegan(end)) return end;
-  return { ...end, result: { ...(end.result as object), ...call.keptOutput } };
-}
-
-/** Takes out the ends that this message tells of, the one of its own step last. */
-export function takeEnds(untold: Map<string, StepEnd>, message: ResultMessage): StepEnd[] {
-  const inside: StepEnd[] = [];
-  const own: StepEnd[] = [];
-  for (const [id, waiting] of untold) {
-    const end = endIn(message, waiting);
-    if (!end) continue;
-    untold.delete(id);
-    (end.parentToolCallId === undefined ? own : inside).push(end);
-  }
-  return [...inside, ...own];
-}
-
-/** A step can end after the message of the step around it. Then the thread has its words already. */
-export function endInThread(messages: readonly Message[], end: StepEnd): StepEnd | undefined {
-  if (end.parentToolCallId === undefined || !neverBegan(end)) return undefined;
-  for (const message of [...messages].reverse()) {
-    // The IDs of an earlier reply can be the same.
-    if (message.role === "assistant" && message.stopReason === "toolUse") return undefined;
-    const found = message.role === "toolResult" ? endIn(message, end) : undefined;
-    if (found) return found;
-  }
-  return undefined;
+function asSaved({ runId, toolCallId, parent, ...step }: Step, end: End): StepEnd {
+  const message = parent ? outermost(parent).message : step.message;
+  if (!message) return { ...end, runId };
+  if (!parent) return { ...end, runId, isError: message.isError, result: message };
+  const kept = wasGivenUp(end)
+    ? nestedCallsOf(message, message.toolCallId).find(({ id }) => id === toolCallId)?.keptOutput
+    : undefined;
+  return kept
+    ? { ...end, runId, result: { ...(end.result as object), ...kept } }
+    : { ...end, runId };
 }

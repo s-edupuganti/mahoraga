@@ -165,7 +165,7 @@ import { createTurnCaptureExtension } from "./turn-capture.js";
 import { createTranscriptIdentityExtension } from "./transcript-identity.js";
 import { ownStepIdsExtension } from "./step-ids.js";
 import { followSteps, unreportedStepsExtension } from "./unreported-steps.js";
-import { endInThread, takeEnds, waitsForMessage, type StepEnd } from "./untold-ends.js";
+import { StepEnds, type StepEnd } from "./untold-ends.js";
 import { createPlanLimitsExtension, readSessionUsage } from "./session-usage.js";
 import {
   createDesktopExtensionBridge,
@@ -298,8 +298,7 @@ interface ManagedSessionRecord {
   runAwaitingSettle: boolean;
   /** The user stopped the run in runAwaitingSettle; only its agent_settled clears this. */
   stopBeforeSettle: boolean;
-  /** The ends of steps that wait for the message that is saved (see waitsForMessage). */
-  untoldEnds: Map<string, StepEnd>;
+  stepEnds: StepEnds;
   /** What waits. A message leaves this list when pi starts it, and only then (see setWaiting). */
   queuedMessages: readonly SessionQueuedMessage[];
   /** On their way to the model, and the thread may not have them yet. */
@@ -2557,7 +2556,7 @@ export class SessionSupervisor {
       stoppedReplyId: undefined,
       runAwaitingSettle: false,
       stopBeforeSettle: false,
-      untoldEnds: new Map(),
+      stepEnds: new StepEnds(),
       queuedMessages: [],
       leavingMessages: [],
       keptMessages: { leaving: [], waiting: [] },
@@ -2970,6 +2969,7 @@ export class SessionSupervisor {
     record.sessionFile = session.sessionFile ?? session.sessionManager.getSessionFile();
     if (previousKey !== nextKey) this.restoreMessages(record, previousFile);
     record.unsubscribeAgent?.();
+    record.stepEnds = new StepEnds();
     record.unsubscribeAgent = session.subscribe((event) => {
       this.handleAgentEvent(record, event);
     });
@@ -3730,7 +3730,7 @@ export class SessionSupervisor {
           );
         }
         if (event.type === "message_end" && event.message.role === "toolResult") {
-          return stepsFinished(record, takeEnds(record.untoldEnds, event.message));
+          return stepsFinished(record, record.stepEnds.message(event.message));
         }
         return [sessionUpdatedEvent(record)];
       case "message_update":
@@ -3752,6 +3752,7 @@ export class SessionSupervisor {
         return [sessionUpdatedEvent(record)];
       case "tool_execution_start":
         record.status = "running";
+        record.stepEnds.start(event, record.runningRunId);
         return toDriverEvents(
           {
             type: "toolStarted" as const,
@@ -3776,16 +3777,11 @@ export class SessionSupervisor {
           },
           record,
         );
-      case "tool_execution_end": {
-        const { session, untoldEnds } = record;
-        const end: StepEnd = { ...event, timestamp };
-        const saved = session && endInThread(session.messages, end);
-        if (saved || !waitsForMessage(end, untoldEnds, session?.agent.signal)) {
-          return stepsFinished(record, [saved ?? end]);
-        }
-        untoldEnds.set(end.toolCallId, end);
-        return [sessionUpdatedEvent(record)];
-      }
+      case "tool_execution_end":
+        return stepsFinished(
+          record,
+          record.stepEnds.end(event, timestamp, record.session?.agent.signal, record.runningRunId),
+        );
       case "turn_end":
         // The reply is persisted by turn_end, so pi's context count includes it.
         this.refreshUsage(record);
@@ -3856,9 +3852,7 @@ export class SessionSupervisor {
               }
             : outcome;
         // Pi sends no more messages of a reply after one that cannot be saved.
-        const untold = [...record.untoldEnds.values()];
-        record.untoldEnds.clear();
-        return stepsFinished(record, untold);
+        return stepsFinished(record, record.stepEnds.over());
       }
       case "agent_settled": {
         const outcome = record.cancellationRequested
@@ -4834,9 +4828,8 @@ function stepsFinished(
   record: ManagedSessionRecord,
   ends: readonly StepEnd[],
 ): SessionDriverEvent[] {
-  const runId = record.runningRunId;
   return [
-    ...ends.map(({ toolCallId, isError, result, timestamp }) => ({
+    ...ends.map(({ toolCallId, isError, result, runId, timestamp }) => ({
       type: "toolFinished" as const,
       sessionRef: record.ref,
       timestamp,
