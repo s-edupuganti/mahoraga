@@ -581,6 +581,12 @@ async function saveWhenPossible(store: ComposerStore, key: string): Promise<void
   });
 }
 
+/** From here on it is saved as a part of its box, until it is kept beside its thread. */
+function setOnItsWay(store: ComposerStore, message: MessageOnItsWay): void {
+  store.conversationState.messagesOnTheirWay.add(message);
+  store.schedulePersistUiState();
+}
+
 let newestBoxChange = 0;
 
 /** Takes the draft, which is sent, out of the box, also in a page that shows it and did not send it. */
@@ -646,9 +652,10 @@ async function returnToBox(
 
 async function stopSending(store: ComposerStore): Promise<void> {
   const begun = store.driver.stopSending();
-  const unsent = [...store.conversationState.messagesOnTheirWay].filter(
-    ({ sessionRef }) => !begun.has(sessionKey(sessionRef)),
-  );
+  // The newest first, as each goes before what its box has by then.
+  const unsent = [...store.conversationState.messagesOnTheirWay]
+    .reverse()
+    .filter(({ sessionRef }) => !begun.has(sessionKey(sessionRef)));
   for (const message of unsent) {
     // Its send fails now, and must not forget it: its box can fail to be saved.
     store.conversationState.messagesOnTheirWay.delete(message);
@@ -697,7 +704,7 @@ async function submitComposerToSession(
     const { composerDraftsBySession: drafts, messagesOnTheirWay } = store.conversationState;
     const draftBefore = drafts.get(key);
     const onItsWay: MessageOnItsWay = { sessionRef, text: textInput, attachments };
-    if (!options.leaveBox) messagesOnTheirWay.add(onItsWay);
+    if (!options.leaveBox) setOnItsWay(store, onItsWay);
     // Until then it is not known whether this one has to wait for that turn.
     while (store.starting.has(key)) await store.starting.get(key)?.running;
     // Quitting has put it back into the box by now.
@@ -802,7 +809,7 @@ async function submitComposerToSession(
       const onItsWay: MessageOnItsWay | undefined = options.leaveBox
         ? undefined
         : { sessionRef, text: textInput, attachments };
-      if (onItsWay) messagesOnTheirWay.add(onItsWay);
+      if (onItsWay) setOnItsWay(store, onItsWay);
       try {
         await sendMessageToSession(store, sessionRef, text, attachments, {
           keepDraft: options.leaveBox,

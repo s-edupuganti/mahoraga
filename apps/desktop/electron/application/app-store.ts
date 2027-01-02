@@ -4430,7 +4430,9 @@ export class DesktopAppStore {
     }
     const composerDraftsBySession = mapToRecord(this.sessionState.composerDraftsBySession);
     // Nothing else has these yet, as while their thread is still being opened.
-    for (const { sessionRef, text, forget } of this.sessionState.messagesOnTheirWay) {
+    for (const { sessionRef, text, forget } of [
+      ...this.sessionState.messagesOnTheirWay,
+    ].reverse()) {
       const key = sessionKey(sessionRef);
       if (!forget)
         composerDraftsBySession[key] = withReturnedText(text, composerDraftsBySession[key] ?? "");
