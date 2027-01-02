@@ -203,3 +203,42 @@ test("the sidebar has a search button with its shortcut, also in the drawer and 
     await harness.close();
   }
 });
+
+test("clicking a button does not leave its shortcut tooltip stuck open, while Tab focus still shows it", async () => {
+  const harness = await launchDesktop(await makeUserDataDir(), {
+    initialWorkspaces: [await makeWorkspace("tooltip-after-click")],
+    testMode: "background",
+  });
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Tooltips");
+
+    const sidebarToggle = window.getByTestId("sidebar-toggle");
+    const sidebarToggleTooltip = window.locator(".sidebar-toggle__tooltip");
+    const searchButton = window.getByTestId("sidebar-search");
+    const searchTooltip = window.getByRole("tooltip", { name: /^Search/ });
+    const customizeButton = window.getByRole("button", { name: "Customize Sidebar" });
+    const customizeTooltip = window.getByRole("tooltip", { name: "Customize Sidebar" });
+
+    // Click Toggle sidebar twice (collapse + reopen) and hover Search: only Search's tooltip shows.
+    await sidebarToggle.click();
+    await sidebarToggle.click();
+    await searchButton.hover();
+    await expect(searchTooltip).toHaveCSS("opacity", "1");
+    await expect(sidebarToggleTooltip).toHaveCSS("opacity", "0");
+
+    // Click Customize Sidebar twice (open + close menu) and move pointer away: its tooltip hides.
+    await customizeButton.click();
+    await customizeButton.click();
+    await window.locator("textarea").hover();
+    await expect(customizeTooltip).toHaveCSS("opacity", "0");
+
+    // Keyboard navigation still shows tooltips via :focus-visible even when not hovered.
+    await window.getByRole("button", { name: "New thread" }).focus();
+    await window.keyboard.press("Tab");
+    await expect(searchButton).toBeFocused();
+    await expect(searchTooltip).toHaveCSS("opacity", "1");
+  } finally {
+    await harness.close();
+  }
+});

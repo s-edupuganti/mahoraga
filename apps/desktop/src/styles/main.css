@@ -1120,7 +1120,7 @@
 }
 
 .composer__stop:hover .composer__stop-tooltip,
-.composer__stop:focus-within .composer__stop-tooltip {
+.composer__stop:has(:focus-visible) .composer__stop-tooltip {
   transform: none;
 }
 
