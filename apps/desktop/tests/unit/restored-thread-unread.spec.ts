@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +10,7 @@ import type { SessionDriverEvent, SessionRef } from "@pi-gui/session-driver";
 import type { DesktopAppStore } from "../../electron/application/app-store";
 import { seedNamedTextSessionFixture } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
+import { appendMessagesToSessionFile } from "../helpers/session-file";
 
 const HOUR = 3_600_000;
 /** When the person last looked at the thread. Its answer is an hour old. */
@@ -124,6 +125,16 @@ async function restore(lastViewed: number) {
   return { started, thread: { workspaceId, sessionId }, isUnread, tellMore, goTo };
 }
 
+function nextRunEnd(started: DesktopAppStore) {
+  return new Promise<"runCompleted" | "runFailed">((resolve) => {
+    const unsubscribe = started.subscribeToSessionEvents(({ type }) => {
+      if (type !== "runCompleted" && type !== "runFailed") return;
+      unsubscribe();
+      resolve(type);
+    });
+  });
+}
+
 /** A scheduled task writes in the thread, and a model of this computer answers it. */
 async function runTask(started: DesktopAppStore, target: SessionRef) {
   const at = new Date(Date.now() + HOUR);
@@ -133,17 +144,16 @@ async function runTask(started: DesktopAppStore, target: SessionRef) {
     schedule: { kind: "once", at: at.toISOString() },
     target: { kind: "existing-thread", ...target },
   });
-  const ended = new Promise<SessionDriverEvent["type"]>((resolve) => {
-    started.subscribeToSessionEvents(({ type }) => {
-      if (type === "runCompleted" || type === "runFailed") resolve(type);
-    });
-  });
+  const ended = nextRunEnd(started);
   await started.fireDueScheduledTasks(at);
   expect(await ended).toBe("runCompleted");
 }
 
-async function useScriptedModel() {
-  const server = await startScriptedOpenAiServer(() => ({ text: "Watered." }));
+async function useScriptedModel(wait?: Promise<void>) {
+  const server = await startScriptedOpenAiServer(async () => {
+    await wait;
+    return { text: "Watered." };
+  });
   const agent = join(folder, "agent");
   await mkdir(agent, { recursive: true });
   const scripted = {
@@ -200,3 +210,172 @@ for (const wasUnread of [false, true])
     await goTo("threads");
     expect(await isUnread()).toBe(wasUnread);
   });
+
+test("focus shows a saved message once while the running event waits in the queue", async () => {
+  let answer = () => {};
+  const waiting = new Promise<void>((resolve) => (answer = resolve));
+  const server = await useScriptedModel(waiting);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  try {
+    const { started, thread } = await restore(AFTER_ITS_ANSWER);
+    const key = `${thread.workspaceId}:${thread.sessionId}`;
+    const events = started["sessionEventQueues"];
+    await events.get(key);
+    // A slow earlier event keeps the store from learning that Pi is running.
+    events.set(key, held);
+    const ended = nextRunEnd(started);
+    const sending = started.submitComposer(thread, "Water the garden");
+    await expect.poll(() => server.requests.length).toBeGreaterThan(0);
+    expect(events.get(key)).not.toBe(held);
+    const stat = started["statSelectedTranscriptFile"].bind(started);
+    started["statSelectedTranscriptFile"] = async (ref) => {
+      const file = await stat(ref);
+      // Allow focus to see the changed file before the queued events get their turn.
+      setImmediate(release);
+      return file;
+    };
+    await started["reloadSelectedTranscriptIfChangedOnFocus"](thread.workspaceId);
+    release();
+    const shown = await started.getSelectedTranscript();
+    answer();
+    await sending;
+    expect(await ended).toBe("runCompleted");
+    expect(
+      shown?.transcript.filter((row) => row.kind === "message" && row.text === "Water the garden"),
+    ).toHaveLength(1);
+  } finally {
+    release();
+    answer();
+    await server.close();
+  }
+});
+
+test("focus does not replace an answer that arrived during the transcript read", async () => {
+  const server = await useScriptedModel();
+  try {
+    const { started, thread } = await restore(AFTER_ITS_ANSWER);
+    const key = `${thread.workspaceId}:${thread.sessionId}`;
+    const events = started["sessionEventQueues"];
+    await events.get(key);
+    // Make focus read again, then finish an entire turn before that read returns.
+    const stats = started["selectedTranscriptFileStats"];
+    stats.delete(key);
+    const driver = started["driver"];
+    const read = driver.transcriptForDisplay.bind(driver);
+    driver.transcriptForDisplay = async (ref) => {
+      driver.transcriptForDisplay = read;
+      const old = await read(ref);
+      // The store queue can be empty while the driver still has the answer to deliver.
+      const ended = nextRunEnd(started);
+      await started.submitComposer(thread, "Water the garden");
+      expect(await ended).toBe("runCompleted");
+      return old;
+    };
+    await started["reloadSelectedTranscriptIfChangedOnFocus"](thread.workspaceId);
+    const shown = await started.getSelectedTranscript();
+    expect(shown?.transcript).toContainEqual(
+      expect.objectContaining({ role: "assistant", text: "Watered." }),
+    );
+    expect(stats.has(key)).toBe(false);
+  } finally {
+    await server.close();
+  }
+});
+
+async function branchElsewhere(started: DesktopAppStore, thread: SessionRef) {
+  const file = await started.sessionFilePath(thread);
+  if (!file) throw new Error("No thread file");
+  const place = {
+    type: "custom",
+    id: "another",
+    parentId: null,
+    timestamp: new Date().toISOString(),
+    customType: "another",
+  };
+  await appendFile(file, `${JSON.stringify(place)}\n`);
+  await appendMessagesToSessionFile(file, [
+    { role: "user", text: "Question there" },
+    { role: "assistant", text: "Answer there" },
+  ]);
+}
+
+test("a branch read on focus but never shown still warns before sending", async () => {
+  const server = await useScriptedModel();
+  try {
+    const { started, thread } = await restore(AFTER_ITS_ANSWER);
+    const key = `${thread.workspaceId}:${thread.sessionId}`;
+    const events = started["sessionEventQueues"];
+    await events.get(key);
+    await branchElsewhere(started, thread);
+
+    // The queued notice changes the shown rows after focus reads the other branch.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const driver = started["driver"];
+    const read = driver.transcriptForDisplay.bind(driver);
+    driver.transcriptForDisplay = async (ref) => {
+      driver.transcriptForDisplay = read;
+      const rows = await read(ref);
+      release();
+      return rows;
+    };
+    events.set(
+      key,
+      held.then(() => started.tellThread(thread, "Notice")),
+    );
+    await started["reloadSelectedTranscriptIfChangedOnFocus"](thread.workspaceId);
+    const shown = async () =>
+      (await started.getSelectedTranscript())?.transcript.flatMap((row) =>
+        row.kind === "message" ? [row.text] : [],
+      );
+    expect(await shown()).toEqual(["Question", "Answer"]);
+    await started.updateComposerDraft(thread, "Next question");
+    const result = await started.submitComposer(thread, "Next question");
+    expect(server.requests).toHaveLength(0);
+    expect(result.lastError).toContain("from an earlier place, so nothing was sent");
+    expect(result.composerDraft).toBe("Next question");
+    await events.get(key);
+    expect(await shown()).toEqual(["Question there", "Answer there"]);
+    await started.submitComposer(thread, "Next question");
+    expect(server.requests).toHaveLength(1);
+  } finally {
+    await server.close();
+  }
+});
+
+test("focus tells the window about a new branch before the file check can hold it up", async () => {
+  const server = await useScriptedModel();
+  try {
+    const { started, thread } = await restore(AFTER_ITS_ANSWER);
+    await started["sessionEventQueues"].get(`${thread.workspaceId}:${thread.sessionId}`);
+    let shown: string[] = [];
+    await new Promise<void>((ready) => {
+      started.subscribeToSelectedTranscript((payload) => {
+        shown =
+          payload?.transcript.flatMap((row) => (row.kind === "message" ? [row.text] : [])) ?? [];
+        ready();
+      });
+    });
+    expect(shown).toEqual(["Question", "Answer"]);
+    await branchElsewhere(started, thread);
+
+    // A send can reach main while it is still looking up the file. Only the listener sees what
+    // was sent to the window. Reading the cache here would already give the other branch.
+    let beforeSend: string[] | undefined;
+    const record = started["recordSelectedTranscriptFileStat"].bind(started);
+    started["recordSelectedTranscriptFileStat"] = async (ref) => {
+      started["recordSelectedTranscriptFileStat"] = record;
+      beforeSend = shown;
+      await started.submitComposer(thread, "Next question");
+      await record(ref);
+    };
+    await started["reloadSelectedTranscriptIfChangedOnFocus"](thread.workspaceId);
+    expect({ beforeSend, requests: server.requests.length }).toEqual({
+      beforeSend: ["Question there", "Answer there"],
+      requests: 1,
+    });
+  } finally {
+    await server.close();
+  }
+});

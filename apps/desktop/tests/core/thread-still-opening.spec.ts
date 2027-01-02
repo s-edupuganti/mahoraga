@@ -3,12 +3,16 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  type DesktopHarness,
   createNamedThread,
+  getDesktopState,
   pasteTinyPng,
   selectSession,
+  triggerWindowActivation,
   writeProjectExtension,
 } from "../helpers/electron-app";
 import { scriptedApp } from "../helpers/scripted-app";
+import { appendMessagesToSessionFile, sessionFilePathFromCatalog } from "../helpers/session-file";
 
 const SLOW = "Opens slowly";
 const OTHER = "Another thread";
@@ -35,8 +39,10 @@ export default async function slow(pi) {
  */
 async function opening(moment: "loading" | "starting", how: "shown" | "clicked") {
   const asked = () => server.requests.filter(({ toolNames }) => toolNames.includes("bash")).length;
-  const { launch, server, workspace } = await scriptedApp("still-opening", ({ toolNames }) =>
-    toolNames.includes("bash") ? { text: `Answer ${asked()}.` } : { text: "Title" },
+  const { launch, server, workspace, userDataDir } = await scriptedApp(
+    "still-opening",
+    ({ toolNames }) =>
+      toolNames.includes("bash") ? { text: `Answer ${asked()}.` } : { text: "Title" },
   );
   const file = (name: string) => join(workspace, name);
   const start = () => launch(undefined, { TEST_FOLDER: workspace });
@@ -69,6 +75,8 @@ async function opening(moment: "loading" | "starting", how: "shown" | "clicked")
   await expect(transcript()).toContainText("Answer 1.");
   await expect(window.locator(".composer-attachment")).toHaveCount(pictures);
   return {
+    app: () => app,
+    userDataDir,
     pictures,
     asked,
     send,
@@ -154,6 +162,70 @@ test("a message stands in a thread whose extensions are still loading, and is an
     await thread.restart();
     await thread.shows(...all);
     expect(thread.asked()).toBe(3);
+  } finally {
+    await thread.close();
+  }
+});
+
+// Focus waits for the click to finish. Slow the save of the now empty box so that the
+// refresh has time to finish before the message reaches the model.
+function holdBoxSave({ electronApp }: DesktopHarness, userDataDir: string) {
+  return electronApp.evaluateHandle(
+    (_, directory) => {
+      const { promises } = process.getBuiltinModule("node:fs");
+      const { syncBuiltinESMExports } = process.getBuiltinModule("node:module");
+      const { dirname } = process.getBuiltinModule("node:path");
+      const { open } = promises;
+      let release = () => {};
+      const wait = new Promise<void>((resolve) => (release = resolve));
+      const save = { reached: false, release };
+      promises.open = async (path, ...how) => {
+        if (dirname(String(path)) === directory) {
+          promises.open = open;
+          syncBuiltinESMExports();
+          save.reached = true;
+          await wait;
+        }
+        return open(path, ...how);
+      };
+      syncBuiltinESMExports();
+      return save;
+    },
+    join(userDataDir, "attachments"),
+  );
+}
+
+test("returning focus shows new rows from disk and keeps a message waiting for the thread to open", async () => {
+  const thread = await opening("loading", "clicked");
+  try {
+    await thread.send("Second");
+    await thread.shows("First", "Answer 1", "Second");
+    const { selectedWorkspaceId, selectedSessionId } = await getDesktopState(thread.window());
+    const path = await sessionFilePathFromCatalog(thread.userDataDir, {
+      workspaceId: selectedWorkspaceId,
+      sessionId: selectedSessionId,
+    });
+    await appendMessagesToSessionFile(path, [
+      { role: "user", text: "From outside" },
+      { role: "assistant", text: "Outside reply" },
+    ]);
+    const waiting = ["First", "Answer 1", "From outside", "Outside reply", "Second"];
+    const save = await holdBoxSave(thread.app(), thread.userDataDir);
+    try {
+      await triggerWindowActivation(thread.app());
+      expect(thread.isOpening()).toBe(true);
+      await thread.finish();
+      await expect.poll(() => save.evaluate((held) => held.reached)).toBe(true);
+      // The other writer's rows prove the refresh ran. Our message must still follow them.
+      await thread.shows(...waiting);
+      expect(thread.asked()).toBe(1);
+    } finally {
+      await save.evaluate((held) => held.release());
+    }
+    await thread.shows(...waiting, "Answer 2");
+    await thread.restart();
+    await thread.shows(...waiting, "Answer 2");
+    expect(thread.asked()).toBe(2);
   } finally {
     await thread.close();
   }

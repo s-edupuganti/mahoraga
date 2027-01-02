@@ -208,6 +208,10 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.getTranscript(sessionRef);
   }
 
+  transcriptForDisplay(sessionRef: SessionRef) {
+    return this.supervisor.transcriptForDisplay(sessionRef);
+  }
+
   getSessionSchemaInfo(sessionRef: SessionRef) {
     return this.supervisor.getSessionSchemaInfo(sessionRef);
   }

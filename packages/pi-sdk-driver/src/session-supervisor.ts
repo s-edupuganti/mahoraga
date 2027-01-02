@@ -852,14 +852,25 @@ export class SessionSupervisor {
   }
 
   async getTranscript(sessionRef: SessionRef): Promise<SessionTranscriptItem[]> {
+    // Reading for history or a preview does not mean the person saw another branch.
+    return (await this.transcriptForDisplay(sessionRef)).items;
+  }
+
+  /** Only the caller knows whether this read won the race to update the transcript. */
+  async transcriptForDisplay(sessionRef: SessionRef) {
     const record = this.records.get(sessionKey(sessionRef));
     if (record && record.session && !record.closed) {
-      const shown = shownSession(record.session);
-      const isAdded = shown !== record.session.sessionManager;
-      record.seenEnd = (isAdded && shown.getLeafId()) || undefined;
-      return transcriptFromSession(shown, record.updatedAt);
+      const session = record.session;
+      const shown = shownSession(session);
+      const end = shown === session.sessionManager ? undefined : (shown.getLeafId() ?? undefined);
+      return {
+        items: transcriptFromSession(shown, record.updatedAt),
+        markSeen: () => {
+          if (record.session === session && !record.closed) record.seenEnd = end;
+        },
+      };
     }
-    return this.readTranscriptFromDisk(sessionRef);
+    return { items: await this.readTranscriptFromDisk(sessionRef), markSeen: () => {} };
   }
 
   /**
