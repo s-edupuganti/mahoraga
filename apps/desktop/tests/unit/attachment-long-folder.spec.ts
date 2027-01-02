@@ -1,4 +1,5 @@
-import { mkdtemp, readdir } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readdir, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -35,10 +36,70 @@ for (const [what, folder] of [
     expect(await next.read(other)).toEqual(saved);
   });
 
-test("attachments of any other thread are in the same file as before", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "attachment-short-folder-"));
-  // The longest key for which a file could be written before.
-  const key = `${"a".repeat(203 - 39)}:${SESSION}`;
-  await new AttachmentStore(dir).write(key, saved);
-  expect(await readdir(join(dir, "attachments"))).toEqual([`${encodeURIComponent(key)}.json`]);
+// The longest names for which a file could be written before, by the digits of the process ID.
+for (const [length, pid] of [
+  [203, 99_999],
+  [204, 9_999],
+  [205, 999],
+] as const)
+  test(`attachments saved before under a name of ${length} characters are found, replaced and removed`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "attachment-old-name-"));
+    const root = join(dir, "attachments");
+    const key = `${"a".repeat(length - 39)}:${SESSION}`;
+    const name = `${encodeURIComponent(key)}.json`;
+    await mkdir(root);
+    // As the app wrote it until now.
+    const before = join(root, `${name}.${pid}.${randomUUID()}.tmp`);
+    await writeFile(before, JSON.stringify(saved));
+    await rename(before, join(root, name));
+
+    const store = new AttachmentStore(dir);
+    expect(await store.listKeys()).toEqual([key]);
+    expect(await store.read(key)).toEqual(saved);
+    await store.write(key, [{ ...saved[0]!, id: "2" }]);
+    expect((await readdir(root)).sort()).toEqual([name, `${name}.bak`]);
+    expect(await store.read(key)).toEqual([{ ...saved[0]!, id: "2" }]);
+
+    await writeFile(join(root, name), "[{damaged");
+    await store.write(key, saved);
+    expect(await store.read(key)).toEqual(saved);
+    await store.remove(key);
+    expect(await store.listKeys()).toEqual([]);
+    expect(await store.read(key)).toBeUndefined();
+    expect(await readdir(root)).toEqual([expect.stringContaining(`${name}.corrupt.`)]);
+  });
+
+test("a folder of a long name is not taken for the file of another thread", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "attachment-folder-name-"));
+  const store = new AttachmentStore(dir);
+  // Wherever a long name is divided, one of these has ".json" right before that.
+  const long = Array.from(
+    { length: 6 },
+    (_, index) => `${"a".repeat(195 + index)}.json${"b".repeat(60)}:${SESSION}`,
+  );
+  const short = long.map((key) => key.slice(0, key.indexOf(".json")));
+  const keys = [...long, ...short];
+  for (const key of keys) await store.write(key, saved);
+  // One that is not ours is not read either.
+  await mkdir(join(dir, "attachments", "other.json"));
+
+  const next = new AttachmentStore(dir);
+  expect((await next.listKeys()).sort()).toEqual([...keys].sort());
+  for (const key of keys) expect(await next.read(key)).toEqual(saved);
+});
+
+test("a damaged file is kept beside also where the name of a thread goes on in a folder", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "attachment-long-damaged-"));
+  const store = new AttachmentStore(dir);
+  const key = `${"a".repeat(206 - 39)}:${SESSION}`;
+  await store.write(key, saved);
+  await store.write(key, saved);
+  const files = await readdir(join(dir, "attachments"), { recursive: true });
+  const file = files.find((name) => name.endsWith(".json"))!;
+  await writeFile(join(dir, "attachments", file), "[{damaged");
+  await store.write(key, []);
+  expect(await store.read(key)).toEqual([]);
+  expect(await readdir(join(dir, "attachments"), { recursive: true })).toContainEqual(
+    expect.stringContaining(`${file}.corrupt.`),
+  );
 });

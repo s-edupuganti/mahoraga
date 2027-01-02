@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { readdir, rename, unlink } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import { readJsonWithBackup, writeFileAtomicQueued } from "./atomic-file-write";
 import type { ComposerAttachment } from "../../contracts/desktop-state";
 
-/** The system allows 255, and a file that is being written or kept beside has a longer name. */
-const LONGEST_NAME = 203;
+/** The system allows 255, and a damaged file that is kept beside has 50 more than its key. */
+const LONGEST_NAME = 205;
+/** At the end of a folder's name. No encoded key has it, so no file can have the same name. */
+const GOES_ON = "+";
 
 export class AttachmentStore {
   private readonly rootDir: string;
@@ -41,9 +43,12 @@ export class AttachmentStore {
 
   /** Also those of which only the backup is left, after the app ended while it repaired a file. */
   async listKeys(): Promise<string[]> {
-    let entries: string[];
+    let names: string[];
     try {
-      entries = await readdir(this.rootDir, { recursive: true });
+      const entries = await readdir(this.rootDir, { recursive: true, withFileTypes: true });
+      names = entries
+        .filter((entry) => !entry.isDirectory())
+        .map(({ parentPath, name }) => relative(this.rootDir, join(parentPath, name)));
     } catch (error) {
       if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT")
         return [];
@@ -51,8 +56,8 @@ export class AttachmentStore {
     }
 
     const keys = new Set<string>();
-    for (const name of entries) {
-      const encodedKey = /^(.*)\.json(?:\.bak)?$/.exec(name.replaceAll(sep, ""))?.[1];
+    for (const name of names) {
+      const encodedKey = /^(.*)\.json(?:\.bak)?$/.exec(name.replaceAll(GOES_ON + sep, ""))?.[1];
       if (encodedKey === undefined) {
         continue;
       }
@@ -102,8 +107,9 @@ export class AttachmentStore {
 
   /** A key has the path of its folder in it. One too long for a name goes on in folders. */
   private filePath(sessionKey: string): string {
-    const parts = encodeURIComponent(sessionKey).match(new RegExp(`.{1,${LONGEST_NAME}}`, "g"));
-    return `${join(this.rootDir, ...(parts ?? []))}.json`;
+    const name = encodeURIComponent(sessionKey);
+    const parts = name.match(new RegExp(`.{1,${LONGEST_NAME}}`, "g")) ?? [];
+    return `${join(this.rootDir, parts.join(GOES_ON + sep))}.json`;
   }
 }
 
