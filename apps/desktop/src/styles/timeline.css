@@ -225,7 +225,7 @@
 }
 
 .timeline-item__action[data-copy-state="failed"] {
-  color: var(--danger);
+  color: var(--error-ink);
 }
 
 .timeline-item__bubble {
@@ -1108,7 +1108,7 @@
 }
 
 .message__content .message__code-copy[data-copy-state="failed"] {
-  color: var(--danger);
+  color: var(--error-ink);
 }
 
 .message__content pre {
