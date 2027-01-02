@@ -4,13 +4,14 @@ import { expect, test } from "@playwright/test";
 import { scheduleTaskWake } from "../../electron/scheduled-tasks/scheduled-task-timer";
 
 // Relative time advances with tick. The wall clock can jump independently of it.
-function clock() {
+function clock(withMonitor = true) {
   mock.timers.enable({ apis: ["setTimeout"] });
   let now = 0;
   mock.method(Date, "now", () => now);
   const power = new EventEmitter();
   const calls: number[] = [];
-  const wake = scheduleTaskWake(new Date(3_600_000).toISOString(), power, () => calls.push(now));
+  const at = new Date(3_600_000).toISOString();
+  const wake = scheduleTaskWake(at, withMonitor ? power : undefined, () => calls.push(now));
   const moveTo = (time: number) => {
     now = time;
   };
@@ -44,8 +45,8 @@ test("resume uses the remaining wall time and replaces the old timer", () => {
   expect(power.listenerCount("resume")).toBe(0);
 });
 
-test("a clock jump without a resume is noticed within a minute", () => {
-  const { calls, moveTo } = clock();
+test("a clock jump is noticed within a minute even without a power monitor", () => {
+  const { calls, moveTo } = clock(false);
   moveTo(7_200_000);
   mock.timers.tick(60_000);
   expect(calls).toEqual([7_200_000]);

@@ -1,7 +1,7 @@
 import { JsonCatalogStore } from "@pi-gui/catalogs/node";
 import { sessionKey } from "@pi-gui/session-driver";
 import type { ExtensionFlagValues, SessionSchemaInfo } from "@pi-gui/session-driver";
-import { powerMonitor, type BrowserWindow } from "electron";
+import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -194,6 +194,7 @@ export interface DesktopAppStoreOptions {
   readonly userDataDir: string;
   readonly initialWorkspacePaths: readonly string[];
   readonly permissionLevelOverride?: PermissionLevel;
+  readonly powerMonitor?: NodeJS.EventEmitter;
   readonly getWindow?: () => BrowserWindow | null;
   /** Whether a person can see this thread in any window, also in one without the focus. */
   readonly isSessionShown?: (sessionRef: SessionRef) => boolean;
@@ -303,6 +304,7 @@ export class DesktopAppStore {
   >();
   private readonly reportedCompatibilityIssuesBySession = new Map<string, Set<string>>();
   private readonly initialWorkspacePaths: readonly string[];
+  private readonly powerMonitor: DesktopAppStoreOptions["powerMonitor"];
   private readonly getWindow: () => BrowserWindow | null;
   private readonly isSessionShown: (sessionRef: SessionRef) => boolean;
   private readonly activity: DesktopAppStoreOptions["activity"];
@@ -372,6 +374,7 @@ export class DesktopAppStore {
     );
     this.initialWorkspacePaths = options.initialWorkspacePaths;
     this.state = { ...this.state, permissionLevelOverride: options.permissionLevelOverride };
+    this.powerMonitor = options.powerMonitor;
     this.getWindow = options.getWindow ?? (() => null);
     this.isSessionShown = options.isSessionShown ?? (() => false);
     this.activity = options.activity;
@@ -934,7 +937,7 @@ export class DesktopAppStore {
     this.scheduledTaskTimer = undefined;
     if (!nextRunAt) return;
 
-    this.scheduledTaskTimer = scheduleTaskWake(nextRunAt, powerMonitor, () => {
+    this.scheduledTaskTimer = scheduleTaskWake(nextRunAt, this.powerMonitor, () => {
       this.scheduledTaskTimer = undefined;
       if (this.runsAreStopped) return;
       void this.fireDueScheduledTasks().catch((error: unknown) => {

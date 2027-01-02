@@ -2,10 +2,14 @@
 const CLOCK_CHECK_MS = 60_000;
 
 /** One wall-clock deadline. Relative timers alone can miss time spent asleep. */
-export function scheduleTaskWake(at: string, power: NodeJS.EventEmitter, fire: () => void) {
+export function scheduleTaskWake(
+  at: string,
+  power: NodeJS.EventEmitter | undefined,
+  fire: () => void,
+) {
   const due = Date.parse(at);
   let timer = arm();
-  power.on("resume", check);
+  power?.on("resume", check);
 
   function arm() {
     const remaining = Math.max(0, due - Date.now());
@@ -16,7 +20,7 @@ export function scheduleTaskWake(at: string, power: NodeJS.EventEmitter, fire: (
 
   function cancel() {
     clearTimeout(timer);
-    power.removeListener("resume", check);
+    power?.removeListener("resume", check);
   }
 
   function check() {
