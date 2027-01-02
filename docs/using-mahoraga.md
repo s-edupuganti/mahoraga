@@ -100,6 +100,7 @@ If you once gave Freefall an AI company of its own in Freefall's settings, Freef
 | API keys and sign-ins                     | `~/.pi/agent/auth.json`                    |
 
 - Threads, keys and skills are shared with the `pi` command-line tool if you use it.
+- If `pi` goes on with a thread that is open in Mahoraga, your next message here goes on from there. If it has no answer yet, or went to another branch, Mahoraga tells you first and sends nothing.
 - Keys are saved in a plain file for now, not in the Mac keychain.
 - What you type, and what the agent reads or sees, is sent to the AI provider you chose. That includes pictures of your screen when it looks. If you chose another [screen model](#another-model-for-the-screen), the pictures go to that company.
 

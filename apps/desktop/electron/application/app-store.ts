@@ -384,6 +384,7 @@ export class DesktopAppStore {
         composerDraftsBySession: this.sessionState.composerDraftsBySession,
         boxChangesBySession: this.sessionState.boxChangesBySession,
         messagesOnTheirWay: this.sessionState.messagesOnTheirWay,
+        rowsOnTheirWay: this.sessionState.rowsOnTheirWay,
         loadedTranscriptKeys: this.sessionState.loadedTranscriptKeys,
         sessionCommandsBySession: this.sessionState.sessionCommandsBySession,
         sessionConfigBySession: this.sessionState.sessionConfigBySession,
@@ -473,6 +474,8 @@ export class DesktopAppStore {
         this.setQueuedComposerEditState(sessionRef, editState),
       getQueuedComposerEditState: (sessionRef) => this.getQueuedComposerEditState(sessionRef),
       reloadTranscriptFromDriver: (sessionRef) => this.reloadTranscriptFromDriver(sessionRef),
+      newsShown: (sessionRef) =>
+        this.sessionEventQueues.get(sessionKey(sessionRef)) ?? Promise.resolve(),
       publishSelectedTranscriptFor: (sessionRef) => this.publishSelectedTranscriptFor(sessionRef),
       clearPendingAutoTitle: (sessionRef) => this.clearPendingAutoTitle(sessionRef),
     });
@@ -3878,6 +3881,7 @@ export class DesktopAppStore {
         pendingAssistantMessageBySession: this.sessionState.pendingAssistantMessageBySession,
         extensionToolLabels: (ref) =>
           extensionToolLabels(this.runtimeByWorkspace.get(ref.workspaceId)),
+        rowsOnTheirWay: this.sessionState.rowsOnTheirWay,
       });
       this.state = applySessionEventState(
         this.state,
