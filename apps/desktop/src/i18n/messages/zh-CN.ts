@@ -602,7 +602,7 @@ export const zhCN: Partial<Messages> = {
   "modelFailure.retrying": "Mahoraga 正在自动重试…",
   "modelFailure.stepsDone":
     "智能体已经开始为你的消息执行步骤，因此不会再次发送。请写下接下来要做什么。",
-  "modelFailure.writeAgain": "要重试，请再写一次你的消息。",
+  "modelFailure.sendAgain": "重新发送",
   "modelFailure.openProviders": "打开“提供方”",
   "modelFailure.details": "详细信息",
   "waitingAttachments.noRoom":

@@ -867,6 +867,8 @@ export interface PiDesktopApi {
     sessionId: string,
     provider: string,
     modelId: string,
+    /** The failure whose button was pressed, by the ID of its row. Nothing is sent if the thread has gone on since. */
+    failureId: string,
   ): Promise<DesktopAppState>;
   setSessionThinkingLevel(
     workspaceId: string,

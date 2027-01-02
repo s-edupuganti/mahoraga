@@ -231,6 +231,7 @@ export interface ConversationOwner {
     target: WorkspaceSessionTarget,
     provider: string,
     modelId: string,
+    failureId: string,
   ): Promise<DesktopAppState>;
   setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<DesktopAppState>;
   /** `whenLate` is shown in the thread if another run goes on there than the one to stop. */
@@ -285,8 +286,8 @@ export function createConversationOwner(host: ConversationOwnerHost): Conversati
       submitComposerToSession(store, sessionRef, text, attachments, options),
     setSessionModel: (target, provider, modelId) =>
       setSessionModel(store, target, provider, modelId),
-    resendWithModel: (target, provider, modelId) =>
-      resendWithModel(store, target, provider, modelId),
+    resendWithModel: (target, provider, modelId, failureId) =>
+      resendWithModel(store, target, provider, modelId, failureId),
     setSessionThinkingLevel: (sessionRef, thinkingLevel) =>
       setSessionThinkingLevel(store, sessionRef, thinkingLevel),
     cancelCurrentRun: (sessionRef, runId, whenLate) =>
@@ -929,6 +930,8 @@ async function setSessionModel(
 
 /** The failures whose message is being sent again. One that fails anew has another failure. */
 const resending = new Set<string>();
+/** Those whose message was sent again, for a second press that comes after that. */
+const resent = new Set<string>();
 
 const NOT_LAST =
   "The thread has gone on since this message got no answer, so it was not sent again. Write it once more.";
@@ -963,14 +966,14 @@ async function resendWithModel(
   target: WorkspaceSessionTarget,
   provider: string,
   modelId: string,
+  failure: string,
 ): Promise<DesktopAppState> {
   const sessionRef = toSessionRef(target);
   const key = sessionKey(sessionRef);
   const rows = () => store.conversationState.transcriptCache.get(key) ?? [];
-  const failure = lastFailure(rows());
   const sending = `${key} ${failure}`;
   // Two presses, or those of two windows, mean the same.
-  if (!failure || resending.has(sending)) return store.emit();
+  if (resending.has(sending)) return store.emit();
   resending.add(sending);
   try {
     await store.initialize();
@@ -997,8 +1000,13 @@ async function resendWithModel(
       keepDraft: true,
       again: failure,
     });
+    resent.add(sending);
     return await store.refreshState({ clearLastError: true, markSelectedSessionViewed: false });
   } catch (error) {
+    if (isMessageSent(error)) resent.add(sending);
+    // It took the place of this failure, so to write it once more would be wrong advice.
+    const isGone = resent.has(sending) && !rows().some(({ id }) => id === failure);
+    if (isGone && error instanceof Error && error.message === NOT_LAST) return store.emit();
     return store.withSessionError(sessionRef, error);
   } finally {
     resending.delete(sending);

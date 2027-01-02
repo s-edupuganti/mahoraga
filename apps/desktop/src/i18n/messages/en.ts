@@ -677,7 +677,7 @@ export const en = {
   "modelFailure.retrying": "Mahoraga is trying again by itself…",
   "modelFailure.stepsDone":
     "The agent had already begun steps for your message, so it is not sent again. Write what should happen next.",
-  "modelFailure.writeAgain": "To try again, write your message once more.",
+  "modelFailure.sendAgain": "Send again",
   "modelFailure.openProviders": "Open Providers",
   "modelFailure.details": "Details",
   "waitingAttachments.noRoom":

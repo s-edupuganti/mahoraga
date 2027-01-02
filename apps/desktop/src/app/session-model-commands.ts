@@ -22,10 +22,12 @@ export function sessionModelCommands(
     );
   };
   return {
-    /** With `resend`, the last message is sent again once the model is set. */
-    setModel: (provider: string, modelId: string, resend = false) =>
+    /** With the ID of a failure, the message that got it is sent again once the model is set. */
+    setModel: (provider: string, modelId: string, failureId?: string) =>
       inThread((...thread) =>
-        api[resend ? "resendWithModel" : "setSessionModel"](...thread, provider, modelId),
+        failureId === undefined
+          ? api.setSessionModel(...thread, provider, modelId)
+          : api.resendWithModel(...thread, provider, modelId, failureId),
       ),
     setThinking: (level: string) =>
       inThread((...thread) =>
