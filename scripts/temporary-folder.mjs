@@ -1,8 +1,7 @@
-// Temporary folders for tests, which go again at the end of the process that made them, once their
-// tests have passed. A failed test keeps its folders, because people look into them. A process
-// that is cut off leaves its folders too. PI_APP_TEST_KEEP_FOLDERS=1 keeps all of them.
-import { lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { rmdirSync, rmSync } from "node:fs";
+// Temporary folders for tests. They are emptied at the end of the process that made them, once their
+// tests have passed. A failed test keeps what is in its folders, because people look into them. So
+// does a process that is cut off. PI_APP_TEST_KEEP_FOLDERS=1 keeps everything.
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -18,7 +17,8 @@ function identify(path) {
   return [stats.dev, stats.ino, stats.birthtimeNs].join();
 }
 
-/** Makes a folder like mkdtemp does, and notes which one it is. Where that is not known, it stays. */
+/** Makes a folder like mkdtemp does, and notes which one it is. Where that is not known, it is
+ * never emptied. */
 export function makeFolder(prefix) {
   if (!/^[\w.-]*\w-$/.test(prefix)) throw new Error(`Not a name for a temporary folder: ${prefix}`);
   const path = mkdtempSync(join(tmpdir(), prefix));
@@ -47,7 +47,7 @@ export function notOurs(path, at = path) {
 
 /** Refuses the current folder when something is mounted in it, and reads nothing below a mount. On a
  * Mac, a mount shows in the number of its disk. Elsewhere it can have the same number, so the
- * system's list decides, and a system without that list keeps the folder. */
+ * system's list decides, and on a system without that list nothing is removed. */
 function refuseMounts() {
   if (process.platform === "darwin") {
     const { dev } = lstatSync(".", { bigint: true });
@@ -71,16 +71,17 @@ function refuseMounts() {
 }
 
 /**
- * Removes a folder that was made here, with all in it, and otherwise says why not.
+ * Removes all that is in a folder that was made here, and otherwise says why not. The empty folder
+ * stays, because it could only be removed by its path, and that can lead to another one by then.
  *
  * Something else can take the place of the folder after any look at it. So this goes into the folder
  * first, and looks at where it is. From there on, names without a path lead into that folder alone,
- * whatever is in its old place by then. That place is only ever cleared of an empty folder.
+ * whatever is in its old place by then.
  *
- * On Windows everything stays, because none of this was ever run there.
+ * On Windows nothing is removed, because none of this was ever run there.
  */
-export function removeFolder(path) {
-  if (process.platform === "win32") return "folders stay on Windows";
+export function emptyFolder(path) {
+  if (process.platform === "win32") return "nothing is removed on Windows";
   return (
     notOurs(path) ??
     failure(() => {
@@ -96,7 +97,6 @@ export function removeFolder(path) {
       } finally {
         process.chdir(before);
       }
-      rmdirSync(path);
     })
   );
 }
@@ -105,7 +105,8 @@ export const keepsFolders = () => process.env.PI_APP_TEST_KEEP_FOLDERS === "1";
 
 let folders;
 /** For tests that `node --test` runs, each file in a process of its own. When one of its tests
- * fails, all folders of the file stay. In Playwright, use `tests/helpers/temporary-folder.ts`. */
+ * fails, all folders of the file stay as they are. In Playwright, use
+ * `tests/helpers/temporary-folder.ts`. */
 export function temporaryFolder(prefix) {
   if (!folders) {
     folders = [];
@@ -114,7 +115,7 @@ export function temporaryFolder(prefix) {
     let done = false;
     process.once("beforeExit", () => (done = true));
     process.once("exit", (code) => {
-      if (done && code === 0 && !keepsFolders()) for (const path of folders) removeFolder(path);
+      if (done && code === 0 && !keepsFolders()) for (const path of folders) emptyFolder(path);
     });
   }
   const path = makeFolder(prefix);

@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestInfo } from "@playwright/test";
-import { keepsFolders, makeFolder, removeFolder } from "../../../../scripts/temporary-folder.mjs";
+import { emptyFolder, keepsFolders, makeFolder } from "../../../../scripts/temporary-folder.mjs";
 
 let made: { readonly path: string; readonly info: TestInfo }[] | undefined;
 
@@ -16,13 +16,13 @@ function isTestRunning(): boolean {
 }
 
 /**
- * Makes a temporary folder for the running test. It goes again at the end of the worker if the test
- * has passed, so a test can use it across restarts and hooks. A failed test keeps its folder, also
- * one that was meant to fail, and so does a skipped one. A worker that is interrupted or killed in a
- * test keeps all of them. `PI_APP_TEST_KEEP_FOLDERS=1` keeps all.
+ * Makes a temporary folder for the running test. It is emptied at the end of the worker if the test
+ * has passed, so a test can use it across restarts and hooks. The empty folder stays. A failed test
+ * keeps what is in its folder, also one that was meant to fail, and so does a skipped one. A worker
+ * that is interrupted or killed in a test keeps all. So does `PI_APP_TEST_KEEP_FOLDERS=1`.
  *
  * Not for a folder made in `beforeAll`: it would count as the first test's alone, and a later one
- * that fails could lose it. That is what `sharedFolder` is for.
+ * that fails could lose what is in it. That is what `sharedFolder` is for.
  */
 export function temporaryFolder(prefix: string): string {
   const info = test.info();
@@ -35,10 +35,10 @@ export function temporaryFolder(prefix: string): string {
     process.on("message", () => (interrupted ||= isTestRunning()));
     process.once("disconnect", () => (interrupted = true));
     process.once("exit", () => {
-      // A test or hook that was cut off here counts as passed until then, so all stay.
+      // A test or hook that was cut off here counts as passed until then, so all stay as they are.
       if (keepsFolders() || interrupted || isTestRunning()) return;
       for (const { path, info } of made!)
-        if (info.status === "passed" && info.expectedStatus === "passed") removeFolder(path);
+        if (info.status === "passed" && info.expectedStatus === "passed") emptyFolder(path);
     });
   }
   const path = makeFolder(prefix);
@@ -46,7 +46,7 @@ export function temporaryFolder(prefix: string): string {
   return path;
 }
 
-/** Makes a temporary folder that several tests use. Nothing removes it. */
+/** Makes a temporary folder that several tests use. Nothing empties it. */
 export const sharedFolder = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
 
 const NAMES = ["TMPDIR", "TEMP", "TMP"] as const;

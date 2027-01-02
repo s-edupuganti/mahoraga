@@ -10,7 +10,7 @@ import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
-import { makeFolder, notOurs, removeFolder } from "../../../../scripts/temporary-folder.mjs";
+import { emptyFolder, makeFolder, notOurs } from "../../../../scripts/temporary-folder.mjs";
 import { detachImages } from "../helpers/disk-images";
 import { useTemporaryFolder } from "../helpers/temporary-folder";
 
@@ -19,11 +19,8 @@ const exec = promisify(execFile);
 /** The file functions that tests here replace. All of them come back after each test, however often
  * one was replaced, because the next spec of the worker uses them too. So does `process.chdir`. */
 const { lstatSync, readdirSync: list, readFileSync: readText } = fs;
-const { rmdirSync: removeEmpty, rmSync: remove } = fs;
-const real = {
-  ...{ lstatSync, readdirSync: list, readFileSync: readText },
-  ...{ rmdirSync: removeEmpty, rmSync: remove },
-};
+const { rmSync: remove } = fs;
+const real = { lstatSync, readdirSync: list, readFileSync: readText, rmSync: remove };
 const change = (functions: { [Name in keyof typeof real]?: unknown }) => {
   Object.assign(fs, functions);
   syncBuiltinESMExports();
@@ -80,8 +77,8 @@ const { platform } = process;
 const pretendToBe = (name: NodeJS.Platform) =>
   Object.defineProperty(process, "platform", { value: name });
 test.afterEach(() => pretendToBe(platform));
-/** For what can only be seen where folders are removed. */
-const skipOnWindows = () => test.skip(platform === "win32", "folders stay on Windows");
+/** For what can only be seen where something is removed. */
+const skipOnWindows = () => test.skip(platform === "win32", "nothing is removed on Windows");
 
 /** Changes what the helper reads about some paths. */
 const pretendStats = (edit: (at: string, stats: fs.BigIntStats) => void) =>
@@ -115,14 +112,14 @@ const pretendSame = (path: string, later: bigint) => {
 };
 const read = (...parts: string[]) => readFileSync(join(...parts), "utf8");
 
-test("on Windows every folder stays", () => {
+test("on Windows nothing is removed", () => {
   const path = makeFull();
   pretendToBe("win32");
-  expect(removeFolder(path)).toBe("folders stay on Windows");
+  expect(emptyFolder(path)).toBe("nothing is removed on Windows");
   expect(read(path, "file")).toBe("x");
 });
 
-test("a folder is removed with all in it, but not what its links lead to", () => {
+test("all in a folder is removed, but not the folder, nor what its links lead to", () => {
   skipOnWindows();
   const path = makeFull();
   mkdirSync(join(path, "deep/er"), { recursive: true });
@@ -131,8 +128,10 @@ test("a folder is removed with all in it, but not what its links lead to", () =>
   mkdirSync(elsewhere);
   writeFileSync(join(elsewhere, "theirs"), "x");
   symlinkSync(elsewhere, join(path, "link"));
-  expect(removeFolder(path)).toBeUndefined();
-  expect(readdirSync(own)).toEqual(["elsewhere"]);
+  const { ino } = fs.lstatSync(path);
+  expect(emptyFolder(path)).toBeUndefined();
+  expect(fs.lstatSync(path).ino).toBe(ino);
+  expect(readdirSync(path)).toEqual([]);
   expect(readdirSync(elsewhere)).toEqual(["theirs"]);
 });
 
@@ -142,12 +141,12 @@ test("a folder that is the same in disk, number and time counts as the one that 
   skipOnWindows();
   const path = makeFull();
   pretendSame(path, 0n);
-  expect(removeFolder(path)).toBeUndefined();
-  expect(readdirSync(own)).toEqual(["moved"]);
+  expect(emptyFolder(path)).toBeUndefined();
+  expect(readdirSync(path)).toEqual([]);
   expect(read(own, "moved/file")).toBe("x");
 });
 
-test.describe("a folder stays", () => {
+test.describe("a folder stays as it is", () => {
   skipOnWindows();
   /** What happens to a folder, and why it then stays. `kept` is what must be left. */
   type Case = (path: string) => { why: string; kept?: string };
@@ -198,7 +197,7 @@ test.describe("a folder stays", () => {
     test(name, () => {
       const path = makeFull();
       const { why, kept = join(path, "file") } = happens(path);
-      expect(removeFolder(path)).toContain(why);
+      expect(emptyFolder(path)).toContain(why);
       expect(read(kept)).toBe("x");
     });
   }
@@ -206,19 +205,18 @@ test.describe("a folder stays", () => {
   test("when another process made it", async () => {
     const script = `process.stdout.write(require("fs").mkdtempSync(${JSON.stringify(join(own, "mine-"))}))`;
     const { stdout: path } = await exec(process.execPath, ["-e", script]);
-    expect(removeFolder(path)).toBe("it was not made here");
+    expect(emptyFolder(path)).toBe("it was not made here");
     expect(existsSync(path)).toBe(true);
   });
 
   test("when the system does not know when it was made", () => {
     pretendStats((_at, stats) => (stats.birthtimeNs = 0n));
     const path = makeFull();
-    expect(removeFolder(path)).toBe("it was not made here");
+    expect(emptyFolder(path)).toBe("it was not made here");
     expect(read(path, "file")).toBe("x");
   });
 
-  /** Lets something happen right before the helper goes into a folder, after its last look at it
-   * from outside. */
+  /** Lets something happen right before the helper goes into a folder. */
   const rightBefore = (path: string, happens: () => void) => {
     process.chdir = (to) => {
       if (to === path) {
@@ -229,17 +227,9 @@ test.describe("a folder stays", () => {
     };
   };
 
-  test("when another one takes its place right before the removal, and that one stays too", () => {
-    const path = makeFull();
-    rightBefore(path, () => takesItsPlace(path));
-    expect(removeFolder(path)).toBe("it is another folder");
-    expect(read(path, "theirs")).toBe("x");
-    expect(read(own, "moved/file")).toBe("x");
-    expect(readdirSync(own).sort()).toEqual([basename(path), "moved"].sort());
-  });
-
-  /** What can be in its place by the time it is removed. None of them may go. */
+  /** What can take its place. None of them may be touched. */
   const others: Record<string, (path: string) => void> = {
+    "an empty folder": (path) => mkdirSync(path),
     "another folder": (path) => {
       mkdirSync(path);
       writeFileSync(join(path, "theirs"), "x");
@@ -252,23 +242,46 @@ test.describe("a folder stays", () => {
       symlinkSync(elsewhere, path);
     },
   };
-  for (const [name, appear] of Object.entries(others)) {
-    for (const step of ["rmSync", "rmdirSync"] as const) {
-      test(`or rather ${name} that is in its place once ${step} is called`, () => {
-        const path = makeFull();
+  /** When that can happen, and whether the folder itself is emptied then, wherever it is. */
+  const moments: Record<
+    string,
+    { at: (path: string, happens: () => void) => void; empties: boolean }
+  > = {
+    "before it is entered": { at: rightBefore, empties: false },
+    "while it is emptied": {
+      at: (_path, happens) =>
         change({
-          [step]: (...args: [string]) => {
-            change({ [step]: real[step] });
-            renameSync(path, join(own, "moved"));
-            appear(path);
-            real[step](...args);
+          rmSync: (...args: Parameters<typeof remove>) => {
+            change({ rmSync: remove });
+            happens();
+            remove(...args);
           },
+        }),
+      empties: true,
+    },
+    "once it is empty": {
+      at: (_path, happens) => rightBefore(folderBefore, happens),
+      empties: true,
+    },
+  };
+  for (const [when, { at, empties }] of Object.entries(moments)) {
+    for (const [name, appear] of Object.entries(others)) {
+      test(`when it is ${name} that took the place of the test's own ${when}`, () => {
+        const path = makeFull();
+        let theirs: number | undefined;
+        at(path, () => {
+          renameSync(path, join(own, "moved"));
+          appear(path);
+          theirs = fs.lstatSync(path).ino;
         });
-        // Its old place cannot be cleared, because what is there now is not an empty folder.
-        expect(removeFolder(path)).toMatch(/ENOTEMPTY|ENOTDIR/);
-        expect(name === "a file" ? read(path) : read(path, "theirs")).toBe("x");
-        expect(fs.lstatSync(path).isSymbolicLink()).toBe(name === "a link");
-        expect(readdirSync(join(own, "moved"))).toEqual([]);
+        const reason = emptyFolder(path);
+        if (empties) expect(reason).toBeUndefined();
+        else expect(reason).toMatch(/it is another folder|ENOTDIR/);
+        expect(theirs).toBeDefined();
+        expect(fs.lstatSync(path).ino).toBe(theirs);
+        if (name === "a file") expect(read(path)).toBe("x");
+        else expect(readdirSync(path)).toEqual(name === "an empty folder" ? [] : ["theirs"]);
+        expect(readdirSync(join(own, "moved"))).toEqual(empties ? [] : ["file"]);
       });
     }
   }
@@ -278,18 +291,18 @@ test.describe("a folder stays", () => {
     rightBefore(path, () => {
       throw new Error("EACCES");
     });
-    expect(removeFolder(path)).toBe("EACCES");
+    expect(emptyFolder(path)).toBe("EACCES");
     expect(read(path, "file")).toBe("x");
   });
 
-  test("with what is left in it, when the removal fails", () => {
+  test("or keeps what is left in it, when the removal fails", () => {
     const path = makeFull();
     change({
       rmSync: () => {
         throw new Error("EACCES");
       },
     });
-    expect(removeFolder(path)).toBe("EACCES");
+    expect(emptyFolder(path)).toBe("EACCES");
     expect(read(path, "file")).toBe("x");
     expect(readdirSync(own)).toEqual([basename(path)]);
   });
@@ -329,7 +342,7 @@ test.describe("a folder stays", () => {
       const path = makeWithMount();
       pretendStats((at, stats) => at.includes("with space") && (stats.dev += 1n));
       const seen = listed();
-      expect(removeFolder(path)).toBe("something is mounted in it");
+      expect(emptyFolder(path)).toBe("something is mounted in it");
       expect(seen).toEqual(["."]);
       expect(existsSync(join(path, "with space/theirs"))).toBe(true);
     });
@@ -341,13 +354,13 @@ test.describe("a folder stays", () => {
       for (const at of [fs.realpathSync(path), mount(path)]) {
         pretendMounts("/", at);
         const seen = listed();
-        expect(removeFolder(path)).toBe("something is mounted in it");
+        expect(emptyFolder(path)).toBe("something is mounted in it");
         expect(seen).toEqual([]);
       }
       expect(looked.filter((at) => at !== path && at !== ".")).toEqual([]);
       // A neighbour whose name only begins the same does not count.
       pretendMounts("/", `${fs.realpathSync(path)}-other`);
-      expect(removeFolder(path)).toBeUndefined();
+      expect(emptyFolder(path)).toBeUndefined();
     });
 
     test("or that cannot be found out", () => {
@@ -358,7 +371,7 @@ test.describe("a folder stays", () => {
           throw new Error("EACCES");
         },
       });
-      expect(removeFolder(path)).toBe("EACCES");
+      expect(emptyFolder(path)).toBe("EACCES");
       expect(existsSync(join(path, "with space/theirs"))).toBe(true);
     });
   });
@@ -380,11 +393,19 @@ test("a name that leads elsewhere is refused before anything is made", () => {
   expect(readdirSync(own)).toEqual([]);
 });
 
-/** The names of the folders that the helper made and left, without what mkdtemp added. */
-const left = () =>
-  readdirSync(own)
-    .flatMap((name) => /^([a-z]+)-\w{6}$/.exec(name)?.[1] ?? [])
-    .sort();
+/** The names of the folders that the helper made, without what mkdtemp added: those that still have
+ * what the test put there, and those that are empty. Each test here puts something in its own. */
+const folders = () => {
+  const found = { left: [] as string[], emptied: [] as string[] };
+  for (const name of readdirSync(own).sort()) {
+    const kind = /^([a-z]+)-\w{6}$/.exec(name)?.[1];
+    if (kind) found[readdirSync(join(own, name)).length ? "left" : "emptied"].push(kind);
+  }
+  return found;
+};
+/** For the small tests: makes a folder with something in it. */
+const MAKE = `const fill = (path) => { writeFileSync(path + "/file", "x"); return path + "/file"; };
+  const make = (prefix) => fill(temporaryFolder(prefix));`;
 const KEEP = { PI_APP_TEST_KEEP_FOLDERS: "1" };
 
 /** Runs small specs with Playwright, in a process of its own. */
@@ -396,10 +417,11 @@ function playwright(files: Record<string, string>, env: NodeJS.ProcessEnv = {}) 
   for (const [name, body] of Object.entries(files)) {
     writeFileSync(
       join(specs, `${name}.spec.ts`),
-      `import { existsSync, readdirSync, writeFileSync } from "node:fs";
+      `import { existsSync, writeFileSync } from "node:fs";
        import { connect } from "node:net";
        import { expect, test } from ${library};
        import { sharedFolder, temporaryFolder } from ${helper};
+       ${MAKE}
        ${body}`,
     );
   }
@@ -420,41 +442,47 @@ function playwright(files: Record<string, string>, env: NodeJS.ProcessEnv = {}) 
 }
 
 const SPECS = {
-  a: `test("passes", () => { writeFileSync(temporaryFolder("passed-") + "/file", "x"); });
-      test("is meant to fail", () => { test.fail(); temporaryFolder("expected-"); expect(1).toBe(2); });
-      test("is skipped halfway", () => { temporaryFolder("skipped-"); test.skip(); });
+  a: `let first;
+      test("passes", () => { first = make("passed-"); });
+      test("is meant to fail", () => { test.fail(); make("expected-"); expect(1).toBe(2); });
+      test("is skipped halfway", () => { make("skipped-"); test.skip(); });
       test("still has the folders of its own file", () => {
-        temporaryFolder("later-");
-        expect(readdirSync(process.env.TMPDIR).some((name) => name.startsWith("passed-"))).toBe(true);
+        make("later-");
+        expect(existsSync(first)).toBe(true);
       });
-      test("fails", () => { writeFileSync(temporaryFolder("failed-") + "/file", "x"); expect(1).toBe(2); });`,
-  b: `test("passes", () => { temporaryFolder("other-"); });`,
+      test("fails", () => { make("failed-"); expect(1).toBe(2); });`,
+  b: `test("passes", () => { make("other-"); });`,
 };
 
-test("in Playwright, only the folders of tests that passed go", async () => {
+test("in Playwright, only the folders of tests that passed are emptied", async () => {
   skipOnWindows();
   expect(await playwright(SPECS).ended).toBe(1);
-  expect(left()).toEqual(["expected", "failed", "skipped"]);
+  expect(folders()).toEqual({
+    left: ["expected", "failed", "skipped"],
+    emptied: ["later", "other", "passed"],
+  });
 });
 
 test("in Playwright, all folders are left when someone wants to look at them", async () => {
   await playwright(SPECS, KEEP).ended;
-  expect(left()).toEqual(["expected", "failed", "later", "other", "passed", "skipped"]);
+  const left = ["expected", "failed", "later", "other", "passed", "skipped"];
+  expect(folders()).toEqual({ left, emptied: [] });
 });
 
-test("in Playwright, the folders of tests that took no time go too", async () => {
+test("in Playwright, the folders of tests that took no time are emptied too", async () => {
   skipOnWindows();
-  const body = `for (let i = 0; i < 15; i += 1) test("fast " + i, () => { temporaryFolder("fast-"); });`;
+  const body = `for (let i = 0; i < 15; i += 1) test("fast " + i, () => { make("fast-"); });`;
   expect(await playwright({ a: body }).ended).toBe(0);
-  expect(left()).toEqual([]);
+  expect(folders()).toEqual({ left: [], emptied: Array<string>(15).fill("fast") });
 });
 
-test("in Playwright, a folder that several tests share stays", async () => {
-  const body = `test.beforeAll(() => { sharedFolder("shared-"); });
-    test("passes", () => { temporaryFolder("passed-"); });
+test("in Playwright, a folder that several tests share stays as it is", async () => {
+  skipOnWindows();
+  const body = `test.beforeAll(() => { fill(sharedFolder("shared-")); });
+    test("passes", () => { make("passed-"); });
     test("fails", () => { expect(1).toBe(2); });`;
   expect(await playwright({ a: body }).ended).toBe(1);
-  expect(left()).toEqual(expect.arrayContaining(["shared"]));
+  expect(folders()).toEqual({ left: ["shared"], emptied: ["passed"] });
 });
 
 test("every folder that a spec makes before all its tests is a shared one", () => {
@@ -481,7 +509,7 @@ async function cutOff(hangs: string, end: (child: ChildProcess) => void) {
   await once(server, "listening");
   const { child } = playwright(
     {
-      a: `test("passes", () => { temporaryFolder("passed-"); });
+      a: `test("passes", () => { make("passed-"); });
           test("hangs", async () => {
             ${hangs}
             connect(Number(process.env.PORT), "127.0.0.1").on("close", () => process.exit(1));
@@ -503,50 +531,50 @@ async function cutOff(hangs: string, end: (child: ChildProcess) => void) {
   }
 }
 
-test("a run that is killed leaves its folders", async () => {
+test("a run that is killed leaves its folders as they are", async () => {
   test.setTimeout(120_000);
-  await cutOff(`temporaryFolder("cut-");`, (child) => child.kill("SIGKILL"));
-  expect(left()).toEqual(["cut", "passed"]);
+  await cutOff(`make("cut-");`, (child) => child.kill("SIGKILL"));
+  expect(folders()).toEqual({ left: ["cut", "passed"], emptied: [] });
 });
 
-test("a run that is interrupted leaves its folders", async () => {
+test("a run that is interrupted leaves its folders as they are", async () => {
   test.setTimeout(120_000);
-  test.skip(platform === "win32", "there is no such signal, and folders stay anyway");
+  test.skip(platform === "win32", "there is no such signal, and nothing is removed anyway");
   // Like Ctrl+C in a terminal, which reaches all of its processes.
   await cutOff("", ({ pid }) => process.kill(-pid!, "SIGINT"));
-  expect(left()).toEqual(["passed"]);
+  expect(folders()).toEqual({ left: ["passed"], emptied: [] });
   // And like a program that only ends the one it started.
-  await cutOff(`temporaryFolder("cut-");`, (child) => child.kill("SIGINT"));
-  expect(left()).toEqual(["cut", "passed", "passed"]);
+  await cutOff(`make("cut-");`, (child) => child.kill("SIGINT"));
+  expect(folders()).toEqual({ left: ["cut", "passed", "passed"], emptied: [] });
 });
 
-test.describe("a process that ends in the middle leaves the folder", () => {
+test.describe("a process that ends in the middle leaves the folder as it is", () => {
   const wait = `await new Promise((done) => setTimeout(done, 20));`;
   const ends: Record<string, string> = {
-    "in a test": `test("ends", () => { temporaryFolder("cut-"); process.exit(0); });`,
+    "in a test": `test("ends", () => { make("cut-"); process.exit(0); });`,
     "in a hook after a test": `test.afterEach(() => process.exit(0));
-      test("ends", async () => { temporaryFolder("cut-"); ${wait} });`,
+      test("ends", async () => { make("cut-"); ${wait} });`,
     "in a hook after all tests": `test.afterAll(() => process.exit(0));
-      test("ends", async () => { temporaryFolder("cut-"); ${wait} });`,
+      test("ends", async () => { make("cut-"); ${wait} });`,
   };
   for (const [name, body] of Object.entries(ends)) {
     test(name, async () => {
       await playwright({ a: body }).ended;
-      expect(left()).toEqual(["cut"]);
+      expect(folders()).toEqual({ left: ["cut"], emptied: [] });
     });
   }
   test("in a test of node --test", async () => {
-    const body = `test("ends", () => { temporaryFolder("cut-"); process.exit(0); });`;
-    expect((await nodeTest(body)).folders).toEqual(["cut"]);
+    const body = `test("ends", () => { make("cut-"); process.exit(0); });`;
+    expect(await nodeTest(body)).toMatchObject({ left: ["cut"], emptied: [] });
   });
   test("in a file of node --test that is interrupted", async () => {
     skipOnWindows();
-    const body = `test("passes", () => { temporaryFolder("passed-"); });
+    const body = `test("passes", () => { make("passed-"); });
       test("is interrupted", async () => {
         process.kill(process.pid, "SIGINT");
         await new Promise((done) => setTimeout(done, 20_000));
       });`;
-    expect((await nodeTest(body)).folders).toEqual(["passed"]);
+    expect(await nodeTest(body)).toMatchObject({ left: ["passed"], emptied: [] });
   });
 });
 
@@ -556,8 +584,10 @@ async function nodeTest(body: string, env: NodeJS.ProcessEnv = {}) {
   const helper = JSON.stringify(pathToFileURL(join(root, "scripts/temporary-folder.mjs")).href);
   writeFileSync(
     file,
-    `import test from "node:test";
+    `import { writeFileSync } from "node:fs";
+     import test from "node:test";
      import { temporaryFolder } from ${helper};
+     ${MAKE}
      ${body}`,
   );
   // A test that itself runs under `node --test` would report to that one.
@@ -567,16 +597,20 @@ async function nodeTest(body: string, env: NodeJS.ProcessEnv = {}) {
     env: clean,
   }).catch((error: { stdout: string }) => error);
   const total = (name: string) => Number(new RegExp(`^# ${name} (\\d+)$`, "m").exec(stdout)?.[1]);
-  return { folders: left(), passed: total("pass"), failed: total("fail") };
+  return { ...folders(), passed: total("pass"), failed: total("fail") };
 }
 
-test("in node --test, the folders go when the whole file passed", async () => {
+test("in node --test, the folders are emptied when the whole file passed", async () => {
   skipOnWindows();
-  const good = `test("a", () => { temporaryFolder("first-"); }); test("b", () => { temporaryFolder("second-"); });`;
-  const bad = `${good} test("c", () => { throw new Error("no"); });`;
-  expect(await nodeTest(good)).toEqual({ folders: [], passed: 2, failed: 0 });
+  const good = `test("a", () => { make("first-"); }); test("b", () => { make("second-"); });`;
   const both = ["first", "second"];
-  expect(await nodeTest(good, KEEP)).toEqual({ folders: both, passed: 2, failed: 0 });
-  for (const name of readdirSync(own)) rmSync(join(own, name), { recursive: true });
-  expect(await nodeTest(bad)).toEqual({ folders: both, passed: 2, failed: 1 });
+  const clear = () => {
+    for (const name of readdirSync(own)) rmSync(join(own, name), { recursive: true });
+  };
+  const bad = `${good} test("c", () => { throw new Error("no"); });`;
+  expect(await nodeTest(good)).toEqual({ left: [], emptied: both, passed: 2, failed: 0 });
+  clear();
+  expect(await nodeTest(good, KEEP)).toEqual({ left: both, emptied: [], passed: 2, failed: 0 });
+  clear();
+  expect(await nodeTest(bad)).toEqual({ left: both, emptied: [], passed: 2, failed: 1 });
 });
