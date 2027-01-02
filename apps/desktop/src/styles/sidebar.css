@@ -148,7 +148,7 @@
 }
 
 .shortcut-tooltip-wrap.thread-grouping:hover .shortcut-tooltip,
-.shortcut-tooltip-wrap.thread-grouping:focus-within .shortcut-tooltip {
+.shortcut-tooltip-wrap.thread-grouping:has(:focus-visible) .shortcut-tooltip {
   opacity: 1;
   transform: none;
 }
@@ -865,8 +865,9 @@
   display: inline-flex;
 }
 
-/* Lift the hovered row so its archive tooltip draws over the rows below. */
-.session-row:hover {
+/* Lift the hovered or keyboard-focused row so its archive tooltip draws over the rows below. */
+.session-row:hover,
+.session-row:has(:focus-visible) {
   z-index: 3;
 }
 
@@ -877,7 +878,7 @@
 }
 
 .session-row .session-row__tooltip-wrap:hover .session-row__tooltip,
-.session-row .session-row__tooltip-wrap:focus-within .session-row__tooltip {
+.session-row .session-row__tooltip-wrap:has(:focus-visible) .session-row__tooltip {
   transform: none;
 }
 

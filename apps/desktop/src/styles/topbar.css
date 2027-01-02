@@ -119,7 +119,7 @@
 }
 
 .shortcut-tooltip-wrap:hover .shortcut-tooltip,
-.shortcut-tooltip-wrap:focus-within .shortcut-tooltip {
+.shortcut-tooltip-wrap:has(:focus-visible) .shortcut-tooltip {
   opacity: 1;
   transform: translateX(-50%);
 }
@@ -131,7 +131,7 @@
 }
 
 .topbar__tooltip-wrap:hover .topbar__tooltip,
-.topbar__tooltip-wrap:focus-within .topbar__tooltip {
+.topbar__tooltip-wrap:has(:focus-visible) .topbar__tooltip {
   transform: none;
 }
 
