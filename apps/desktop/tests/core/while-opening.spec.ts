@@ -1,5 +1,4 @@
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -18,37 +17,50 @@ const SLOW = "Opens slowly";
 const OTHER = "Another thread";
 const NAMED = "Named meanwhile";
 
-interface Hooks {
-  letGo?: () => void;
-  /** How many reads are held, while they are. */
-  reads?: number;
-}
+type Moment = "loading" | "starting" | "disk";
 
 /**
- * Opening the thread with "First" goes on while there is `hold.txt`: as it loads, or right after.
- * A turn changes the name and the model of the thread while there is `change.txt`.
+ * Opening the thread with "First" goes on while there is `hold.txt`: as its extensions load, or
+ * right after, or as a file is read whose name fits what `hold.txt` says by then.
  */
-const extension = (moment: "loading" | "starting") => `
-import { existsSync, writeFileSync } from "node:fs";
+const extension = (moment: Moment) => `
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
-const cwd = process.env.TEST_FOLDER;
+const hold = join(process.env.TEST_FOLDER, "hold.txt");
 const wait = async () => {
-  if (!existsSync(join(cwd, "hold.txt"))) return;
-  writeFileSync(join(cwd, "opening.txt"), "");
-  while (existsSync(join(cwd, "hold.txt"))) await new Promise((done) => setTimeout(done, 20));
+  if (!existsSync(hold)) return;
+  appendFileSync(join(process.env.TEST_FOLDER, "opening.txt"), ".");
+  while (existsSync(hold)) await new Promise((done) => setTimeout(done, 20));
 };
+function slowDisk() {
+  if (globalThis.isDiskSlow) return;
+  globalThis.isDiskSlow = true;
+  const { promises } = process.getBuiltinModule("node:fs");
+  for (const name of ["link", "open", "readFile"]) {
+    const original = promises[name];
+    promises[name] = async (...args) => {
+      const held = existsSync(hold) && readFileSync(hold, "utf8");
+      if (held && args.some((arg) => new RegExp(held).test(String(arg)))) await wait();
+      return original(...args);
+    };
+  }
+  syncBuiltinESMExports();
+}
 export default async function slow(pi) {
-  pi.on("agent_start", async (_event, { modelRegistry }) => {
-    if (!existsSync(join(cwd, "change.txt"))) return;
-    pi.setSessionName("${NAMED}");
-    await pi.setModel(modelRegistry.find("scripted-test", "other"));
-  });
-  ${moment === "loading" ? "await wait();" : 'pi.on("session_start", (_event, { sessionManager }) => JSON.stringify(sessionManager.getEntries()).includes("First") ? wait() : undefined);'}
+  ${
+    {
+      loading: "await wait();",
+      starting:
+        'pi.on("session_start", (_event, { sessionManager }) => JSON.stringify(sessionManager.getEntries()).includes("First") ? wait() : undefined);',
+      disk: "slowDisk();",
+    }[moment]
+  }
 }
 `;
 
 /** An app with two threads. One of them, with an answered message, is opened after a restart. */
-async function setUp(moment: "loading" | "starting") {
+async function setUp(moment: Moment) {
   let answered = Promise.resolve();
   const asks = () => server.requests.filter(({ toolNames }) => toolNames.includes("bash"));
   const { launch, server, workspace, userDataDir } = await scriptedApp(
@@ -62,8 +74,11 @@ async function setUp(moment: "loading" | "starting") {
   );
   for (const name of ["models.json", "settings.json"]) {
     const path = join(userDataDir, "agent", name);
-    const saved = JSON.parse(await readFile(path, "utf8"));
-    saved.providers?.["scripted-test"].models.push({ id: "other" });
+    const saved = JSON.parse(await readFile(path, "utf8")) as {
+      providers?: Record<string, { models: { id: string }[] }>;
+      enabledModels?: string[];
+    };
+    saved.providers?.["scripted-test"]?.models.push({ id: "other" });
     saved.enabledModels?.push("scripted-test/other");
     await writeFile(path, JSON.stringify(saved));
   }
@@ -112,9 +127,12 @@ async function setUp(moment: "loading" | "starting") {
       answered = new Promise((resolve) => (answer = resolve));
       return answer;
     },
-    hold: () => writeFile(file("hold.txt"), ""),
-    change: () => writeFile(file("change.txt"), ""),
-    isOpening: () => expect.poll(() => existsSync(file("opening.txt"))).toBe(true),
+    hold: (files = "") => writeFile(file("hold.txt"), files),
+    /** Until so many wait for the end of the opening. */
+    isOpening: (waiting = 1) =>
+      expect
+        .poll(() => readFile(file("opening.txt"), "utf8").catch(() => ""))
+        .toHaveLength(waiting),
     finish: () => rm(file("hold.txt"), { force: true }),
     isSaved: (text: string, where: "ui-state.json" | "attachments" = "ui-state.json") =>
       expect
@@ -182,28 +200,24 @@ for (const end of ["quit", "forceQuit"] as const)
     }
   });
 
-test("a picture that was sent while its thread opens is kept when another window adds one", async () => {
-  const thread = await clicked(({ window }) => pasteTinyPng(window(), "sent.png", "composer"));
+test("a picture that was sent while its thread opens is kept when another one is added", async () => {
+  const thread = await setUp("disk");
   try {
+    await pasteTinyPng(thread.window(), "sent.png", "composer");
+    await expect(thread.pictures()).toHaveCount(1);
+    await thread.quit();
+    // Its file is taken for this app, which everything else of the opening waits for.
+    await thread.hold(`${thread.target.sessionId}.*lease`);
+    await thread.start();
+    await thread.isOpening();
     await thread.send("Second");
     await expect(thread.rows().last().locator(".timeline-item__attachment")).toHaveCount(1);
-    const { electronApp } = thread.app();
-    const opened = electronApp.waitForEvent("window");
-    await electronApp.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows()[0]!.webContents.sendInputEvent({
-        type: "keyDown",
-        keyCode: "n",
-        modifiers: [process.platform === "darwin" ? "meta" : "control", "shift"],
-      }),
-    );
-    const other = await opened;
-    await expect(other.getByTestId("composer")).toBeVisible();
-    await pasteTinyPng(other, "later.png", "composer");
+    await pasteTinyPng(thread.window(), "later.png", "composer");
+    await expect(thread.pictures()).toHaveCount(1);
     await thread.isSaved("later.png", "attachments");
     await thread.forceQuit();
     await thread.finish();
     await thread.start();
-    await selectSession(thread.window(), SLOW);
     await expect(thread.box()).toHaveValue("Second");
     await expect(thread.pictures()).toHaveCount(2);
     await expect(thread.rows()).toHaveText([/First$/]);
@@ -214,53 +228,32 @@ test("a picture that was sent while its thread opens is kept when another window
 
 for (const during of ["", ", also after a look at all threads"])
   test(`a turn, a name and a model from while a thread opens stay when that ends${during}`, async () => {
-    const thread = await setUp("loading");
+    const thread = await setUp("disk");
     let answer = () => {};
     try {
-      await selectSession(thread.window(), OTHER);
+      await pasteTinyPng(thread.window(), "kept.png", "composer");
+      await expect(thread.pictures()).toHaveCount(1);
       await thread.quit();
+      // What is kept of its box is read last.
+      await thread.hold(`attachments.*${thread.target.sessionId}`);
       await thread.start();
-      await thread.change();
-      // What is kept of its box is read while the thread opens, here from a slow disk.
-      await thread.app().electronApp.evaluate(() => {
-        const { promises } = process.getBuiltinModule("node:fs");
-        const { syncBuiltinESMExports } = process.getBuiltinModule("node:module");
-        const hooks = globalThis as Hooks;
-        const released = new Promise<void>((resolve) => (hooks.letGo = resolve));
-        const { readFile } = promises;
-        hooks.reads = 0;
-        promises.readFile = (async (...args: Parameters<typeof readFile>) => {
-          if (hooks.reads !== undefined && String(args[0]).includes("attachments")) {
-            hooks.reads += 1;
-            await released;
-          }
-          return readFile(...args);
-        }) as typeof readFile;
-        syncBuiltinESMExports();
-      });
-      const reads = () => thread.app().electronApp.evaluate(() => (globalThis as Hooks).reads);
-      const inPage = (what: "selectSession" | "submitComposer", target: typeof thread.target) => {
-        const done = thread.window().evaluate(
-          async ([what, target]) => {
-            await globalThis.window.piApp![what](target, "Elsewhere");
-          },
-          [what, target] as const,
-        );
-        // Told below, and not when the app closes before.
-        done.catch(() => undefined);
-        return done;
-      };
-      const other = await thread.session(OTHER);
-      const ends = [inPage("selectSession", thread.target)];
-      await expect(thread.rows()).toHaveText([/First$/]);
-      await expect.poll(reads).toBe(1);
+      await thread.isOpening();
+      let looked = Promise.resolve();
       if (during) {
-        // So does the end of a turn in another thread.
-        ends.push(inPage("submitComposer", other.target));
-        await expect.poll(reads).toBe(2);
+        // The end of a turn in another thread looks at all threads, and waits for the one in view.
+        const other = await thread.session(OTHER);
+        looked = thread.window().evaluate(async (target) => {
+          await globalThis.window.piApp!.submitComposer(target, "Elsewhere");
+        }, other.target);
+        // Told below, and not when the app closes before.
+        looked.catch(() => undefined);
+        await thread.isOpening(2);
       }
-      // What is sent is saved as usual.
-      await thread.app().electronApp.evaluate(() => void delete (globalThis as Hooks).reads);
+      // Those go on waiting, and what is sent is saved as usual.
+      await thread.hold();
+      await thread.send(`/name ${NAMED}`);
+      await expect(thread.window().locator(".chat-header__title")).toHaveText(NAMED);
+      await thread.send("/model scripted-test:other");
       answer = thread.work();
       await thread.send("Second");
       const now = async () => {
@@ -272,8 +265,11 @@ for (const during of ["", ", also after a look at all threads"])
       const changed = { title: NAMED, model: "other", status: "running" };
       await expect.poll(now).toEqual(changed);
       await expect(thread.window().getByTestId("stop")).toBeVisible();
-      await thread.app().electronApp.evaluate(() => (globalThis as Hooks).letGo?.());
-      await Promise.all(ends);
+      await expect(thread.pictures()).toHaveCount(0);
+      await thread.finish();
+      // Its box is shown as the last step of the opening.
+      await expect(thread.pictures()).toHaveCount(1);
+      await looked;
       expect(await now()).toEqual(changed);
       await expect(thread.window().getByTestId("stop")).toBeVisible();
     } finally {
