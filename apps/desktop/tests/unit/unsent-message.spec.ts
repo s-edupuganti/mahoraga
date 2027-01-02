@@ -300,11 +300,13 @@ test("a picture added while a message is put in the queue is saved", async () =>
   expect(thread.saved.at(-1)).toEqual(["b"]);
 });
 
-test("a removed picture is not read again from the disk when that could not be saved", async () => {
-  const thread = box({ saving: fail });
+test("a removed picture is not read again from the disk when that could not be saved, which is said", async () => {
+  let told = 0;
+  const thread = box({ saving: fail, telling: () => void (told += 1) });
   thread.attachments.set(key, [picture("a")]);
-  await expect(thread.owner.removeComposerAttachment(sessionRef, "a")).rejects.toThrow("no room");
+  await thread.owner.removeComposerAttachment(sessionRef, "a");
   expect(thread.attachments.get(key)).toEqual([]);
+  expect(told).toBe(1);
 });
 
 test("a command that does not run here leaves the pictures that wait", async () => {
