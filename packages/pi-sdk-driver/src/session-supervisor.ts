@@ -294,6 +294,8 @@ interface ManagedSessionRecord {
   runAwaitingSettle: boolean;
   /** The user stopped the run in runAwaitingSettle; only its agent_settled clears this. */
   stopBeforeSettle: boolean;
+  /** Steps that a Stop ended before they began, until the message that is saved says how. */
+  endedUnstarted: Set<string>;
   /** What waits. A message leaves this list when pi starts it, and only then (see setWaiting). */
   queuedMessages: readonly SessionQueuedMessage[];
   /** On their way to the model, and the thread may not have them yet. */
@@ -2447,6 +2449,7 @@ export class SessionSupervisor {
       stoppedReplyId: undefined,
       runAwaitingSettle: false,
       stopBeforeSettle: false,
+      endedUnstarted: new Set(),
       queuedMessages: [],
       leavingMessages: [],
       keptMessages: { leaving: [], waiting: [] },
@@ -3581,6 +3584,14 @@ export class SessionSupervisor {
             record,
           );
         }
+        if (
+          event.type === "message_end" &&
+          event.message.role === "toolResult" &&
+          record.endedUnstarted.delete(event.message.toolCallId)
+        ) {
+          const { toolCallId, isError } = event.message;
+          return stepFinished(record, toolCallId, isError, event.message);
+        }
         return [sessionUpdatedEvent(record)];
       case "message_update":
         this.updatePreviewFromMessage(record, event.message);
@@ -3626,19 +3637,20 @@ export class SessionSupervisor {
           record,
         );
       case "tool_execution_end":
-        return toDriverEvents(
-          {
-            type: "toolFinished" as const,
-            sessionRef: record.ref,
-            timestamp,
-            callId: event.toolCallId,
-            success: !event.isError,
-            // Match the saved tool result. Pi 0.99 results can also carry structuredContent
-            // (up to 1 MiB of bash output) that Pi never saves.
-            output: persistedToolOutput(event.result),
-          },
-          record,
-        );
+        // Pi puts its own "Operation aborted" here, also over the reason an extension gave for not
+        // letting the step run. The extension can only put that into the message, which comes next:
+        // no step of the reply runs by then. One that had begun has a duration, and a step of a
+        // script has no message.
+        if (
+          event.isError &&
+          event.durationMs === undefined &&
+          event.parentToolCallId === undefined &&
+          record.session?.agent.signal?.aborted
+        ) {
+          record.endedUnstarted.add(event.toolCallId);
+          return [sessionUpdatedEvent(record)];
+        }
+        return stepFinished(record, event.toolCallId, event.isError, event.result);
       case "turn_end":
         // The reply is persisted by turn_end, so pi's context count includes it.
         this.refreshUsage(record);
@@ -4670,6 +4682,27 @@ function toDriverEvents(
   const id = runId ?? record.runningRunId;
   const event = id ? { ...base, runId: id } : base;
   return [event, sessionUpdatedEvent(record)];
+}
+
+function stepFinished(
+  record: ManagedSessionRecord,
+  callId: string,
+  isError: boolean,
+  result: unknown,
+): SessionDriverEvent[] {
+  return toDriverEvents(
+    {
+      type: "toolFinished",
+      sessionRef: record.ref,
+      timestamp: nowIso(),
+      callId,
+      success: !isError,
+      // Match the saved tool result. Pi 0.99 results can also carry structuredContent
+      // (up to 1 MiB of bash output) that Pi never saves.
+      output: persistedToolOutput(result),
+    },
+    record,
+  );
 }
 
 /** Its run is over, and the news of its last steps still waits. */

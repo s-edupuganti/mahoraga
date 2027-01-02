@@ -29,7 +29,13 @@ const rowsOf = (items: readonly SessionTranscriptItem[]) =>
 
 type Reply =
   | { readonly text: string; readonly ends?: boolean }
-  | { readonly tool: string; readonly args?: object; readonly ends?: boolean }
+  | {
+      readonly tool: string;
+      /** A second step in the same reply. */
+      readonly and?: string;
+      readonly args?: object;
+      readonly ends?: boolean;
+    }
   | "nothing"
   | "an error"
   /** Pi does not ask again after this one. */
@@ -54,10 +60,15 @@ async function setUp(t: TestContext, replies: readonly Reply[], extension?: Exte
       );
     if ("text" in reply) part({ role: "assistant", content: reply.text });
     else {
-      const call = { name: reply.tool, arguments: JSON.stringify(reply.args ?? {}) };
+      const names = [reply.tool, ...(reply.and ? [reply.and] : [])];
       part({
         role: "assistant",
-        tool_calls: [{ index: 0, id: `step-${asked}`, type: "function", function: call }],
+        tool_calls: names.map((name, index) => ({
+          index,
+          id: `step-${asked}${index ? `-${index}` : ""}`,
+          type: "function",
+          function: { name, arguments: JSON.stringify(reply.args ?? {}) },
+        })),
       });
     }
     if (reply.ends === false) return;
@@ -290,6 +301,68 @@ for (const [moment, replies, shows] of [
     await Promise.all([sent, stopped]);
     assert.deepEqual(rowsOf(await thread.shown()), shows);
     assert.deepEqual(rowsOf(await thread.afterRestart()), shows);
+  });
+}
+
+const NOT_RUN = "It was not run, because nobody answered before the Stop.";
+/** Asks before `quick`, and puts its own words in the result if a Stop ends the question. */
+const asksFirst: ExtensionFactory = (pi) => {
+  const unanswered = new Set<string>();
+  steps(pi);
+  pi.on("tool_call", async ({ toolCallId, toolName }, { signal }) => {
+    if (toolName === "wrong") return { block: true, reason: "The person said no" };
+    if (toolName !== "quick") return undefined;
+    begun.add("question");
+    await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve()));
+    unanswered.add(toolCallId);
+    return { block: true, reason: NOT_RUN };
+  });
+  pi.on("message_end", ({ message }) =>
+    message.role === "toolResult" && unanswered.delete(message.toolCallId)
+      ? { message: { ...message, content: [{ type: "text", text: NOT_RUN }] } }
+      : undefined,
+  );
+};
+
+for (const [what, reply, begins, says] of [
+  ["at its question", { tool: "quick" }, "question", [NOT_RUN]],
+  [
+    "at its question, with one behind it",
+    { tool: "quick", and: "finishes" },
+    "question",
+    [NOT_RUN, "Operation aborted"],
+  ],
+  [
+    "at its question, after a no to the one before",
+    { tool: "wrong", and: "quick" },
+    "question",
+    ["The person said no", NOT_RUN],
+  ],
+  ["while it ran", { tool: "waits" }, "waits", ["The step was stopped"]],
+] as const) {
+  await test(`a step that was stopped ${what} is told once, in the words that are saved`, async (t) => {
+    begun = new Set();
+    const thread = await setUp(t, [reply, { text: "Another answer" }], asksFirst);
+    const sent = thread.send("Begin");
+    await stepBegan(begins)();
+    await thread.stop();
+    await sent;
+    // Whatever is told of the stopped run is told before this.
+    await thread.send("Go on");
+    await has("runCompleted")(thread);
+    const saved = (await thread.afterRestart()).flatMap((item) =>
+      item.kind === "tool" ? [[item.callId, item.status, item.output]] : [],
+    );
+    const told = thread.events.flatMap((event) =>
+      event.type === "toolFinished"
+        ? [[event.callId, event.success ? "success" : "error", event.output]]
+        : [],
+    );
+    assert.deepEqual(told, saved);
+    assert.deepEqual(
+      told.map(([, , output]) => (output as { content: { text: string }[] }).content[0]?.text),
+      says,
+    );
   });
 }
 

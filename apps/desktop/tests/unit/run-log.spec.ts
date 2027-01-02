@@ -7,6 +7,7 @@ import { createEmptyDesktopAppState } from "../../contracts/desktop-state";
 import {
   levelTooLowReason,
   nobodyAnsweredReason,
+  notRunReason,
   userSaidNoReason,
 } from "../../contracts/held-step";
 import { builtInScreenToolName } from "../../contracts/screen-driver-tools";
@@ -138,6 +139,15 @@ test("a step says its kind, decision, outcome and time, and never its content", 
   );
   expect(step("write", {}, false, text(nobodyAnsweredReason("shell")))).toMatch(
     /decision=blocked ok=false/,
+  );
+  const ended = notRunReason("shell", "the run ended before the question was answered.");
+  expect(step("write", {}, false, text(ended))).toMatch(/decision=not-run ok=false/);
+  // Mahoraga itself held this one back.
+  const refused = notRunReason("shell", "screen input cannot run beside a script.");
+  expect(step("write", {}, false, text(refused))).toMatch(/decision=blocked ok=false/);
+  // Pi says this of a step that had begun too, so it is no proof that nothing ran.
+  expect(step("write", {}, false, text("Operation aborted"))).toMatch(
+    /decision=allowed ok=false/,
   );
 });
 

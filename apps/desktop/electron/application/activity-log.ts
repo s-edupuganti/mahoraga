@@ -9,7 +9,7 @@ import type {
   SessionTokenCounts,
 } from "@pi-gui/session-driver";
 import type { DesktopAppState } from "../../contracts/desktop-state";
-import { wasHeldBack } from "../../contracts/held-step";
+import { type HeldStep, heldStepOf, wasHeldBack } from "../../contracts/held-step";
 import type { ScreenCompanionState } from "../../contracts/mahoraga";
 import { builtInScreenTool } from "../../contracts/screen-driver-tools";
 import { freefallStepOf, screenOutcomeOf, screenReplyWords } from "../../contracts/screen-outcome";
@@ -343,24 +343,29 @@ function screenNumbers({ screenCalls, staleFrames, tokensBefore, tokens }: Run):
   };
 }
 
+function decisionOn(held: HeldStep | undefined): string {
+  if (!held) return "allowed";
+  if (held.kind === "said-no") return "refused";
+  // Nobody decided: the run ended first. Every other reason is Mahoraga's own.
+  return held.kind === "not-run" && held.because.startsWith("the run ended ")
+    ? "not-run"
+    : "blocked";
+}
+
 function finishedStep({ toolName, input }: RunningStep, success: boolean, output: unknown): Fields {
   const screenTool = screenToolName(toolName);
   const texts = textsOf(output);
   const seen = screenTool === "observe" || screenTool === "set_mode" ? parsed(texts) : {};
   const mode = asScreenMode(screenModeOf(output) ?? seen.mode);
   const { surface, kind } = classifyToolCall(toolName, input, mode);
-  const held = !success && wasHeldBack(output);
+  const held = success ? undefined : heldStepOf(output);
   const acted = success && (screenTool === "act" || screenTool === "point");
   const refusedMode = screenTool === "set_mode" && !success && !held;
   return {
     tool: toolName,
     surface,
     kind,
-    decision: !held
-      ? "allowed"
-      : texts.some((text) => text.startsWith("The user said no"))
-        ? "refused"
-        : "blocked",
+    decision: decisionOn(held),
     ok: success,
     mode,
     label:
