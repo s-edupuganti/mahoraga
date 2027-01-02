@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { createConversationOwner } from "../../electron/conversation/app-store-composer";
+import {
+  createConversationOwner,
+  NOT_STOPPED,
+} from "../../electron/conversation/app-store-composer";
 import { NEW_THREAD_PLACEHOLDER_TITLE } from "../../electron/conversation/thread-title-constants";
 import { createWorkspaceOwner } from "../../electron/workspace/app-store-workspace";
 import type { RefreshStateOptions } from "../../electron/application/refresh-state-options";
@@ -7,13 +10,26 @@ import type { RefreshStateOptions } from "../../electron/application/refresh-sta
 const shown = { workspaceId: "w", sessionId: "shown" };
 const other = { workspaceId: "w", sessionId: "other" };
 
-/** Two threads that each have a message above their box. The window shows the first. */
-function fixture(status: "idle" | "running", whileWorking?: () => unknown) {
+/**
+ * Two threads that each have a message above their box. The window shows the first. `whileWorking`
+ * runs while the app waits for the driver.
+ */
+function fixture(
+  status: "idle" | "running",
+  whileWorking?: () => unknown,
+  whileOpening?: () => unknown,
+) {
   const errors = new Map<string, string>([
     ["w:shown", "Not stopped."],
     ["w:other", "Not sent."],
   ]);
   const told: string[] = [];
+  let lastError = errors.get("w:shown");
+  /** The app says this in the thread. */
+  const say = (thread: typeof shown, text: string) => {
+    errors.set(`w:${thread.sessionId}`, text);
+    if (thread.sessionId === shown.sessionId) lastError = text;
+  };
   const owner = createConversationOwner({
     initialize: async () => undefined,
     conversationState: {
@@ -34,18 +50,32 @@ function fixture(status: "idle" | "running", whileWorking?: () => unknown) {
     driver: {
       sendUserMessage: async (_ref: unknown, { text }: { readonly text: string }) => {
         told.push(text);
-        whileWorking?.();
+        await whileWorking?.();
       },
       changeQueuedMessages: async (
         _ref: unknown,
         change: (waiting: readonly unknown[]) => readonly unknown[],
       ) => {
         told.push(`${change([{ id: "waiting", text: "Wait" }]).length} waiting`);
+        whileWorking?.();
+      },
+      cancelCurrentRun: async () => {
+        whileWorking?.();
+        return true;
+      },
+      holdQueuedMessage: async (_ref: unknown, id: string) => {
+        whileWorking?.();
+        return { id, text: "Wait", mode: "followUp", createdAt: "", updatedAt: "" };
       },
     },
     runtimeForWorkspace: () => undefined,
+    isSelectedSession: ({ sessionId }: typeof shown) => sessionId === shown.sessionId,
+    clearConversationError: () => {
+      errors.delete("w:shown");
+      lastError = undefined;
+    },
     sessionFromState: () => ({ status, title: "", updatedAt: "" }),
-    ensureSessionReady: async () => undefined,
+    ensureSessionReady: async () => whileOpening?.(),
     newsShown: async () => undefined,
     persistComposerAttachments: async () => undefined,
     getLearnedRuntimeCommandCompatibility: () => undefined,
@@ -54,7 +84,9 @@ function fixture(status: "idle" | "running", whileWorking?: () => unknown) {
     refreshSessionCommandsFor: async () => undefined,
     setComposerDraftForSession: () => undefined,
     hasOtherWindows: () => false,
+    getQueuedComposerMessages: () => [],
     getQueuedComposerEditState: () => undefined,
+    setQueuedComposerEditState: () => undefined,
     recordUserMessageRecency: () => true,
     publishSelectedTranscriptFor: () => undefined,
     schedulePersistUiState: () => undefined,
@@ -62,13 +94,21 @@ function fixture(status: "idle" | "running", whileWorking?: () => unknown) {
     // As the app does it: of the thread in view, whichever had the change.
     refreshState: async ({ clearLastError }: RefreshStateOptions) => {
       if (clearLastError) errors.delete("w:shown");
+      lastError = errors.get("w:shown");
       return {};
     },
     withSessionError: async (_ref: unknown, error: unknown) => {
       throw error;
     },
   } as never);
-  return { owner, errors, told };
+  return {
+    owner,
+    errors,
+    told,
+    say,
+    inSight: () => lastError,
+    end: () => (status = "idle"),
+  };
 }
 
 for (const status of ["idle", "running"] as const) {
@@ -98,7 +138,11 @@ for (const status of ["idle", "running"] as const) {
 }
 
 test("what a person changes about waiting messages takes away the message of that thread only", async () => {
-  for (const change of ["removeQueuedComposerMessage", "steerQueuedComposerMessage"] as const) {
+  for (const change of [
+    "removeQueuedComposerMessage",
+    "steerQueuedComposerMessage",
+    "editQueuedComposerMessage",
+  ] as const) {
     const { owner, errors } = fixture("running");
     await owner[change](other, "waiting");
     expect([...errors]).toEqual([["w:shown", "Not stopped."]]);
@@ -107,12 +151,98 @@ test("what a person changes about waiting messages takes away the message of tha
   }
 });
 
-test("a message that comes up while a sent one is worked on is still there after that", async () => {
-  const { owner, errors } = fixture("idle", (): unknown =>
-    errors.set("w:shown", "Not stopped, the second."),
-  );
+type Act = (owner: ReturnType<typeof fixture>["owner"], thread: typeof shown) => Promise<unknown>;
+const ACTIONS = {
+  edit: (owner, thread) => owner.editQueuedComposerMessage(thread, "waiting"),
+  remove: (owner, thread) => owner.removeQueuedComposerMessage(thread, "waiting"),
+  steer: (owner, thread) => owner.steerQueuedComposerMessage(thread, "waiting"),
+  stop: (owner, thread) => owner.cancelCurrentRun(thread, "run", "Too late."),
+  "send to wait": (owner, thread) => owner.submitComposer(thread, "Go on"),
+  "typed command": (owner, thread) => owner.submitComposer(thread, "/go"),
+} satisfies Record<string, Act>;
+
+for (const [name, act] of Object.entries(ACTIONS)) {
+  for (const thread of [shown, other]) {
+    test(`what comes up while the driver is at a ${name} in the thread ${thread === shown ? "in view" : "not in view"} is still there after that`, async () => {
+      const key = `w:${thread.sessionId}`;
+      const was = fixture("running").errors.get(key)!;
+      // Also if it says the same as what was there when the person did it.
+      for (const newer of ["Not stopped, the second.", was]) {
+        const { owner, errors, say, inSight } = fixture("running", () => say(thread, newer));
+        await act(owner, thread);
+        expect(errors.get(key)).toBe(newer);
+        expect(inSight()).toBe(thread === shown ? newer : "Not stopped.");
+      }
+      // And nothing that came up leaves nothing.
+      const { owner, errors } = fixture("running");
+      await act(owner, thread);
+      expect([...errors.keys()]).toEqual([thread === shown ? "w:other" : "w:shown"]);
+    });
+  }
+}
+
+test("what comes up while a thread opens for a message, or works on it, is still there", async () => {
+  const comesUp = (): unknown => errors.set("w:shown", "Not stopped, the second.");
+  let { owner, errors } = fixture("idle", comesUp);
   await owner.submitComposer(shown, "Go on");
   expect(errors.get("w:shown")).toBe("Not stopped, the second.");
+  ({ owner, errors } = fixture("idle", undefined, comesUp));
+  await owner.submitComposer(shown, "Go on");
+  expect(errors.get("w:shown")).toBe("Not stopped, the second.");
+});
+
+for (const name of ["remove", "edit"] as const)
+  test(`a ${name} that fails leaves what the app says`, async () => {
+    const fail = () => {
+      throw new Error("The thread cannot be opened.");
+    };
+    const { owner, errors } = fixture("running", fail);
+    await expect(ACTIONS[name](owner, shown)).rejects.toThrow();
+    expect(errors.get("w:shown")).toBe("Not stopped.");
+
+    const newer = fixture("running", () => {
+      newer.errors.set("w:shown", "Not stopped, the second.");
+      fail();
+    });
+    await expect(ACTIONS[name](newer.owner, shown)).rejects.toThrow();
+    expect(newer.errors.get("w:shown")).toBe("Not stopped, the second.");
+  });
+
+test("that a Stop came too late is not said again after an action that failed, if its run has ended", async () => {
+  for (const ended of [false, true]) {
+    const { owner, errors, say, end } = fixture("running", () => {
+      if (ended) end();
+      throw new Error("The thread cannot be opened.");
+    });
+    say(shown, NOT_STOPPED);
+    await expect(ACTIONS.remove(owner, shown)).rejects.toThrow();
+    expect(errors.get("w:shown")).toBe(ended ? undefined : NOT_STOPPED);
+  }
+});
+
+test("typing takes away the message of the thread it was typed in, also when the window went on", async () => {
+  const { owner, errors, inSight } = fixture("idle");
+  await owner.updateComposerDraft(other, "G");
+  expect([...errors]).toEqual([["w:shown", "Not stopped."]]);
+  expect(inSight()).toBe("Not stopped.");
+  await owner.updateComposerDraft(shown, "G");
+  expect([...errors]).toEqual([]);
+  expect(inSight()).toBeUndefined();
+});
+
+test("what comes up while a message waits for the turn that is just starting is still there", async () => {
+  const { owner, errors, told, say } = fixture("idle", async () => {
+    // It is sent while the first one is still on its way, and has to wait for that.
+    if (told.length > 1) return;
+    second = owner.submitComposer(shown, "And this");
+    await new Promise(setImmediate);
+    say(shown, "About the first");
+  });
+  let second: Promise<unknown> | undefined;
+  await owner.submitComposer(shown, "Go on");
+  await second;
+  expect(told).toEqual(["Go on", "And this"]);
+  expect(errors.get("w:shown")).toBe("About the first");
 });
 
 test("the title that a new thread gets by itself leaves the message above the box", async () => {

@@ -146,6 +146,20 @@ test("sending it again takes away what the app said before, and not what it says
   expect([...later.above]).toEqual([[key, "Not stopped."]]);
 });
 
+test("what the app says while sending it again is prepared stays, and a late press takes nothing away", async () => {
+  const of = thread({ switching: () => of.above.set(key, "Not saved.") });
+  await of.press();
+  expect(of.sent).toHaveLength(1);
+  expect([...of.above]).toEqual([[key, "Not saved."]]);
+
+  const late = thread();
+  await late.press();
+  late.goOn();
+  late.above.set(key, "Not saved.");
+  await late.press();
+  expect([...late.above]).toEqual([[key, "Not saved."]]);
+});
+
 test("two presses send it once also while the thread is brought back from the archive", async () => {
   let second: Promise<void> | undefined;
   let getsThere = () => {};
