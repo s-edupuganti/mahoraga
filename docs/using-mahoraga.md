@@ -117,17 +117,29 @@ If you once gave Freefall an AI company of its own in Freefall's settings, Freef
 
 ## Shortcuts
 
-| Shortcut                                                 | Does                              |
-| -------------------------------------------------------- | --------------------------------- |
-| <kbd>⌘</kbd> <kbd>K</kbd>                                | Search chats, folders and actions |
-| <kbd>⌘</kbd> <kbd>P</kbd>                                | Open a file in the current folder |
-| <kbd>Ctrl</kbd> <kbd>Tab</kbd>                           | Switch between recent threads     |
-| <kbd>⌘</kbd> <kbd>1</kbd> to <kbd>9</kbd>                | Jump to a thread in the sidebar   |
-| <kbd>⌘</kbd> <kbd>J</kbd>                                | Show or hide the terminal         |
-| <kbd>⌘</kbd> <kbd>R</kbd>                                | Show or hide the Review tab       |
-| <kbd>⌘</kbd> <kbd>⌥</kbd> <kbd>B</kbd>                   | Show or hide the workbench        |
-| <kbd>Enter</kbd> while the agent is working              | Queue a follow-up                 |
-| <kbd>⌘</kbd> <kbd>Enter</kbd> while the agent is working | Steer the current run             |
+**Settings > Keyboard shortcuts** has this list too. <kbd>⌃</kbd> is Control, <kbd>⌥</kbd> is Option and <kbd>⇧</kbd> is Shift.
+
+| Shortcut                                                 | Does                                                                    |
+| -------------------------------------------------------- | ----------------------------------------------------------------------- |
+| <kbd>⌘</kbd> <kbd>N</kbd>                                | Start a new thread                                                      |
+| <kbd>⌘</kbd> <kbd>K</kbd>                                | Search chat titles, folders and actions, like **Search** in the sidebar |
+| <kbd>⌘</kbd> <kbd>P</kbd>                                | Open a file in the current folder                                       |
+| <kbd>⌘</kbd> <kbd>F</kbd>                                | Find in the thread                                                      |
+| <kbd>⌃</kbd> <kbd>Tab</kbd>                              | Switch between recent threads                                           |
+| <kbd>⌘</kbd> <kbd>1</kbd> to <kbd>9</kbd>                | Jump to a thread in the sidebar                                         |
+| <kbd>⌘</kbd> <kbd>,</kbd>                                | Open settings                                                           |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>N</kbd>                   | Open a new window                                                       |
+| <kbd>⌘</kbd> <kbd>B</kbd>                                | Show or hide the sidebar                                                |
+| <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>B</kbd>                   | Show or hide the side panel                                             |
+| <kbd>⌘</kbd> <kbd>J</kbd>                                | Show or hide the terminal                                               |
+| <kbd>⌘</kbd> <kbd>R</kbd>                                | Show or hide the Review tab                                             |
+| <kbd>⌘</kbd> <kbd>T</kbd>                                | Open a new tab in the side panel, or another terminal if you are in one |
+| <kbd>⌃</kbd> <kbd>1</kbd> to <kbd>9</kbd>                | Switch to a tab in the side panel                                       |
+| <kbd>⌘</kbd> <kbd>W</kbd>                                | Close the side panel tab you are in. Anywhere else it closes the window |
+| <kbd>⇧</kbd> <kbd>Enter</kbd>                            | Start a new line in your message                                        |
+| <kbd>Enter</kbd> while the agent is working              | Let your message wait until the agent is done                           |
+| <kbd>⌘</kbd> <kbd>Enter</kbd> while the agent is working | Send it now: the agent reads it after its current step                  |
+| <kbd>⌘</kbd> <kbd>.</kbd> while the agent is working     | Stop the agent                                                          |
 
 ## Logs
 
@@ -137,7 +149,7 @@ It has one line per event: the version, the level, how a model was connected, ea
 
 ## If something is wrong
 
-- **No answer came.** The chat says why in one line, for example that the provider did not accept your key or could not be reached. **Send again** sends the same message with its pictures in its own place, also after a restart. When your account cannot use the model, **Switch to … and send again** does that with another one. If the chat has gone on since, for example in another window, nothing is sent and the chat says so. If the agent had already begun a step for it, write what should happen next instead. **Details** shows what the provider sent, without keys.
+- **No answer came.** The chat says why in one line, for example that the provider did not accept your key or could not be reached. If your key was not accepted, **Open Providers** takes you to it. **Send again** sends the same message with its pictures in its own place, also after a restart. When your account cannot use the model, **Switch to … and send again** does that with another one. If the chat has gone on since, for example in another window, nothing is sent and the chat says so. If the agent had already begun a step for it, write what should happen next instead. **Details** shows what the provider sent, without keys.
 - **The agent cannot use the screen.** If a line above the message box says why, use its button. It goes away when the screen is back, and × hides it in that chat until the screen is lost again. Otherwise go to **Settings > General > Open setup** and look at the Freefall part. macOS may need you to quit and reopen Freefall after you allow it.
 - **It says Freefall is in practice mode.** Go to **Settings > General > Open setup** and choose **Turn on Drive**.
 - **Every screen step says Not done.** Freefall was most likely stopped, with Esc twice or its Stop button. It listens for Esc twice within a second in every app, Mahoraga included. When you want it to go on, press **Reopen Freefall to continue** under the newest refused step, then tell the agent to go on. It closes Freefall and opens it again in the same mode. Mahoraga never does this by itself, and the agent is told not to. If the connection drops, the button returns when the same Freefall reconnects. After restarting Mahoraga, use Setup to check Freefall instead of repeating a step to get the button back.
