@@ -301,7 +301,7 @@ test("after the answer the window goes on waiting, and a stray key does not clos
 for (const [way, close] of [
   ["Escape", () => window.keyboard.press("Escape")],
   ["Cancel", () => forkWindow().getByRole("button", { name: "Cancel" }).click()],
-  ["the ×", () => forkWindow().getByRole("button", { name: "Close fork modal" }).click()],
+  ["the ×", () => forkWindow().getByRole("button", { name: "Close fork window" }).click()],
   ["a click beside it", () => window.mouse.click(200, 300)],
 ] as const)
   test(`closing the fork window with ${way} while it waits forks nothing and says so`, async () => {
