@@ -207,7 +207,12 @@ test("a late Reopen answer leaves only the newer stopped step actionable across 
     await writeFile(hold, "");
     await send("Second");
     await expect.poll(calls).toBe("freefall_act\nfreefall_act\n");
+    // While the second step is held, the activity bar covers the chat and makes it inert.
+    const bar = page.getByTestId("screen-bar");
+    await bar.getByTitle("Show Mahoraga").click();
+    await expect(bar).toHaveCount(0);
     await waitForTimelineLayout(page);
+    await expect(notice.getByRole("button", { name: REOPEN })).toBeVisible();
     const second = page
       .getByTestId("transcript")
       .locator(".timeline-tool")
