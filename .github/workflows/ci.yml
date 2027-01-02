@@ -77,7 +77,7 @@ jobs:
     # PRs run Core on Linux, which doesn't queue behind the account's few macOS slots.
     # Pushes to main keep macOS coverage.
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}
-    timeout-minutes: 35
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:

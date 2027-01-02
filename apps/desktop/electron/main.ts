@@ -8,6 +8,7 @@ import {
   nativeImage,
   nativeTheme,
   net,
+  powerMonitor,
   protocol,
   screen,
   session,
@@ -1323,6 +1324,7 @@ app
       ],
     };
     store = new DesktopAppStore({
+      powerMonitor,
       userDataDir: configuredUserDataDir,
       initialWorkspacePaths: resolveInitialWorkspacePaths(),
       permissionLevelOverride: permissionLevelFromEnv(process.env),

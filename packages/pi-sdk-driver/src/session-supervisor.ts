@@ -61,7 +61,7 @@ import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
 import { isMessageSent, sessionKey } from "@pi-gui/session-driver";
 import { describeModelRefusal } from "./account-models.js";
 import { describeModelFailure, failureId } from "./model-failure.js";
-import { cannotGoOn, cannotKeep, cannotSaveAnew } from "./disk-errors.js";
+import { cannotGoOn, cannotKeep, cannotSaveAnew, takenOver } from "./disk-errors.js";
 import { copySession, viewSession } from "./session-history.js";
 import { openHeldSession, prepareHeldFile } from "./session-opening.js";
 import {
@@ -82,6 +82,7 @@ import {
   type KeptMessages,
 } from "./session-queue-file.js";
 import {
+  giveUpSaving,
   hasUnsavedEntries,
   isFileDeleted,
   markClosed,
@@ -317,9 +318,12 @@ interface ManagedSessionRecord {
   queueStepsPending: number;
   /** Starting one failed, or was stopped; what waits is for the person's next send or change. */
   queuedStartFailed: boolean;
-  closed: boolean;
+  /** One that is removed, with its project or its file, is not in the catalog any more. */
+  closed: false | "closed" | "removed";
   /** While its session ends, until the lease was given back. */
   ending: Promise<void> | undefined;
+  /** What can still be saved meanwhile, as the session is given up by then. */
+  endingManager: SessionManager | undefined;
   listeners: Set<SessionEventListener>;
   eventQueue: Promise<void>;
   /** How much of that is not told yet. */
@@ -556,7 +560,7 @@ export class SessionSupervisor {
                     isInterrupted: (sessionId) =>
                       this.records.get(
                         sessionKey({ workspaceId: workspace.workspaceId, sessionId }),
-                      )?.closed ?? true,
+                      )?.closed !== false,
                   }),
                 },
               ]
@@ -726,17 +730,9 @@ export class SessionSupervisor {
         continue;
       }
 
-      await this.catalogs.sessions.deleteSession(session.sessionRef);
       const record = this.records.get(key);
-      if (!record) {
-        continue;
-      }
-
-      record.unsubscribeAgent?.();
-      record.unsubscribeAgent = undefined;
-      record.listeners.clear();
-      await this.disposeRecordRuntime(record);
-      this.records.delete(key);
+      if (record) await this.removeRecord(record);
+      await this.catalogs.sessions.deleteSession(session.sessionRef);
     }
 
     return {
@@ -790,23 +786,54 @@ export class SessionSupervisor {
 
   async removeWorkspace(workspaceId: WorkspaceId): Promise<void> {
     await this.runWorkspaceMutation(workspaceId, async () => {
-      const sessions = (await this.catalogs.sessions.listSessions(workspaceId)).sessions;
-      await this.catalogs.workspaces.deleteWorkspace(workspaceId);
-
-      for (const session of sessions) {
-        const key = sessionKey(session.sessionRef);
-        const record = this.records.get(key);
-        if (!record) {
-          continue;
-        }
-
-        record.unsubscribeAgent?.();
-        record.unsubscribeAgent = undefined;
-        record.listeners.clear();
-        await this.disposeRecordRuntime(record);
-        this.records.delete(key);
+      const records = () =>
+        [...this.records.values()].filter((record) => record.ref.workspaceId === workspaceId);
+      // From now on, because what is told meanwhile would be written behind the removal.
+      const before = records().map((record) => ({ record, closed: record.closed }));
+      for (const { record } of before) record.closed = "removed";
+      try {
+        await this.catalogs.workspaces.deleteWorkspace(workspaceId);
+      } catch (error) {
+        for (const { record, closed } of before) record.closed = closed;
+        throw error;
       }
+      for (const record of records()) await this.removeRecord(record);
     });
+  }
+
+  /**
+   * Lets `add` give a thread that was just opened its record. Only threads with one are ended with
+   * their project, so this waits for a removal that goes on, and the next one waits for this. If the
+   * project is gone by then, the thread is ended and this throws.
+   */
+  private async addToProject<T>(
+    workspaceId: WorkspaceId,
+    runtime: AgentSessionRuntime,
+    add: () => T,
+  ): Promise<T> {
+    try {
+      return await this.runWorkspaceMutation(workspaceId, async () => {
+        if (await this.catalogs.workspaces.getWorkspace(workspaceId)) return add();
+        throw new Error(`Workspace ${workspaceId} is not in the catalog.`);
+      });
+    } catch (error) {
+      try {
+        await this.endRuntime(runtime);
+      } finally {
+        stopSaving(runtime.session.sessionManager);
+      }
+      throw error;
+    }
+  }
+
+  /** Ends a thread that is not in the catalog any more, and nothing that waits in it lists it again. */
+  private async removeRecord(record: ManagedSessionRecord): Promise<void> {
+    record.closed = "removed";
+    record.unsubscribeAgent?.();
+    record.unsubscribeAgent = undefined;
+    record.listeners.clear();
+    await this.disposeRecordRuntime(record);
+    this.records.delete(sessionKey(record.ref));
   }
 
   async getTranscript(sessionRef: SessionRef): Promise<SessionTranscriptItem[]> {
@@ -946,12 +973,11 @@ export class SessionSupervisor {
     forcePersistPiSession(session.sessionManager);
     record.config = deriveSessionConfig(session.sessionManager);
     const sessionFile = record.sessionFile ?? session.sessionManager.getSessionFile();
-    if (sessionFile) {
-      record.sessionFile = sessionFile;
-      await this.catalogs.setSessionFile(record.ref, sessionFile);
-    }
+    if (sessionFile) record.sessionFile = sessionFile;
 
-    this.records.set(sessionKey(record.ref), record);
+    await this.addToProject(record.ref.workspaceId, runtime, () =>
+      this.records.set(sessionKey(record.ref), record),
+    );
     await this.bindSessionRuntimeOrDispose(record);
     this.reportLoadDiagnostics(record, runtime);
     await this.persistSnapshot(record);
@@ -1017,7 +1043,11 @@ export class SessionSupervisor {
     }
 
     const targetWorkspace = options.targetWorkspace;
-    await this.registerWorkspaceRef(targetWorkspace);
+    const { workspaceId } = targetWorkspace;
+    // Its own project is there already, or was removed since, and then it does not come back.
+    if (workspaceId !== sourceRef.workspaceId) await this.registerWorkspaceRef(targetWorkspace);
+    else if (!(await this.touchWorkspace(workspaceId)))
+      throw new Error(`Workspace ${workspaceId} is not in the catalog.`);
     const sameWorkspace = resolve(targetWorkspace.path) === resolve(sourceRecord.workspace.path);
 
     // The copy is made from the file.
@@ -1071,12 +1101,11 @@ export class SessionSupervisor {
     forcePersistPiSession(session.sessionManager);
     record.config = deriveSessionConfig(session.sessionManager);
     const sessionFile = record.sessionFile ?? session.sessionManager.getSessionFile();
-    if (sessionFile) {
-      record.sessionFile = sessionFile;
-      await this.catalogs.setSessionFile(record.ref, sessionFile);
-    }
+    if (sessionFile) record.sessionFile = sessionFile;
 
-    this.records.set(sessionKey(record.ref), record);
+    await this.addToProject(record.ref.workspaceId, runtime, () =>
+      this.records.set(sessionKey(record.ref), record),
+    );
     await this.bindSessionRuntimeOrDispose(record);
     this.reportLoadDiagnostics(record, runtime);
     await this.persistSnapshot(record);
@@ -1782,7 +1811,7 @@ export class SessionSupervisor {
     } catch (error) {
       // The session that is open goes on, with what began in it meanwhile.
       stopSaving(opened);
-      await runtime.dispose();
+      await this.endRuntime(runtime);
       throw error;
     }
     const previous = this.requireRuntime(record);
@@ -2321,7 +2350,7 @@ export class SessionSupervisor {
       return;
     }
 
-    record.closed = true;
+    record.closed ||= "closed";
     record.runningRunId = undefined;
     record.status = "idle";
     this.clearExtensionUiState(record);
@@ -2363,10 +2392,6 @@ export class SessionSupervisor {
     key: string,
   ): Promise<ManagedSessionRecord> {
     const existing = this.records.get(key);
-    if (existing && existing.session && !existing.closed) {
-      return existing;
-    }
-
     // It gives the lease back at its end, and that would be the lease of the one that is opened here.
     await existing?.ending;
 
@@ -2375,11 +2400,13 @@ export class SessionSupervisor {
       throw new Error(`Session ${key} is not in the catalog.`);
     }
 
-    const workspace = await this.catalogs.workspaces.getWorkspace(sessionEntry.workspaceId);
+    // This waits while its project is being removed.
+    const workspace = await this.touchWorkspace(sessionEntry.workspaceId);
     if (!workspace) {
       throw new Error(`Workspace ${sessionEntry.workspaceId} is not in the catalog.`);
     }
-    await this.touchWorkspace(workspace.workspaceId);
+    // That can have failed, and then the thread goes on.
+    if (existing?.session && !existing.closed) return existing;
 
     const sessionFile =
       existing?.sessionFile ??
@@ -2398,26 +2425,28 @@ export class SessionSupervisor {
       const runtime = await this.createAgentSessionRuntimeImpl(
         this.baseCreateOptions(workspace, opened, this.extensionFlagValuesForSession?.(sessionRef)),
       );
-      const session = runtime.session;
+      return this.addToProject(workspace.workspaceId, runtime, () => {
+        const session = runtime.session;
 
-      const record =
-        existing ?? this.createRecord(workspaceToRef(workspace), runtime, sessionEntry.title);
-      record.runtime = runtime;
-      record.session = session;
-      record.sessionFile = sessionFile;
-      record.title = sessionEntry.title;
-      record.status = sessionEntry.status;
-      record.updatedAt = sessionEntry.updatedAt;
-      record.archivedAt = sessionEntry.archivedAt;
-      record.stoppedReplyId = sessionEntry.stoppedReplyId;
-      record.preview = sessionEntry.previewSnippet ?? undefined;
-      record.config = deriveSessionConfig(session.sessionManager);
-      record.closed = false;
-      // The app quits, so the lease goes back right after this.
-      if (this.leasesClosed) stopSaving(session.sessionManager);
-      else record.leasePath = leasePath;
-      this.records.set(key, record);
-      return { record, runtime };
+        const record =
+          existing ?? this.createRecord(workspaceToRef(workspace), runtime, sessionEntry.title);
+        record.runtime = runtime;
+        record.session = session;
+        record.sessionFile = sessionFile;
+        record.title = sessionEntry.title;
+        record.status = sessionEntry.status;
+        record.updatedAt = sessionEntry.updatedAt;
+        record.archivedAt = sessionEntry.archivedAt;
+        record.stoppedReplyId = sessionEntry.stoppedReplyId;
+        record.preview = sessionEntry.previewSnippet ?? undefined;
+        record.config = deriveSessionConfig(session.sessionManager);
+        record.closed = false;
+        // The app quits, so the lease goes back right after this.
+        if (this.leasesClosed) stopSaving(session.sessionManager);
+        else record.leasePath = leasePath;
+        this.records.set(key, record);
+        return { record, runtime };
+      });
     });
     this.syncLeaseHeartbeat();
     this.restoreMessages(record);
@@ -2472,6 +2501,7 @@ export class SessionSupervisor {
       queuedStartFailed: false,
       closed: false,
       ending: undefined,
+      endingManager: undefined,
       listeners: new Set<SessionEventListener>(),
       eventQueue: Promise.resolve(),
       eventsWaiting: 0,
@@ -2538,7 +2568,7 @@ export class SessionSupervisor {
    */
   private disposeRecordRuntime(record: ManagedSessionRecord): Promise<void> {
     return (record.ending ??= this.endSession(record)
-      .catch((error: unknown) => this.tellNotDisposed(record, error))
+      .catch((error: unknown) => this.tellNotDisposed(record.ref.sessionId, error))
       .finally(() => {
         record.ending = undefined;
       }));
@@ -2561,22 +2591,29 @@ export class SessionSupervisor {
     this.keepOrTell(record);
     record.runtime = undefined;
     record.session = undefined;
+    record.endingManager = session?.sessionManager;
     record.sessionCommands = [];
     try {
-      if (runtime) {
-        const disposed = runtime.dispose();
-        if (!(await within(END_LIMIT_MS, disposed))) {
-          disposed.catch((error: unknown) => this.tellNotDisposed(record, error));
-        }
-      } else session?.dispose();
+      if (runtime) await this.endRuntime(runtime);
+      else session?.dispose();
     } finally {
       if (session) stopSaving(session.sessionManager);
+      record.endingManager = undefined;
       await this.releaseSessionLease(record);
     }
   }
 
-  private tellNotDisposed(record: ManagedSessionRecord, error: unknown): void {
-    console.warn(`[pi-sdk-driver] failed to dispose runtime for ${sessionKey(record.ref)}:`, error);
+  /** An extension that does not end must not hold whoever ends its session. */
+  private async endRuntime(runtime: AgentSessionRuntime): Promise<void> {
+    const { sessionId } = runtime.session;
+    const disposed = runtime.dispose();
+    if (!(await within(END_LIMIT_MS, disposed))) {
+      disposed.catch((error: unknown) => this.tellNotDisposed(sessionId, error));
+    }
+  }
+
+  private tellNotDisposed(sessionId: string, error: unknown): void {
+    console.warn(`[pi-sdk-driver] failed to dispose the runtime of ${sessionId}:`, error);
   }
 
   private getLeaseIdentity(): Promise<LeaseIdentity> {
@@ -2766,6 +2803,7 @@ export class SessionSupervisor {
           );
           record.leasePath = undefined;
           this.heldLeasePaths.delete(leasePath);
+          this.leaveToOther(record);
           await this.closeSession(record.ref);
         } else this.keepOrTell(record);
       } catch (error) {
@@ -2776,6 +2814,33 @@ export class SessionSupervisor {
       }
     }
     this.syncLeaseHeartbeat();
+  }
+
+  /**
+   * For a thread that is closed because its lease is lost: its files belong to somebody else, so nothing
+   * of it is saved from now on, also not how its run ends. The person is told what is lost with that.
+   */
+  private leaveToOther(record: ManagedSessionRecord): void {
+    const { session, leavingMessages, queuedMessages, keptMessages } = record;
+    const manager = session?.sessionManager ?? record.endingManager;
+    const kept = new Set([...keptMessages.leaving, ...keptMessages.waiting]);
+    // One that is just being started is in both.
+    const messages = [...new Set([...leavingMessages, ...queuedMessages])].filter(
+      (each) => !kept.has(each),
+    );
+    this.notify(
+      record,
+      "error",
+      takenOver({
+        answer: session?.isStreaming === true,
+        end: manager !== undefined && hasUnsavedEntries(manager),
+        messages: messages.map(({ text }) => text),
+      }),
+    );
+    record.leavingMessages = [];
+    record.queuedMessages = [];
+    record.keptMessages = { leaving: [], waiting: [] };
+    if (manager) giveUpSaving(manager);
   }
 
   /** Its folder was deleted with everything in it. The lease comes back with the thread's file. */
@@ -3915,6 +3980,7 @@ export class SessionSupervisor {
   }
 
   private async persistSnapshot(record: ManagedSessionRecord): Promise<void> {
+    if (isRemoved(record)) return;
     const snapshot = buildSnapshot(record);
     await this.catalogs.sessions.upsertSession({
       sessionRef: snapshot.ref,
@@ -3926,7 +3992,7 @@ export class SessionSupervisor {
       ...(snapshot.preview !== undefined ? { previewSnippet: snapshot.preview } : {}),
       ...(record.sessionFile ? { sessionFilePath: record.sessionFile } : {}),
     });
-    if (record.sessionFile) {
+    if (record.sessionFile && !isRemoved(record)) {
       await this.catalogs.setSessionFile(record.ref, record.sessionFile);
     }
   }
@@ -3982,8 +4048,10 @@ export class SessionSupervisor {
     return listing.workspaces.length;
   }
 
-  private async touchWorkspace(workspaceId: WorkspaceId): Promise<void> {
-    await this.runWorkspaceMutation(workspaceId, () => this.touchWorkspaceNow(workspaceId));
+  private async touchWorkspace(
+    workspaceId: WorkspaceId,
+  ): ReturnType<SessionSupervisor["touchWorkspaceNow"]> {
+    return this.runWorkspaceMutation(workspaceId, () => this.touchWorkspaceNow(workspaceId));
   }
 
   private async touchWorkspaceNow(
@@ -4699,6 +4767,11 @@ function asTold(record: ManagedSessionRecord): ManagedSessionRecord {
 function isBeingContinued(record: ManagedSessionRecord): boolean {
   const manager = record.session?.sessionManager;
   return isRecordBusy(record) || (manager !== undefined && hasUnsavedEntries(manager));
+}
+
+/** Asked anew after each wait, for it can have been removed meanwhile. */
+function isRemoved(record: ManagedSessionRecord): boolean {
+  return record.closed === "removed";
 }
 
 /** A turn (or the steps before it), a compaction or an extension command is running. */
