@@ -9,14 +9,17 @@ import type { TimelineActivity, TimelineTranscriptItem } from "../../../contract
 import { useTranslation, type Translate } from "../../i18n";
 import { findRefusedModel, refusedSentence, type RefusedModel } from "./model-refused-notice";
 
+/** The account cannot use the model, so the row offers another one. */
+export const MODEL_REFUSED: ReadonlySet<ModelFailureReason> = new Set([
+  "modelMissing",
+  "needsRetention",
+]);
+
 const KEY_REASONS: ReadonlySet<ModelFailureReason> = new Set([
   "noKey",
   "keyRefused",
   "signInFailed",
 ]);
-
-/** Writing the same once more does not help with these, and their sentence says what does. */
-const SAME_AGAIN_FAILS: ReadonlySet<ModelFailureReason> = new Set(["declined", "tooLarge"]);
 
 /** The turn that ended without an answer, as the last thing in the thread. */
 export interface FailedTurn {
@@ -51,8 +54,9 @@ interface FailureHelp {
   readonly nameOf: (providerId: string) => string;
   /** The chosen model is the one that was refused. */
   readonly refused: RefusedModel | undefined;
-  readonly onSetModel: (provider: string, modelId: string, resend: boolean) => void;
-  readonly canResend: boolean;
+  /** With the ID of the failure's row, the message that got it is sent again as well. */
+  readonly onSetModel: (provider: string, modelId: string, failureId?: string) => void;
+  readonly onSendAgain: (() => void) | undefined;
   readonly onOpenProviders: () => void;
 }
 
@@ -78,17 +82,18 @@ export function ModelFailureHelp({
   readonly onOpenProviders: () => void;
   readonly children: ReactNode;
 }) {
+  const canSendAgain = turn && !turn.stepsDone && provider && modelId;
   return (
     <FailureHelpContext.Provider
       value={{
         turn,
         nameOf: (id) => runtime?.providers.find((each) => each.id === id)?.name ?? id,
         refused:
-          turn?.reason === "modelMissing"
+          turn && MODEL_REFUSED.has(turn.reason)
             ? findRefusedModel(runtime, provider, modelId)
             : undefined,
         onSetModel,
-        canResend: turn !== undefined && !turn.stepsDone,
+        onSendAgain: canSendAgain ? () => onSetModel(provider, modelId, turn.rowId) : undefined,
         onOpenProviders,
       }}
     >
@@ -119,13 +124,11 @@ export function ModelFailureRow({
 
   const last = help?.turn?.rowId === item.id ? help : undefined;
   const replacement = last?.refused?.replacement;
-  const writeAgain = last?.canResend && !replacement && !SAME_AGAIN_FAILS.has(reason);
   return (
     <div className="model-failure" data-reason={reason} data-testid="model-failure">
       <p role={last ? "status" : undefined}>
-        {last?.refused ? refusedSentence(t, last.refused) : words}
+        {last?.refused && reason === "modelMissing" ? refusedSentence(t, last.refused) : words}
         {last?.turn?.stepsDone ? ` ${t("modelFailure.stepsDone")}` : null}
-        {writeAgain ? ` ${t("modelFailure.writeAgain")}` : null}
       </p>
       <div className="model-failure__actions">
         {last && KEY_REASONS.has(reason) ? (
@@ -138,12 +141,21 @@ export function ModelFailureRow({
             className="button button--secondary"
             type="button"
             onClick={() =>
-              last.onSetModel(replacement.providerId, replacement.modelId, last.canResend)
+              last.onSetModel(
+                replacement.providerId,
+                replacement.modelId,
+                last.onSendAgain ? item.id : undefined,
+              )
             }
           >
-            {t(last.canResend ? "modelRefused.switchAndResend" : "modelRefused.switch", {
+            {t(last.onSendAgain ? "modelRefused.switchAndResend" : "modelRefused.switch", {
               model: replacement.label,
             })}
+          </button>
+        ) : null}
+        {last?.onSendAgain && !last.refused ? (
+          <button className="button button--secondary" type="button" onClick={last.onSendAgain}>
+            {t("modelFailure.sendAgain")}
           </button>
         ) : null}
         <button

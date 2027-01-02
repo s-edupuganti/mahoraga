@@ -834,8 +834,9 @@ export interface PiDesktopApi {
   /** Null when it was taken back before it began. */
   forkThread(input: ForkThreadInput): Promise<DesktopAppState | null>;
   /**
-   * Takes back the fork, or the change of the branch, that this window waits for. False when there
-   * is none or it has begun, and then it goes on.
+   * Takes back what this window waits for: a fork, a change of the branch, or the save of a
+   * scheduled task or of a custom endpoint. False when there is none or it has begun, and then it
+   * goes on.
    */
   takeBackRequest(): Promise<boolean>;
   sendChildThreadFollowUp(input: SendChildThreadFollowUpInput): Promise<DesktopAppState>;
@@ -867,6 +868,8 @@ export interface PiDesktopApi {
     sessionId: string,
     provider: string,
     modelId: string,
+    /** The failure whose button was pressed, by the ID of its row. Nothing is sent if the thread has gone on since. */
+    failureId: string,
   ): Promise<DesktopAppState>;
   setSessionThinkingLevel(
     workspaceId: string,

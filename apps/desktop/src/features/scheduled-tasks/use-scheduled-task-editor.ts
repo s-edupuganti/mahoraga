@@ -7,6 +7,7 @@ import { takeBackRequest } from "../../ui/waiting-window";
 import { forgetForm, isStillKept, keepForm, readKeptForm } from "./kept-task-forms";
 import type { ScheduledEditorState } from "./scheduled-task-editor";
 import {
+  editsOf,
   formOfTask,
   inputOf,
   isCreated,
@@ -15,7 +16,6 @@ import {
   openNewTask,
   openTask,
   saysTheSame,
-  whenOf,
   type OpenTaskForm,
   type TaskForm,
 } from "./scheduled-task-form";
@@ -122,16 +122,12 @@ export function useScheduledTaskEditor({
     );
   };
 
-  const submit = (form: TaskForm) => {
+  const submit = ({ start, form }: OpenTaskForm) => {
     if (!api || !open) return;
     const { editor } = open;
-    const { start } = open.opened;
     const taskId = taskIdOf(editor);
-    const task = taskOf(editor);
-    const input = inputOf(form, task);
-    // Only a schedule change made in this form asks for another run.
-    const runAgain = task?.status === "completed" && whenOf(form) !== whenOf(start);
     const sent = { start, form, tasksBefore: tasks.map(({ id }) => id) };
+    const edits = editor.mode === "edit" ? editsOf(sent, taskOf(editor)) : {};
     if (isOwn(open, form)) keepForm(taskId, sent);
     /** What another window wrote, before or since, stays as it is. */
     const settle = (isSaved: boolean) => {
@@ -142,14 +138,14 @@ export function useScheduledTaskEditor({
     update(editor, { submitting: true, hasBegun: false, error: undefined });
     updateSnapshot(setSnapshot, () =>
       editor.mode === "edit"
-        ? api.updateScheduledTask(editor.taskId, runAgain ? { ...input, status: "active" } : input)
-        : api.createScheduledTask(input),
+        ? api.updateScheduledTask(editor.taskId, edits)
+        : api.createScheduledTask(inputOf(form)),
     ).then(
       (state) => {
         // A save that was taken back is answered as well, so only the tasks tell.
         settle(
           taskId
-            ? state.scheduledTasks.some((task) => task.id === taskId && isSavedAs(input, task))
+            ? state.scheduledTasks.some((task) => task.id === taskId && isSavedAs(edits, task))
             : isCreated(sent, state.scheduledTasks),
         );
         update(editor, state.lastError ? { submitting: false, error: state.lastError } : null);

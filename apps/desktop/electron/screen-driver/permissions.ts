@@ -48,10 +48,8 @@ export function permissionsFromDriver(answer: unknown): BuiltInPermissions {
 }
 
 class HelperRefused extends Error {
-  readonly reason: string;
   constructor(reason: string) {
     super(`Mahoraga’s screen helper refused, because ${reason}.`);
-    this.reason = reason;
   }
 }
 
@@ -179,7 +177,7 @@ export function createHelperPermissions(options: {
       } catch (error) {
         onProblem?.(describe(error));
         return error instanceof HelperRefused
-          ? { ...NOTHING_KNOWN, refused: error.reason }
+          ? { ...NOTHING_KNOWN, problem: "refused" }
           : NOTHING_KNOWN;
       }
     },

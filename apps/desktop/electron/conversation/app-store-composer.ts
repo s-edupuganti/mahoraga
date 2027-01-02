@@ -134,6 +134,8 @@ interface ConversationOwnerHost {
   ): Promise<void>;
   schedulePersistUiState(): void;
   recordUserMessageRecency(sessionRef: SessionRef): boolean;
+  /** A person did something in it, so they have seen what it shows, also without choosing it. */
+  personIsIn(sessionRef: SessionRef): void;
   getQueuedComposerMessages(sessionRef: SessionRef): readonly QueuedComposerMessage[];
   setQueuedComposerEditState(
     sessionRef: SessionRef,
@@ -231,6 +233,7 @@ export interface ConversationOwner {
     target: WorkspaceSessionTarget,
     provider: string,
     modelId: string,
+    failureId: string,
   ): Promise<DesktopAppState>;
   setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<DesktopAppState>;
   /** `whenLate` is shown in the thread if another run goes on there than the one to stop. */
@@ -285,8 +288,8 @@ export function createConversationOwner(host: ConversationOwnerHost): Conversati
       submitComposerToSession(store, sessionRef, text, attachments, options),
     setSessionModel: (target, provider, modelId) =>
       setSessionModel(store, target, provider, modelId),
-    resendWithModel: (target, provider, modelId) =>
-      resendWithModel(store, target, provider, modelId),
+    resendWithModel: (target, provider, modelId, failureId) =>
+      resendWithModel(store, target, provider, modelId, failureId),
     setSessionThinkingLevel: (sessionRef, thinkingLevel) =>
       setSessionThinkingLevel(store, sessionRef, thinkingLevel),
     cancelCurrentRun: (sessionRef, runId, whenLate) =>
@@ -929,6 +932,8 @@ async function setSessionModel(
 
 /** The failures whose message is being sent again. One that fails anew has another failure. */
 const resending = new Set<string>();
+/** Those whose message was sent again, for a second press that comes after that. */
+const resent = new Set<string>();
 
 const NOT_LAST =
   "The thread has gone on since this message got no answer, so it was not sent again. Write it once more.";
@@ -963,14 +968,15 @@ async function resendWithModel(
   target: WorkspaceSessionTarget,
   provider: string,
   modelId: string,
+  failure: string,
 ): Promise<DesktopAppState> {
   const sessionRef = toSessionRef(target);
+  store.personIsIn(sessionRef);
   const key = sessionKey(sessionRef);
   const rows = () => store.conversationState.transcriptCache.get(key) ?? [];
-  const failure = lastFailure(rows());
   const sending = `${key} ${failure}`;
   // Two presses, or those of two windows, mean the same.
-  if (!failure || resending.has(sending)) return store.emit();
+  if (resending.has(sending)) return store.emit();
   resending.add(sending);
   try {
     await store.initialize();
@@ -997,8 +1003,13 @@ async function resendWithModel(
       keepDraft: true,
       again: failure,
     });
+    resent.add(sending);
     return await store.refreshState({ clearLastError: true, markSelectedSessionViewed: false });
   } catch (error) {
+    if (isMessageSent(error)) resent.add(sending);
+    // It took the place of this failure, so to write it once more would be wrong advice.
+    const isGone = resent.has(sending) && !rows().some(({ id }) => id === failure);
+    if (isGone && error instanceof Error && error.message === NOT_LAST) return store.emit();
     return store.withSessionError(sessionRef, error);
   } finally {
     resending.delete(sending);
@@ -1090,10 +1101,9 @@ async function deliverBackgroundInstruction(
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
   store.conversationState.sessionErrorsBySession.delete(key);
   try {
-    await sendShown(store, sessionRef, optimisticMessageId, {
-      text: instruction,
-      attachments: [],
-    });
+    await sendShown(store, sessionRef, optimisticMessageId, () =>
+      store.driver.sendUserMessage(sessionRef, { text: instruction, attachments: [] }),
+    );
   } catch (error) {
     // A caller that reports the failure and may retry must not leave an undelivered row.
     // A scheduled run keeps it, labelled with the run's error.
@@ -1114,17 +1124,20 @@ async function deliverBackgroundInstruction(
   return optimisticMessageId;
 }
 
-/** Sends a message whose row is shown already. It stays if the thread is shown anew meanwhile. */
+/**
+ * Sends a message whose row is shown already, with all that has to be waited for first. The row
+ * stays if the thread is shown anew meanwhile.
+ */
 async function sendShown(
   store: ComposerStore,
   sessionRef: SessionRef,
   row: string,
-  message: Parameters<ConversationDriver["sendUserMessage"]>[1],
+  send: () => Promise<void>,
 ): Promise<void> {
   const { rowsOnTheirWay } = store.conversationState;
   rowsOnTheirWay.add(row);
   try {
-    await store.driver.sendUserMessage(sessionRef, message);
+    await send();
   } finally {
     const forget = () => rowsOnTheirWay.delete(row);
     store.newsShown(sessionRef).then(forget, forget);
@@ -1197,23 +1210,25 @@ async function startTurn(
       if (!options.isBoxNewer && draft === draftBefore) takeDraft(store, key);
       takeAttachments(store, key, attachments);
     }
-    // Its history can be shown while it is still opening. The answer is only heard by who listens.
-    if (isLoaded) await store.ensureSessionReady(sessionRef);
-    const { keepDraft, onItsWay } = options;
-    // Saved before the model has the message, so that it never comes back into the box.
-    if (!keepDraft && !onItsWay) await saveAttachments(store, key);
-    await sendShown(store, sessionRef, optimisticMessageId, {
-      text,
-      attachments: toSessionAttachments(attachments),
-      ...(again === undefined ? {} : { again }),
-      ...(onItsWay
-        ? {
-            onKept: (forget) => {
-              onItsWay.forget = forget;
-              return saveAttachments(store, key);
-            },
-          }
-        : {}),
+    await sendShown(store, sessionRef, optimisticMessageId, async () => {
+      // Its history can be shown while it is still opening. The answer is only heard by who listens.
+      if (isLoaded) await store.ensureSessionReady(sessionRef);
+      const { keepDraft, onItsWay } = options;
+      // Saved before the model has the message, so that it never comes back into the box.
+      if (!keepDraft && !onItsWay) await saveAttachments(store, key);
+      await store.driver.sendUserMessage(sessionRef, {
+        text,
+        attachments: toSessionAttachments(attachments),
+        ...(again === undefined ? {} : { again }),
+        ...(onItsWay
+          ? {
+              onKept: (forget) => {
+                onItsWay.forget = forget;
+                return saveAttachments(store, key);
+              },
+            }
+          : {}),
+      });
     });
   } catch (error) {
     if (!isMessageSent(error)) {

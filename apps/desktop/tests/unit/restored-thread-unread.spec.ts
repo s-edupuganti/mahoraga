@@ -1,0 +1,202 @@
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { expect, test } from "@playwright/test";
+import { buildSync } from "esbuild";
+import type { BrowserWindow } from "electron";
+import type { AppView } from "../../contracts/desktop-state";
+import type { SessionDriverEvent, SessionRef } from "@pi-gui/session-driver";
+import type { DesktopAppStore } from "../../electron/application/app-store";
+import { seedNamedTextSessionFixture } from "../helpers/electron-app";
+import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
+
+const HOUR = 3_600_000;
+/** When the person last looked at the thread. Its answer is an hour old. */
+const BEFORE_ITS_ANSWER = 2 * HOUR;
+const AFTER_ITS_ANSWER = HOUR / 2;
+
+/**
+ * The real store and the real Pi on a throwaway folder, with a thread that was in view when the app
+ * was closed. That it is opened at the start is news of it, which a window shows.
+ */
+const desktop = resolve(__dirname, "../..");
+const agentDirBefore = process.env.PI_CODING_AGENT_DIR;
+let folder: string;
+let store: DesktopAppStore | undefined;
+
+test.beforeEach(async () => {
+  folder = await realpath(await mkdtemp(join(tmpdir(), "restored-unread-")));
+  process.env.PI_CODING_AGENT_DIR = join(folder, "agent");
+});
+
+test.afterEach(async () => {
+  // Nothing is saved any more once the folder is gone.
+  await store?.flushPersistence();
+  await store?.releaseSessionLeases();
+  store = undefined;
+  if (agentDirBefore === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = agentDirBefore;
+  await rm(folder, { recursive: true, force: true });
+});
+
+/** Pi is an ES module, which a file compiled for a test cannot load. So the store is made one too. */
+async function loadStore(): Promise<typeof DesktopAppStore> {
+  const electron = join(folder, "electron.mjs");
+  await writeFile(electron, "export const nativeImage = undefined;");
+  const outfile = join(folder, "store.mjs");
+  buildSync({
+    entryPoints: [join(desktop, "electron/application/app-store.ts")],
+    outfile,
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    external: ["@earendil-works/*"],
+    alias: { electron },
+  });
+  await symlink(join(desktop, "../../node_modules"), join(folder, "node_modules"), "junction");
+  const loaded = (await import(pathToFileURL(outfile).href)) as {
+    readonly DesktopAppStore: typeof DesktopAppStore;
+  };
+  return loaded.DesktopAppStore;
+}
+
+const openWindow: Partial<BrowserWindow> = {
+  isDestroyed: () => false,
+  isMinimized: () => false,
+  isVisible: () => true,
+  isFocused: () => false,
+};
+
+/** Starts the app with the thread in view, and waits for the first news of it. */
+async function restore(lastViewed: number) {
+  const workspaceId = join(folder, "garden");
+  await mkdir(workspaceId);
+  const { sessionId } = await seedNamedTextSessionFixture(join(folder, "agent"), workspaceId, {
+    title: "Garden",
+    userText: "Question",
+    assistantText: "Answer",
+    at: Date.now() - HOUR,
+  });
+  await writeFile(
+    join(folder, "ui-state.json"),
+    JSON.stringify({
+      selectedWorkspaceId: workspaceId,
+      selectedSessionId: sessionId,
+      activeView: "threads",
+      lastViewedAtBySession: {
+        [`${workspaceId}:${sessionId}`]: new Date(Date.now() - lastViewed),
+      },
+    }),
+  );
+  const Store = await loadStore();
+  let view: AppView = "threads";
+  const started = new Store({
+    userDataDir: folder,
+    initialWorkspacePaths: [workspaceId],
+    isSessionShown: () => view === "threads",
+    getWindow: () => openWindow as BrowserWindow,
+  });
+  store = started;
+  const news = new Promise<SessionDriverEvent>((resolve) => {
+    started.subscribeToSessionEvents((event) => resolve(event));
+  });
+  await started.initialize();
+  const isUnread = async () =>
+    (await started.getState()).workspaces
+      .flatMap(({ sessions }) => sessions)
+      .find(({ id }) => id === sessionId)?.hasUnseenUpdate;
+  const first = await news;
+  const tellMore = async () => {
+    if (!("snapshot" in first) || !first.snapshot) throw new Error(`No snapshot in ${first.type}`);
+    const updatedAt = new Date().toISOString();
+    await started.emitTestSessionEvent({
+      type: "sessionUpdated",
+      sessionRef: first.sessionRef,
+      timestamp: updatedAt,
+      snapshot: { ...first.snapshot, updatedAt },
+    });
+  };
+  const goTo = async (next: AppView) => {
+    view = next;
+    await started.setActiveView(next);
+  };
+  return { started, thread: { workspaceId, sessionId }, isUnread, tellMore, goTo };
+}
+
+/** A scheduled task writes in the thread, and a model of this computer answers it. */
+async function runTask(started: DesktopAppStore, target: SessionRef) {
+  const at = new Date(Date.now() + HOUR);
+  await started.createScheduledTask({
+    title: "Water",
+    instruction: "Water the garden",
+    schedule: { kind: "once", at: at.toISOString() },
+    target: { kind: "existing-thread", ...target },
+  });
+  const ended = new Promise<SessionDriverEvent["type"]>((resolve) => {
+    started.subscribeToSessionEvents(({ type }) => {
+      if (type === "runCompleted" || type === "runFailed") resolve(type);
+    });
+  });
+  await started.fireDueScheduledTasks(at);
+  expect(await ended).toBe("runCompleted");
+}
+
+async function useScriptedModel() {
+  const server = await startScriptedOpenAiServer(() => ({ text: "Watered." }));
+  const agent = join(folder, "agent");
+  await mkdir(agent, { recursive: true });
+  const scripted = {
+    baseUrl: server.baseUrl,
+    api: "openai-completions",
+    apiKey: "unused",
+    models: [{ id: "scripted" }],
+  };
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { scripted } }));
+  await writeFile(
+    join(agent, "settings.json"),
+    JSON.stringify({ defaultProvider: "scripted", defaultModel: "scripted" }),
+  );
+  return server;
+}
+
+test("an answer that nobody looked at stays unread while its thread opens at the start, until it is chosen", async () => {
+  const { started, thread, isUnread } = await restore(BEFORE_ITS_ANSWER);
+  expect(await isUnread()).toBe(true);
+  await started.selectSessionFast(thread);
+  expect(await isUnread()).toBe(false);
+});
+
+for (const wasUnread of [false, true])
+  test(`what a scheduled task does in a restored thread in view that was ${wasUnread ? "not " : ""}read leaves it so`, async () => {
+    const server = await useScriptedModel();
+    try {
+      const { started, thread, isUnread } = await restore(
+        wasUnread ? BEFORE_ITS_ANSWER : AFTER_ITS_ANSWER,
+      );
+      expect(await isUnread()).toBe(wasUnread);
+      await runTask(started, thread);
+      expect(await isUnread()).toBe(wasUnread);
+    } finally {
+      await server.close();
+    }
+  });
+
+test("what comes in a restored thread after a person marked it as read is seen", async () => {
+  const { started, thread, isUnread, tellMore } = await restore(BEFORE_ITS_ANSWER);
+  await started.markSessionRead(thread);
+  await tellMore();
+  expect(await isUnread()).toBe(false);
+});
+
+for (const wasUnread of [false, true])
+  test(`coming back from Settings ${wasUnread ? "leaves the mark of a restored thread that was not read" : "shows what came meanwhile in a restored thread that was read"}`, async () => {
+    const { isUnread, tellMore, goTo } = await restore(
+      wasUnread ? BEFORE_ITS_ANSWER : AFTER_ITS_ANSWER,
+    );
+    await goTo("settings");
+    await tellMore();
+    expect(await isUnread()).toBe(true);
+    await goTo("threads");
+    expect(await isUnread()).toBe(wasUnread);
+  });

@@ -1,4 +1,5 @@
 /** What the app does while it quits: each step for itself, and the log names what failed or was late. */
+import { within as waitWithin } from "@pi-gui/pi-sdk-driver/within";
 import { redact, type WriteLog } from "./run-log";
 
 export interface QuitSteps {
@@ -24,14 +25,9 @@ export function createQuitSteps(writeLog: WriteLog): QuitSteps {
     writeLog("app.error", { from: "quit", step: name, error: said });
   };
   const within: QuitSteps["within"] = async (limitMs, work) => {
-    let timer: NodeJS.Timeout | undefined;
-    const limit = new Promise<false>((resolve) => {
-      timer = setTimeout(() => {
-        writeLog("app.quit-late", { step: [...current].join(",") });
-        resolve(false);
-      }, limitMs);
-    });
-    return Promise.race([work.then(() => true), limit]).finally(() => clearTimeout(timer));
+    const isDone = await waitWithin(limitMs, work);
+    if (!isDone) writeLog("app.quit-late", { step: [...current].join(",") });
+    return isDone;
   };
   return {
     within,

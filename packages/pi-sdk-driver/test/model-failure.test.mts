@@ -70,6 +70,8 @@ const SAID: Readonly<Partial<Record<ModelFailureReason, readonly string[]>>> = {
   ],
   notReached: [
     "Connection error.",
+    "Connection error.: other side closed",
+    "fetch failed: read ECONNRESET",
     "fetch failed",
     "getaddrinfo ENOTFOUND api.openai.com",
     "connect ECONNREFUSED 127.0.0.1:1234",
@@ -87,6 +89,9 @@ const SAID: Readonly<Partial<Record<ModelFailureReason, readonly string[]>>> = {
     "OpenAI Responses stream ended before a terminal response event",
     "WebSocket closed 1006",
     "socket hang up",
+  ],
+  needsRetention: [
+    '400 {"type":"error","error":{"type":"invalid_request_error","message":"In order to access this model, your organization or workspace must have data retention enabled."}}',
   ],
   modelMissing: [
     '404: {"message":"The model `gpt-9` does not exist or you do not have access to it.","type":"invalid_request_error","code":"model_not_found"}',
@@ -155,6 +160,8 @@ await test("whatever Pi takes for too long is too large here as well", () => {
     "context_length_exceeded",
     "too many tokens",
     "token limit exceeded",
+    "decoded body exceeds 9 bytes",
+    "Context window exceeded for this request",
     "413 status code (no body)",
     '413: {"error":{"type":"request_too_large"}}',
   ];

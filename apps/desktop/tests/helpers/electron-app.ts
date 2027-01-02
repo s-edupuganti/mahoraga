@@ -650,7 +650,7 @@ export async function seedAgentDir(
   const {
     withOpenAiAuth = true,
     withDefaultModel = true,
-    enabledModels = ["openai/gpt-5", "openai/gpt-4o"],
+    enabledModels = ["openai/gpt-5.4", "openai/gpt-4o"],
   } = options;
   await mkdir(agentDir, { recursive: true });
   await writeFile(
@@ -670,7 +670,7 @@ export async function seedAgentDir(
     join(agentDir, "settings.json"),
     `${JSON.stringify(
       {
-        ...(withDefaultModel ? { defaultProvider: "openai", defaultModel: "gpt-5" } : {}),
+        ...(withDefaultModel ? { defaultProvider: "openai", defaultModel: "gpt-5.4" } : {}),
         defaultThinkingLevel: "medium",
         enabledModels,
       },
@@ -889,6 +889,8 @@ export async function seedNamedTextSessionFixture(
     readonly title: string;
     readonly userText: string;
     readonly assistantText: string;
+    /** When it was written. Without it, the thread is of this moment. */
+    readonly at?: number;
   },
 ): Promise<{
   readonly sessionId: string;
@@ -912,7 +914,7 @@ export async function seedNamedTextSessionFixture(
 
   return withAgentDirEnv(agentDir, async () => {
     const sessionManager = SessionManager.create(workspacePath);
-    let timestamp = Date.now();
+    let timestamp = session.at ?? Date.now();
     const nextTimestamp = () => {
       timestamp += 1_000;
       return timestamp;

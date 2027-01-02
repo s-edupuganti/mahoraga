@@ -211,6 +211,12 @@ export async function setUp(t: TestContext, extension?: ExtensionFactory) {
       await driver.openSession(ref);
       stopListening = listen();
     },
+    /** Another copy of the app beside this one, with the same threads. It has none of them open. */
+    another: () => {
+      const other = start();
+      t.after(() => other.closeSession(ref));
+      return other;
+    },
     /** Lets nobody save the next message of a person, once. */
     refuseNextMessage: () => {
       const manager = session.sessionManager;

@@ -1,8 +1,4 @@
-import type {
-  SessionCatalogSnapshot,
-  WorkspaceCatalogSnapshot,
-  WorkspaceId,
-} from "@pi-gui/catalogs";
+import type { WorkspaceCatalogSnapshot, WorkspaceId } from "@pi-gui/catalogs";
 import type {
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
@@ -178,7 +174,7 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.listWorkspaces();
   }
 
-  listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot> {
+  listSessions(workspaceId?: WorkspaceId): ReturnType<SessionSupervisor["listSessions"]> {
     return this.supervisor.listSessions(workspaceId);
   }
 

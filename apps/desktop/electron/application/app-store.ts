@@ -315,6 +315,7 @@ export class DesktopAppStore {
   private scheduledTaskTimer: NodeJS.Timeout | undefined;
   private scheduledTaskWakeAt: string | undefined;
   private readonly extensionNoticeTimers = new Map<string, NodeJS.Timeout>();
+  /** A thread that was unread when it was restored. It waits for a person, whatever comes later. */
   private readonly restoredSelectedSessionKeysAwaitingSelection = new Set<string>();
   private initPromise: Promise<void> | undefined;
   private selectionEpoch = 0;
@@ -469,6 +470,8 @@ export class DesktopAppStore {
         this.persistComposerAttachments(key, attachments),
       schedulePersistUiState: () => this.schedulePersistUiState(),
       recordUserMessageRecency: (sessionRef) => this.recordUserMessageRecency(sessionRef),
+      personIsIn: (sessionRef) =>
+        this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(sessionRef)),
       getQueuedComposerMessages: (sessionRef) => this.getQueuedComposerMessages(sessionRef),
       setQueuedComposerEditState: (sessionRef, editState) =>
         this.setQueuedComposerEditState(sessionRef, editState),
@@ -1156,6 +1159,7 @@ export class DesktopAppStore {
     if (!this.sessionFromState(sessionRef)) {
       return this.withError(`Unknown session: ${target.workspaceId}:${target.sessionId}`);
     }
+    this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(sessionRef));
     if (!this.markSessionViewed(sessionRef)) {
       return structuredClone(this.state);
     }
@@ -1282,6 +1286,9 @@ export class DesktopAppStore {
     textInput: string,
     options?: SubmitOptions,
   ): Promise<SubmittedState> {
+    // To write in it is to have chosen it.
+    if (sessionRef)
+      this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(sessionRef));
     return this.conversationOwner.submitComposer(sessionRef, textInput, options);
   }
 
@@ -1774,8 +1781,9 @@ export class DesktopAppStore {
     target: WorkspaceSessionTarget,
     provider: string,
     modelId: string,
+    failureId: string,
   ): Promise<DesktopAppState> {
-    return this.conversationOwner.resendWithModel(target, provider, modelId);
+    return this.conversationOwner.resendWithModel(target, provider, modelId, failureId);
   }
 
   async setDefaultModel(
@@ -2525,7 +2533,12 @@ export class DesktopAppStore {
         console.error("[app-store] reconcileWorktrees failed", error);
       });
       const restoredSessionRef = this.selectedSessionRef();
-      if (restoredSessionRef && persisted.selectedWorkspaceId && persisted.selectedSessionId) {
+      if (
+        restoredSessionRef &&
+        persisted.selectedWorkspaceId &&
+        persisted.selectedSessionId &&
+        this.sessionFromState(restoredSessionRef)?.hasUnseenUpdate
+      ) {
         this.restoredSelectedSessionKeysAwaitingSelection.add(sessionKey(restoredSessionRef));
       }
       this.startSelectedSessionHydration(restoredSessionRef, { markViewed: false });
@@ -2795,6 +2808,7 @@ export class DesktopAppStore {
           this.sessionState.lastInteractedAtBySession,
           this.sessionState.pinnedAtBySession,
           this.sessionState.runMetricsBySession,
+          this.sessionState.queuedComposerMessagesBySession,
         );
       const workspaces = currentWorkspaces();
       const worktreesByWorkspace = buildWorktreeRecords(
@@ -3058,7 +3072,7 @@ export class DesktopAppStore {
       const snapshot = await this.driver.openSession(sessionRef);
       this.updateSessionConfig(sessionRef, snapshot.config);
       this.updateLastRunOutcome(snapshot);
-      this.updateQueuedComposerMessages(sessionRef, snapshot.queuedMessages);
+      this.updateQueuedComposerMessages(sessionRef, snapshot.queuedMessages ?? []);
     }
     await this.ensureSessionSubscribed(sessionRef);
   }
@@ -3363,8 +3377,9 @@ export class DesktopAppStore {
     if (sourceKey === targetKey) {
       return;
     }
-    // There is no more news of the thread that was left.
+    // There is no more news of the thread that was left, and what waited in it went along.
     this.sessionState.statusBySession.delete(sourceKey);
+    this.sessionState.queuedComposerMessagesBySession.delete(sourceKey);
 
     const unsubscribe = this.sessionState.sessionSubscriptions.get(sourceKey);
     if (!unsubscribe) {
@@ -3816,14 +3831,14 @@ export class DesktopAppStore {
           this.updateSessionConfig(event.sessionRef, event.snapshot.config);
           this.updateSessionUsage(event.sessionRef, event.snapshot.usage);
           this.updateLastRunOutcome(event.snapshot);
-          this.updateQueuedComposerMessages(event.sessionRef, event.snapshot.queuedMessages);
+          this.updateQueuedComposerMessages(event.sessionRef, event.snapshot.queuedMessages ?? []);
           await this.refreshSessionCommands(event.sessionRef);
           break;
         case "sessionUpdated":
           this.updateSessionConfig(event.sessionRef, event.snapshot.config);
           this.updateSessionUsage(event.sessionRef, event.snapshot.usage);
           this.updateLastRunOutcome(event.snapshot);
-          this.updateQueuedComposerMessages(event.sessionRef, event.snapshot.queuedMessages);
+          this.updateQueuedComposerMessages(event.sessionRef, event.snapshot.queuedMessages ?? []);
           if (event.snapshot.status !== "running") {
             this.refreshSessionCommandsCoalesced(event.sessionRef);
           }
@@ -3891,12 +3906,16 @@ export class DesktopAppStore {
         this.sessionState.transcriptCache,
         this.sessionState.runningSinceBySession,
         this.sessionState.lastViewedAtBySession,
+        this.sessionState.queuedComposerMessagesBySession,
       );
       if (status === "running") this.conversationOwner.noteRunning(event.sessionRef);
       if (event.type === "toolFinished") {
         await this.orchestrationOwner.handleOrchestrationThreadToolResult(event);
       }
-      this.markSessionViewedIfShown(event.sessionRef);
+      // What was unread at the start waits for a person, also when more comes in view.
+      if (!this.restoredSelectedSessionKeysAwaitingSelection.has(key)) {
+        this.markSessionViewedIfShown(event.sessionRef);
+      }
       this.state = this.syncDerivedSessionState(this.state, event.sessionRef);
       // Defer derived orchestration work as well as IPC. Otherwise token events
       // still rescan parent evidence before the publisher coalesces them.
@@ -5114,6 +5133,7 @@ export class DesktopAppStore {
     }
   }
 
+  /** Without a list there is no news of the thread any more, which is not that nothing waits in it. */
   updateQueuedComposerMessages(
     sessionRef: SessionRef,
     queuedMessages: readonly SessionQueuedMessage[] | undefined,
@@ -5123,7 +5143,7 @@ export class DesktopAppStore {
       this.sessionState.queuedComposerMessagesBySession.get(key),
       queuedMessages,
     );
-    if (next.length > 0) {
+    if (queuedMessages) {
       this.sessionState.queuedComposerMessagesBySession.set(key, next);
     } else {
       this.sessionState.queuedComposerMessagesBySession.delete(key);
@@ -5203,6 +5223,7 @@ export class DesktopAppStore {
                   preview,
                   runningSince: this.sessionState.runningSinceBySession.get(key),
                   lastViewedAt,
+                  waiting: this.sessionState.queuedComposerMessagesBySession.get(key),
                 });
               }),
             }

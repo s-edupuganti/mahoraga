@@ -349,6 +349,153 @@ test("what was written for another folder is gone once it is saved for a thread"
   await expect(field("title")).toHaveValue("");
 });
 
+test("saving an open task changes only the fields edited here", async () => {
+  await open();
+  await createNamedThread(window, "Destination");
+  const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+    await getDesktopState(window);
+  await makeTask("Report");
+  const { id } = (await tasks())[0]!;
+  await openTask("Report");
+  await field("title").fill("Renamed");
+
+  // Stand in for the agent editing the same task while the form stays open.
+  const elsewhere = {
+    instruction: "Read the new notes",
+    target: { kind: "existing-thread", workspaceId, sessionId },
+    schedule: { kind: "interval", everyMs: 90_000 },
+    status: "paused",
+  } as const;
+  await window.evaluate(
+    ({ id, elsewhere }) => globalThis.window.piApp!.updateScheduledTask(id, elsewhere),
+    { id, elsewhere },
+  );
+  expect((await tasks())[0]).toMatchObject(elsewhere);
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  expect((await tasks())[0]).toMatchObject({ ...elsewhere, title: "Renamed" });
+
+  // A successful rename must not come back as an unsaved edit over a later title.
+  await window.evaluate(
+    (id) => globalThis.window.piApp!.updateScheduledTask(id, { title: "Later" }),
+    id,
+  );
+  await openTask("Later");
+  await expect(field("title")).toHaveValue("Later");
+  await field("instruction").fill("Read both sets of notes");
+  await field("interval").fill("15");
+  await form().getByRole("radio", { name: "New thread for this task" }).check();
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  expect((await tasks())[0]).toMatchObject({
+    title: "Later",
+    instruction: "Read both sets of notes",
+    target: { kind: "new-thread", workspaceId },
+    schedule: { kind: "interval", everyMs: 900_000 },
+    status: "paused",
+  });
+});
+
+test("a rename can recover when the new destination thread was archived", async () => {
+  await open();
+  await createNamedThread(window, "Destination");
+  const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } =
+    await getDesktopState(window);
+  await makeTask("Report");
+  const { id } = (await tasks())[0]!;
+  await openTask("Report");
+  await field("title").fill("Renamed");
+
+  // The editor stays open while another window changes the destination and archives it.
+  await window.evaluate(
+    async ({ id, workspaceId, sessionId }) => {
+      const app = globalThis.window.piApp!;
+      await app.updateScheduledTask(id, {
+        target: { kind: "existing-thread", workspaceId, sessionId },
+        instruction: "Read today's notes",
+      });
+      await app.archiveSession({ workspaceId, sessionId });
+    },
+    { id, workspaceId, sessionId },
+  );
+  await save().click();
+  await expect(window.locator("#scheduled-task-problem-sessionId")).toHaveText("Choose a thread.");
+  await expect(field("session")).toBeFocused();
+  await expect(field("title")).toHaveValue("Renamed");
+  await expect(field("instruction")).toHaveValue("Read today's notes");
+  await form().getByRole("radio", { name: "New thread for this task" }).check();
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  expect((await tasks())[0]).toMatchObject({
+    title: "Renamed",
+    instruction: "Read today's notes",
+    target: { kind: "new-thread", workspaceId },
+  });
+});
+
+test("a rename can recover when the new destination workspace was removed", async () => {
+  const other = await makeWorkspace("other-folder");
+  harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspace, other],
+    testMode: "background",
+  });
+  window = await harness.firstWindow();
+  await makeTask("Report");
+  const { id, target } = (await tasks())[0]!;
+  const { workspaces } = await getDesktopState(window);
+  const removed = workspaces.find(({ id }) => id !== target.workspaceId)!.id;
+  await openTask("Report");
+  await field("title").fill("Renamed");
+
+  // Simulate a second window moving the task and removing its project from the sidebar.
+  await window.evaluate(
+    async ({ id, removed }) => {
+      const app = globalThis.window.piApp!;
+      await app.updateScheduledTask(id, { target: { kind: "new-thread", workspaceId: removed } });
+      await app.removeWorkspace(removed);
+    },
+    { id, removed },
+  );
+  await save().click();
+  await expect(window.locator("#scheduled-task-problem-workspaceId")).toHaveText(
+    "Choose a workspace.",
+  );
+  await expect(field("workspace")).toBeFocused();
+  await expect(field("workspace")).toHaveValue("");
+  await expect(field("title")).toHaveValue("Renamed");
+  await field("workspace").selectOption(target.workspaceId);
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  expect((await tasks())[0]).toMatchObject({ title: "Renamed", target });
+});
+
+test("a rename can save after the completed task's old time was replaced", async () => {
+  await open();
+  await makeTask("Report");
+  const { id } = (await tasks())[0]!;
+  const completedAt = (at: string) =>
+    window.evaluate(
+      ({ id, at }) =>
+        globalThis.window.piApp!.updateScheduledTask(id, {
+          status: "completed",
+          schedule: { kind: "once", at },
+        }),
+      { id, at },
+    );
+  await completedAt("2020-01-01T12:00:00.000Z");
+  await openTask("Report");
+  await field("title").fill("Renamed");
+  const later = "2020-01-02T12:00:00.000Z";
+  await completedAt(later);
+  await save().click();
+  await expect(form()).toHaveCount(0);
+  expect((await tasks())[0]).toMatchObject({
+    title: "Renamed",
+    schedule: { kind: "once", at: later },
+    status: "completed",
+  });
+});
+
 test("changes that are saved as they are on a changed task do not come back", async () => {
   await open();
   await makeTask("First");

@@ -130,7 +130,7 @@ test("a helper that refuses, stays silent or is missing reads as not known, with
     const reason = "the program that started it is not dev.mahoraga.desktop";
     expect(await refuses.source.readScreenPermissions()).toEqual({
       ...NOTHING_KNOWN,
-      refused: reason,
+      problem: "refused",
     });
     expect(refuses.problems).toEqual([`Mahoraga’s screen helper refused, because ${reason}.`]);
     expect(await silent.source.readScreenPermissions()).toEqual(NOTHING_KNOWN);

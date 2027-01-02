@@ -11,6 +11,7 @@ import {
   type CreateAgentSessionRuntimeResult,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import { onlyPayDuringRuns, openPiSettings } from "./pi-settings.js";
 import { makeReady, type SessionHolder } from "./session-saving.js";
 
 export type PiResourceLoaderOptions = NonNullable<
@@ -63,15 +64,17 @@ export function createSettingsManagerWithoutNpmPackages(
   const nextProjectSettings = projectChanged
     ? { ...projectSettings, packages: nextProjectPackages }
     : projectSettings;
-  return SettingsManager.fromStorage({
-    withLock(scope, fn) {
-      const currentJson =
-        scope === "global"
-          ? JSON.stringify(nextGlobalSettings)
-          : JSON.stringify(nextProjectSettings);
-      fn(currentJson);
-    },
-  });
+  return onlyPayDuringRuns(
+    SettingsManager.fromStorage({
+      withLock(scope, fn) {
+        const currentJson =
+          scope === "global"
+            ? JSON.stringify(nextGlobalSettings)
+            : JSON.stringify(nextProjectSettings);
+        fn(currentJson);
+      },
+    }),
+  );
 }
 
 async function createAgentSessionServicesWithNpmFallback(
@@ -82,11 +85,12 @@ async function createAgentSessionServicesWithNpmFallback(
     "settingsManager" | "modelRuntime" | "resourceLoaderOptions" | "extensionFlagValues"
   >,
 ) {
+  const settingsManager = options?.settingsManager ?? openPiSettings(cwd, agentDir);
   try {
     return await createAgentSessionServices({
       cwd,
       agentDir,
-      ...(options?.settingsManager ? { settingsManager: options.settingsManager } : {}),
+      settingsManager,
       ...(options?.modelRuntime ? { modelRuntime: options.modelRuntime } : {}),
       ...(options?.resourceLoaderOptions
         ? { resourceLoaderOptions: options.resourceLoaderOptions }
@@ -98,9 +102,7 @@ async function createAgentSessionServicesWithNpmFallback(
       throw error;
     }
 
-    const currentSettingsManager =
-      options?.settingsManager ?? SettingsManager.create(cwd, agentDir);
-    const fallbackSettingsManager = createSettingsManagerWithoutNpmPackages(currentSettingsManager);
+    const fallbackSettingsManager = createSettingsManagerWithoutNpmPackages(settingsManager);
     if (!fallbackSettingsManager) {
       throw error;
     }

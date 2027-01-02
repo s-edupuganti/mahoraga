@@ -10,8 +10,13 @@ export interface BuiltInPermissions {
    */
   readonly appControl: "none" | "per_app" | "all_apps" | "unknown";
   readonly screenRecording: "on" | "off" | "unknown";
-  /** Why nothing is known, in the helper's own words: it took no commands from Mahoraga. */
-  readonly refused?: string;
+  /**
+   * Why the driver cannot work at all, if that is known. `refused`: the helper took no commands from
+   * Mahoraga. Its own words are only in the log.
+   */
+  readonly problem?: "missing" | "not-built" | "macos-too-old" | "refused";
+  /** The oldest macOS the driver is for, with `macos-too-old`. */
+  readonly needs?: string;
 }
 export type BuiltInPermission = "appControl" | "screenRecording";
 
