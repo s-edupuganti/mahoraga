@@ -883,6 +883,8 @@ function workingBaseLabel(kind: "uncommitted" | "staged" | "unstaged", hasHead: 
       : `${head} → working tree`;
 }
 
+const FILE_CHANGED = "The file or index changed. Refresh the review before continuing.";
+
 export async function checkGitReviewFileCurrent(
   snapshot: GitReviewSnapshot,
   fileId: string,
@@ -908,6 +910,10 @@ export async function checkGitReviewFileCurrent(
       await gitText(snapshot.checkoutPath, ["ls-files", "--stage", "-z", "--", ...paths]),
       true,
     );
+    // Only Git's status tells a rename from a copy, and Staged does not read it again. With the
+    // old name back in the index it is a rename no longer.
+    if (staged && file.status === "renamed" && file.previousPath && index.has(file.previousPath))
+      return issue("stale", "file-changed", FILE_CHANGED);
     // Staged compares HEAD with the index only, so it skips the status and working reads.
     const current = staged
       ? {}
@@ -936,11 +942,7 @@ export async function checkGitReviewFileCurrent(
     };
     return fingerprint(source, snapshot.scope.kind) === file.fingerprint
       ? null
-      : issue(
-          "stale",
-          "file-changed",
-          "The file or index changed. Refresh the review before continuing.",
-        );
+      : issue("stale", "file-changed", FILE_CHANGED);
   } catch (error) {
     return issue(
       "unavailable",
@@ -1106,6 +1108,45 @@ export async function readGitReviewFile(
   }
 }
 
+/**
+ * Puts exactly these names back to what HEAD has. `git reset` takes a name for everything below it
+ * too, and replaces what stands in the way; this changes nothing when a file would have to stand
+ * where a folder is, or the other way round.
+ */
+async function unstageCommand(
+  snapshot: GitReviewSnapshot,
+  paths: readonly string[],
+): Promise<string[]> {
+  const head = await tree(snapshot.checkoutPath, snapshot.headOid, paths, MAX_GIT_BYTES);
+  return [
+    "update-index",
+    "--force-remove",
+    // These stand between options, so a name that begins with a dash must not look like one.
+    ...paths.map((path) => `./${path}`),
+    "--add",
+    ...paths.flatMap((path) => {
+      const blob = head.get(path)?.[0];
+      return blob ? ["--cacheinfo", `${blob.mode},${blob.oid},${path}`] : [];
+    }),
+  ];
+}
+
+/** Another staged file that one of these names would have to replace, as file or as folder. */
+async function stagedInTheWay(
+  cwd: string,
+  paths: readonly string[],
+): Promise<{ readonly path: string; readonly by: string } | undefined> {
+  const folders = paths.flatMap((path) =>
+    path.split("/").map((_, depth, parts) => parts.slice(0, depth + 1).join("/")),
+  );
+  const listed = await gitText(cwd, ["ls-files", "-z", "--", ...new Set(folders)]).catch(() => "");
+  for (const by of listed.split("\0").filter((entry) => entry && !paths.includes(entry))) {
+    const path = paths.find((own) => by.startsWith(`${own}/`) || own.startsWith(`${by}/`));
+    if (path) return { path, by };
+  }
+  return undefined;
+}
+
 export async function changeGitReviewFileStage(
   snapshot: GitReviewSnapshot,
   fileId: string,
@@ -1137,23 +1178,28 @@ export async function changeGitReviewFileStage(
       "unsupported-staging",
       "Resolve this file's conflict or incomplete coverage before staging it through review.",
     );
-  const stale = await checkGitReviewFileCurrent(snapshot, fileId, log);
-  if (stale) return stale;
   // A staged rename has already removed its previous path from the index and
   // working tree, so `git add` must name only the current path. Unstaging
-  // restores both halves of the pair.
-  const paths = [...new Set([file.path, ...(file.previousPath ? [file.previousPath] : [])])];
+  // restores both halves of the pair. A copy leaves its source in place, and
+  // what is staged there is another change.
+  const renamedFrom = file.status === "copied" ? undefined : file.previousPath;
+  const paths = [file.path, ...(renamedFrom ? [renamedFrom] : [])];
   try {
-    await gitText(
-      snapshot.checkoutPath,
-      action === "stage"
-        ? ["add", "--", file.path]
-        : snapshot.headOid
-          ? ["reset", "--quiet", snapshot.headOid, "--", ...paths]
-          : ["rm", "--cached", "--ignore-unmatch", "--force", "--", ...paths],
-    );
+    const change =
+      action === "stage" ? ["add", "--", file.path] : await unstageCommand(snapshot, paths);
+    const stale = await checkGitReviewFileCurrent(snapshot, fileId, log);
+    if (stale) return stale;
+    await gitText(snapshot.checkoutPath, change);
     return { state: "applied" };
   } catch (error) {
+    const inTheWay =
+      action === "unstage" ? await stagedInTheWay(snapshot.checkoutPath, paths) : undefined;
+    if (inTheWay)
+      return issue(
+        "unavailable",
+        "name-in-use",
+        `Nothing was unstaged. \u201c${inTheWay.path}\u201d cannot go back while \u201c${inTheWay.by}\u201d is staged. Unstage that first.`,
+      );
     return issue(
       "failed",
       "stage-failed",

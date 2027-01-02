@@ -113,7 +113,7 @@ export class TerminalService {
     const root = this.ensureRoot(webContents, workspaceId, terminalScopeId);
     if (root.sessionIds.length >= MAX_TERMINAL_SESSIONS_PER_ROOT) {
       throw new Error(
-        `A workspace can have up to ${MAX_TERMINAL_SESSIONS_PER_ROOT} terminal tabs.`,
+        `You can have up to ${MAX_TERMINAL_SESSIONS_PER_ROOT} terminal tabs. Close one to open another.`,
       );
     }
     const session = this.createSessionForRoot(webContents, root, size);
