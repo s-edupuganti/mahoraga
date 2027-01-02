@@ -14,6 +14,7 @@ import {
   writeTinyPng,
   type DesktopHarness,
 } from "./electron-app";
+import { saidAllIsSaved } from "./app-that-stays";
 import { startScriptedOpenAiServer } from "./scripted-openai-server";
 import { smallDisk } from "./small-disk";
 
@@ -192,7 +193,12 @@ export async function openThread({
       process.kill("SIGKILL");
       await gone;
     },
-    quit: () => app.close(),
+    /** Answers whether the app wrote down that everything is saved. */
+    quit: async () => {
+      const { pid } = app.electronApp.process();
+      await app.close();
+      return saidAllIsSaved(userDataDir, pid);
+    },
     /** `beforeOpening` runs once the app is there and has not opened this thread yet. */
     start: async (beforeOpening: () => Promise<void> = async () => undefined) => {
       app = await launch();
