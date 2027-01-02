@@ -142,8 +142,11 @@ async function runTask(started: DesktopAppStore, target: SessionRef) {
   expect(await ended).toBe("runCompleted");
 }
 
-async function useScriptedModel() {
-  const server = await startScriptedOpenAiServer(() => ({ text: "Watered." }));
+async function useScriptedModel(wait?: Promise<void>) {
+  const server = await startScriptedOpenAiServer(async () => {
+    await wait;
+    return { text: "Watered." };
+  });
   const agent = join(folder, "agent");
   await mkdir(agent, { recursive: true });
   const scripted = {
@@ -200,3 +203,47 @@ for (const wasUnread of [false, true])
     await goTo("threads");
     expect(await isUnread()).toBe(wasUnread);
   });
+
+test("focus shows a saved message once while the running event waits in the queue", async () => {
+  let answer = () => {};
+  const waiting = new Promise<void>((resolve) => (answer = resolve));
+  const server = await useScriptedModel(waiting);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  try {
+    const { started, thread } = await restore(AFTER_ITS_ANSWER);
+    const key = `${thread.workspaceId}:${thread.sessionId}`;
+    const events = started["sessionEventQueues"];
+    await events.get(key);
+    // A slow earlier event keeps the store from learning that Pi is running.
+    events.set(key, held);
+    const ended = new Promise<void>((resolve) => {
+      started.subscribeToSessionEvents(({ type }) => {
+        if (type === "runCompleted" || type === "runFailed") resolve();
+      });
+    });
+    const sending = started.submitComposer(thread, "Water the garden");
+    await expect.poll(() => server.requests.length).toBeGreaterThan(0);
+    expect(events.get(key)).not.toBe(held);
+    const stat = started["statSelectedTranscriptFile"].bind(started);
+    started["statSelectedTranscriptFile"] = async (ref) => {
+      const file = await stat(ref);
+      // Allow focus to see the changed file before the queued events get their turn.
+      setImmediate(release);
+      return file;
+    };
+    await started["reloadSelectedTranscriptIfChangedOnFocus"](thread.workspaceId);
+    release();
+    const shown = await started.getSelectedTranscript();
+    answer();
+    await sending;
+    await ended;
+    expect(
+      shown?.transcript.filter((row) => row.kind === "message" && row.text === "Water the garden"),
+    ).toHaveLength(1);
+  } finally {
+    release();
+    answer();
+    await server.close();
+  }
+});
