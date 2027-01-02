@@ -119,6 +119,7 @@ test("history window, empty pages, fork modal, and waiting message copy use plai
       /Session tree|\bnode\b|pi should summarize|\bcomposer\b|\bsessions\b|\bWorkspace\b|Same worktree/i,
     );
     expect(zhCN[key]).toBeTruthy();
+    expect(zhCN[key]).not.toContain("对话");
   }
 });
 
@@ -140,14 +141,14 @@ test("nextForkTitle numbers forks Finder-style and skips placeholder or unnamed 
   expect(nextForkTitle("   ", [])).toBeUndefined();
 });
 
-test("forkThread keeps the fork when naming fails and skips naming empty or placeholder forks", async () => {
+test("forkThread keeps the fork when naming fails and skips naming empty, non-message, or placeholder forks", async () => {
   const makeHost = ({
     sourceTitle,
-    transcriptLength,
+    transcriptItems,
     renameThrows,
   }: {
     readonly sourceTitle: string;
-    readonly transcriptLength: number;
+    readonly transcriptItems: readonly { readonly id: string; readonly kind: string }[];
     readonly renameThrows?: boolean;
   }) => {
     const renamed: Array<{ readonly sessionId: string; readonly title: string }> = [];
@@ -189,8 +190,7 @@ test("forkThread keeps the fork when naming fails and skips naming empty or plac
           },
           selectedText: undefined,
         }),
-        getTranscript: async () =>
-          Array.from({ length: transcriptLength }, (_, index) => ({ id: `m-${index}` })),
+        getTranscript: async () => transcriptItems,
         renameSession: async (ref: { readonly sessionId: string }, title: string) => {
           if (renameThrows) throw new Error("disk full");
           renamed.push({ sessionId: ref.sessionId, title });
@@ -199,6 +199,11 @@ test("forkThread keeps the fork when naming fails and skips naming empty or plac
     } as unknown as WorkspaceOwnerHost;
     return { host, renamed };
   };
+
+  const twoMessages = [
+    { id: "m-0", kind: "message" },
+    { id: "m-1", kind: "message" },
+  ];
 
   // Naming failure logs and still completes the fork without throwing or rolling back.
   const warnings: unknown[][] = [];
@@ -209,7 +214,7 @@ test("forkThread keeps the fork when naming fails and skips naming empty or plac
   try {
     const failing = makeHost({
       sourceTitle: "Trip to Rome",
-      transcriptLength: 2,
+      transcriptItems: twoMessages,
       renameThrows: true,
     });
     const result = await forkThread(failing.host, {
@@ -225,7 +230,7 @@ test("forkThread keeps the fork when naming fails and skips naming empty or plac
   }
 
   // Fork before first message (empty history) is not renamed.
-  const emptyHistory = makeHost({ sourceTitle: "Trip to Rome", transcriptLength: 0 });
+  const emptyHistory = makeHost({ sourceTitle: "Trip to Rome", transcriptItems: [] });
   await forkThread(emptyHistory.host, {
     sourceWorkspaceId: "ws-1",
     sourceSessionId: "s-1",
@@ -234,8 +239,21 @@ test("forkThread keeps the fork when naming fails and skips naming empty or plac
   });
   expect(emptyHistory.renamed).toEqual([]);
 
+  // Fork whose transcript has only non-message rows (such as an extension card or notice) is not renamed.
+  const nonMessageOnly = makeHost({
+    sourceTitle: "Trip to Rome",
+    transcriptItems: [{ id: "a-0", kind: "activity" }],
+  });
+  await forkThread(nonMessageOnly.host, {
+    sourceWorkspaceId: "ws-1",
+    sourceSessionId: "s-1",
+    rootWorkspaceId: "ws-1",
+    environment: "local",
+  });
+  expect(nonMessageOnly.renamed).toEqual([]);
+
   // Fork of a thread still named "New thread" is not renamed.
-  const placeholder = makeHost({ sourceTitle: "New thread", transcriptLength: 2 });
+  const placeholder = makeHost({ sourceTitle: "New thread", transcriptItems: twoMessages });
   await forkThread(placeholder.host, {
     sourceWorkspaceId: "ws-1",
     sourceSessionId: "s-1",

@@ -66,7 +66,7 @@ test("records a fork-from-message walkthrough", async () => {
     await expect(window.getByTestId("fork-modal-preview")).toContainText("Second fork answer");
     await window.waitForTimeout(2_200);
 
-    // Show the worktree choice, then settle back on "Same worktree".
+    // Show the worktree choice, then settle back on "Same folder".
     await window.getByTestId("fork-environment-worktree").hover();
     await window.waitForTimeout(1_400);
     await window.getByTestId("fork-environment-local").hover();

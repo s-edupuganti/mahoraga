@@ -336,11 +336,11 @@ export async function forkThread(
     store.updateSessionConfig(session.ref, session.config);
     store.recordExtensionFlags(session.ref, extensionFlagValues);
 
-    // Name only a fork that carries history and an established title. A failure here logs and leaves
-    // the fork and any new worktree intact.
+    // Name only a fork that carries message history and an established title. A failure here logs
+    // and leaves the fork and any new worktree intact.
     const hasHistory = await store.driver
       .getTranscript(session.ref)
-      .then((items) => items.length > 0)
+      .then((items) => items.some((item) => item.kind === "message"))
       .catch(() => false);
     if (hasHistory) {
       const forkTitle = nextForkTitle(
