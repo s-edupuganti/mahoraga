@@ -30,7 +30,7 @@ async function working(t: TestContext) {
 type Working = Awaited<ReturnType<typeof working>>;
 
 /** Another copy of the app, which took the thread over while this one stood still, and goes on. */
-function takeOver({ file, lease }: Working) {
+function takeOver({ file, lease }: Pick<Working, "file" | "lease">) {
   const other = { pid: process.pid, hostname: hostname(), token: "another-copy" };
   writeFileSync(lease, JSON.stringify(buildOwnLease(other, Date.now())));
   return SessionManager.open(file).appendMessage({
@@ -42,11 +42,15 @@ function takeOver({ file, lease }: Working) {
 
 /** This one goes on, and looks after its leases as it does once a minute. The run is over then. */
 async function wakeUp(thread: Working) {
-  const { supervisor } = thread.driver() as unknown as {
+  await lookAfterLeases(thread);
+  await thread.second;
+}
+
+function lookAfterLeases({ driver }: Pick<Working, "driver">): Promise<void> {
+  const { supervisor } = driver() as unknown as {
     readonly supervisor: { refreshHeldLeases(): Promise<void> };
   };
-  await supervisor.refreshHeldLeases();
-  await thread.second;
+  return supervisor.refreshHeldLeases();
 }
 
 await test("a run whose thread was taken over adds nothing to it, and the person is told why it ended", async (t) => {
@@ -126,4 +130,31 @@ await test("a thread that did nothing is closed as well when it was taken over",
   assert.equal(thread.read(), before);
   assert.match(thread.told[0]!, /because another program/);
   assert.doesNotMatch(thread.told[0]!, /answer|saved/);
+});
+
+await test("what an extension saves last is not added to a thread that was taken over while it closed", async (t) => {
+  const lost = pause(t);
+  const warn = t.mock.method(console, "warn", () => undefined);
+  const ending = pause(t);
+  const thread = await setUp(t, (pi) => {
+    pi.on("session_shutdown", async () => {
+      await ending.here();
+      pi.appendEntry("late", {});
+    });
+  });
+  assert.equal(await thread.send("First"), "sent");
+  const file = await thread.file();
+  const closed = thread.close();
+  await ending.arrived;
+  takeOver({ file, lease: `${file}.lease` });
+  const before = readFileSync(file, "utf8");
+  warn.mock.mockImplementation((text: unknown) => {
+    if (String(text).includes("lost session lease")) lost.here().catch(() => undefined);
+  });
+  const looked = lookAfterLeases(thread);
+  await lost.arrived;
+  ending.release();
+  await Promise.all([closed, looked]);
+  assert.equal(readFileSync(file, "utf8"), before);
+  assert.equal(existsSync(`${file}.lease`), true);
 });

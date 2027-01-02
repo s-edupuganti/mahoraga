@@ -308,6 +308,8 @@ interface ManagedSessionRecord {
   closed: false | "closed" | "removed";
   /** While its session ends, until the lease was given back. */
   ending: Promise<void> | undefined;
+  /** What can still be saved meanwhile, as the session is given up by then. */
+  endingManager: SessionManager | undefined;
   listeners: Set<SessionEventListener>;
   eventQueue: Promise<void>;
   /** How much of that is not told yet. */
@@ -2432,6 +2434,7 @@ export class SessionSupervisor {
       queuedStartFailed: false,
       closed: false,
       ending: undefined,
+      endingManager: undefined,
       listeners: new Set<SessionEventListener>(),
       eventQueue: Promise.resolve(),
       eventsWaiting: 0,
@@ -2521,12 +2524,14 @@ export class SessionSupervisor {
     this.keepOrTell(record);
     record.runtime = undefined;
     record.session = undefined;
+    record.endingManager = session?.sessionManager;
     record.sessionCommands = [];
     try {
       if (runtime) await this.endRuntime(runtime);
       else session?.dispose();
     } finally {
       if (session) stopSaving(session.sessionManager);
+      record.endingManager = undefined;
       await this.releaseSessionLease(record);
     }
   }
@@ -2750,6 +2755,7 @@ export class SessionSupervisor {
    */
   private leaveToOther(record: ManagedSessionRecord): void {
     const { session, leavingMessages, queuedMessages, keptMessages } = record;
+    const manager = session?.sessionManager ?? record.endingManager;
     const kept = new Set([...keptMessages.leaving, ...keptMessages.waiting]);
     // One that is just being started is in both.
     const messages = [...new Set([...leavingMessages, ...queuedMessages])].filter(
@@ -2760,14 +2766,14 @@ export class SessionSupervisor {
       "error",
       takenOver({
         answer: session?.isStreaming === true,
-        end: session !== undefined && hasUnsavedEntries(session.sessionManager),
+        end: manager !== undefined && hasUnsavedEntries(manager),
         messages: messages.map(({ text }) => text),
       }),
     );
     record.leavingMessages = [];
     record.queuedMessages = [];
     record.keptMessages = { leaving: [], waiting: [] };
-    if (session) giveUpSaving(session.sessionManager);
+    if (manager) giveUpSaving(manager);
   }
 
   /** Its folder was deleted with everything in it. The lease comes back with the thread's file. */
