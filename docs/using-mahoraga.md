@@ -28,11 +28,12 @@ Choose the level in setup or in **Settings > General**. A change applies from th
 | Act   | Clicking and typing in apps in the background                           |
 | Drive | Taking over your mouse and keyboard                                     |
 
-When a step needs more than your level, the agent stops and asks. The question names the step and the level it needs.
+When a step needs more than your level, the agent stops and asks. The question names the step and the level it needs. For a change to a file, it shows the text that goes and the text that comes. Press **Confirm** for yes or **Cancel** for no. If the step is long, scroll to its end first. In the sidebar, a **?** stands beside a thread that waits for your answer.
 
 - **Yes** covers steps of that kind until your next message, also one you queued or one from another thread. Files and commands are one kind of step; other tools need their own yes. A command that takes a picture of the screen, or clicks in another app, is a kind of its own.
 - **Yes to a screen step** also covers screen steps that need less: after a yes to a click, pointing does not ask. It covers no files, commands or other tools. When you hand Freefall a whole screen task, one yes covers the whole job.
 - **No** stops that step. The agent is told, and carries on without it.
+- **If the run ends first,** nobody said yes or no. The question says **This question has ended. No answer was taken.**, and the step does not run.
 - At **Talk** there is no question. The step is blocked, and the agent is not offered the screen at all. If you go down to Talk while a question is open, the question stays, but a yes no longer runs the step, and the steps waiting behind it are blocked.
 
 ### Commands that use the screen
@@ -43,11 +44,11 @@ If it tries anyway, a command known to click, type or change something in anothe
 
 ### Steps that always ask
 
-A step that deletes, publishes or sends something asks **every time, at every level from Look to Drive**. A yes covers only that one step. Examples are `rm`, `git push`, throwing away uncommitted changes, posting to GitHub, and an email tool. The question says what the step does.
+A step that deletes, publishes or sends something asks **every time, at every level from Look to Drive**. A yes covers only that one step. Examples are `rm`, `git push`, throwing away uncommitted changes, posting to GitHub, and an email tool. Running a script file with `bash` or `sh` asks too, because Mahoraga does not look inside the file. The question says what the step does.
 
 - For commands, this works from a list of known ones. For other tools it goes by the tool's name and what its maker says about it, so it can miss one, or ask when nothing would be lost.
 - Changing a file does not count as deleting it.
-- Clicking and typing on the screen do not ask at Drive. Freefall has its own question before it sends, deletes or pays there.
+- Clicking and typing on the screen do not ask at Drive, unless a click may repeat an earlier one or its target may be gone. Freefall has its own question before it sends, deletes or pays there.
 
 A step that may change Mahoraga's or Pi's own settings also asks **every time, at every level from Look to Drive**, and a yes covers only that one step. It goes by the folder, `~/.pi/agent` or Mahoraga's own: any command that names a file there asks, unless it is known to only read. So running a script of a skill you keep there asks too.
 
@@ -61,7 +62,7 @@ A scheduled task may run while you are away. When one of its steps needs a yes:
 
 1. You get a notification that names the task. Click it to open the thread and answer. It follows your settings in **Settings > Notifications**, and does not come when you already have that thread in front of you.
 2. The question waits up to **10 minutes**. A yes or a no in that time works as usual.
-3. With no answer the question closes and the step does not run. Its row says that nobody answered. The agent finishes what it can and tells you what it could not do.
+3. With no answer the question ends and the step does not run. Its row says **Nobody answered**. The agent finishes what it can and tells you what it could not do.
 
 After one question goes unanswered, the rest of that run does not ask again: every later step that needs a yes is skipped for the same reason. The task's next run asks again. When you write in the thread yourself, its questions wait for you without a limit.
 
