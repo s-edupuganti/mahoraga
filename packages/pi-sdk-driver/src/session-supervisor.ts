@@ -2033,17 +2033,6 @@ export class SessionSupervisor {
       });
   }
 
-  /** The app quits before pi had the message that it prepares a turn for. Nothing of it is saved. */
-  private isRefused(record: ManagedSessionRecord): boolean {
-    return (
-      this.sendsNoMore &&
-      record.promptStarting &&
-      !record.startedPrompt &&
-      // Else this is the turn of an extension, which began right before.
-      !record.runAwaitingSettle
-    );
-  }
-
   async cancelCurrentRun(sessionRef: SessionRef, runId?: string): Promise<boolean> {
     const record = this.records.get(sessionKey(sessionRef));
     // Asked here, as nothing can come between this and the abort below.
@@ -2078,13 +2067,16 @@ export class SessionSupervisor {
       if (!this.sendsNoMore) drop();
       return this.fillPiQueue(record, session);
     }).catch(() => undefined);
-    const aborted = record.session.abort().catch((error: unknown) => {
+    try {
+      const aborted = record.session.abort();
+      // Pi stays busy with a message that it does not get any more, and an extension can hold that.
+      if (this.isRefused(record)) aborted.catch(() => undefined);
+      else await aborted;
+    } catch (error) {
       // Abort is best-effort. Even if the runtime reports a failure we still
       // reset local run state below so the UI does not stay stuck on "running".
       console.warn(`[pi-sdk-driver] abort failed for ${sessionKey(record.ref)}:`, error);
-    });
-    // Pi stays busy with a message that it does not get any more, and an extension can hold that.
-    if (!this.isRefused(record)) await aborted;
+    }
     // The next run can begin as this one ends. Its state and its queue are its own.
     if (record.runningRunId !== undefined && record.runningRunId !== running) return true;
 
@@ -2095,6 +2087,17 @@ export class SessionSupervisor {
     await this.emit(record, sessionUpdatedEvent(record));
     this.whenIdle(record);
     return true;
+  }
+
+  /** The app quits before pi had the message that it prepares a turn for. Nothing of it is saved. */
+  private isRefused(record: ManagedSessionRecord): boolean {
+    return (
+      this.sendsNoMore &&
+      record.promptStarting &&
+      !record.startedPrompt &&
+      // Else this is the turn of an extension, which began right before.
+      !record.runAwaitingSettle
+    );
   }
 
   async setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {
