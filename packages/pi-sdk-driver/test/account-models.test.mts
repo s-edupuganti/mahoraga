@@ -36,11 +36,13 @@ const keyRefusal = (model: string) => ({
 async function connect(
   t: TestContext,
   options: {
+    readonly provider?: "openai" | "anthropic";
     readonly credential: object;
     readonly catalog?: unknown;
     readonly refusal?: (model: string) => object;
   },
 ) {
+  const { provider = "openai" } = options;
   const listRequests: (string | undefined)[] = [];
   const server = createServer((request, response) => {
     let body = "";
@@ -66,12 +68,13 @@ async function connect(
     server.close();
   });
   const agentDir = await mkdtemp(join(tmpdir(), "pi-account-models-"));
-  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}${provider === "openai" ? "/v1" : ""}`;
   await writeFile(
     join(agentDir, "models.json"),
-    JSON.stringify({ providers: { openai: { baseUrl } } }),
+    JSON.stringify({ providers: { [provider]: { baseUrl } } }),
   );
-  await writeFile(join(agentDir, "auth.json"), JSON.stringify({ openai: options.credential }));
+  await writeFile(join(agentDir, "auth.json"), JSON.stringify({ [provider]: options.credential }));
   const accountModelsPath = join(agentDir, "account-models.json");
   return {
     agentDir,
@@ -92,7 +95,6 @@ await test("a ChatGPT sign-in starts with the model Pi starts ChatGPT accounts w
   const { models } = await supervisor.getRuntimeSnapshot(workspace);
   const chosen = recommendedModel(models, "openai")?.modelId;
   assert.equal(chosen, defaultModelPerProvider["openai-codex"]);
-  assert.notEqual(chosen, "gpt-5.5");
 });
 
 await test("an API key still starts with the model Pi starts keys with", async (t) => {
@@ -100,7 +102,7 @@ await test("an API key still starts with the model Pi starts keys with", async (
     credential: { type: "api_key", key: "sk-test" },
   });
   const { models } = await supervisor.getRuntimeSnapshot(workspace);
-  assert.equal(recommendedModel(models, "openai")?.modelId, "gpt-5.5");
+  assert.equal(recommendedModel(models, "openai")?.modelId, "gpt-6.2-sol");
   assert.equal(await supervisor.refreshAccountModels(workspace), false);
 });
 
@@ -155,13 +157,13 @@ await test("a refused model stays off the list until the provider is connected a
   const { supervisor, workspace, agentDir, accountModelsPath } = await connect(t, {
     credential: { type: "api_key", key: "sk-test" },
   });
-  const refused = { providerId: "openai", modelId: "gpt-5.5" };
+  const refused = { providerId: "openai", modelId: "gpt-6.2-sol" };
   const { models } = await supervisor.recordRefusedModel(workspace, refused);
   assert.equal(recommendedModel(models, "openai")?.modelId, "gpt-6.1-sol");
 
   const find = async (from: RuntimeSupervisor) =>
     (await from.getRuntimeSnapshot(workspace)).models.find(
-      (model) => model.providerId === "openai" && model.modelId === "gpt-5.5",
+      (model) => model.providerId === "openai" && model.modelId === "gpt-6.2-sol",
     );
   const restarted = new RuntimeSupervisor({ agentDir, accountModelsPath });
   assert.partialDeepStrictEqual(await find(restarted), { available: false, notOffered: true });
@@ -169,14 +171,18 @@ await test("a refused model stays off the list until the provider is connected a
   assert.equal((await find(restarted))?.available, true);
 });
 
-async function failedRun(t: TestContext, options: Parameters<typeof connect>[1]) {
+async function failedRun(
+  t: TestContext,
+  options: Parameters<typeof connect>[1],
+  modelId = "gpt-5.5",
+) {
   const { agentDir, workspace } = await connect(t, options);
   const driver = new PiSdkDriver({
     agentDir,
     catalogFilePath: join(agentDir, "catalogs.json"),
   });
   const session = await driver.createSession(workspace, {
-    initialModel: { provider: "openai", modelId: "gpt-5.5" },
+    initialModel: { provider: options.provider ?? "openai", modelId },
   });
   t.after(() => driver.closeSession(session.ref));
   const failed = new Promise<SessionErrorInfo>((resolve) => {
@@ -198,6 +204,25 @@ await test("a refused model is named in plain words", async (t) => {
     refusal: keyRefusal,
   });
   assert.equal(withKey.message, "OpenAI says your API key cannot use GPT-5.5.");
+});
+
+await test("an account that keeps no data is told why it cannot use Opus 5.6", async (t) => {
+  // As in https://platform.claude.com/docs/en/manage-claude/api-and-data-retention
+  const refusal = () => ({
+    type: "invalid_request_error",
+    message:
+      "In order to access this model, your organization or workspace must have data retention enabled.",
+  });
+  const credential = { type: "api_key", key: "sk-test" };
+  assert.partialDeepStrictEqual(
+    await failedRun(t, { provider: "anthropic", credential, refusal }, "claude-opus-5-6"),
+    {
+      message:
+        "Anthropic offers this model only where it may keep data for 30 days, and your organization or workspace has that turned off. Choose another one.",
+      modelFailure: { reason: "needsRetention", provider: "anthropic" },
+      refusedModel: { providerId: "anthropic", modelId: "claude-opus-5-6" },
+    },
+  );
 });
 
 await test("another failure keeps the provider's own words", async (t) => {

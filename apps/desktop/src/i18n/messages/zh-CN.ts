@@ -21,7 +21,7 @@ export const zhCN: Partial<Messages> = {
   "providers.replaceKey": "替换或移除 {name} 已保存的 API 密钥。",
   "providers.saveKey": "将 {name} 的 API 密钥保存在本机。",
   "providers.anthropicKeyBilling":
-    "Anthropic API 密钥的使用费与 Claude 订阅费分开计算。此处暂不支持使用 Claude 订阅。",
+    "Anthropic API 密钥的使用费与 Claude 订阅费分开计算。此处暂不支持使用 Claude 订阅。为了更快开始下一次回答，Anthropic 会在对话最后一次使用后将其在内存中保留最多一小时。",
   "providers.bridgeUnavailable": "桌面连接不可用。",
   "providers.invalidUrl": "基础 URL 必须以 http:// 或 https:// 开头",
   "providers.selectModel": "请至少选择一个模型。",
@@ -596,6 +596,8 @@ export const zhCN: Partial<Messages> = {
   "modelFailure.timedOut": "{provider} 没有及时回答。",
   "modelFailure.brokeOff": "{provider} 的回答在完成前中断了。",
   "modelFailure.modelMissing": "{provider} 表示你的账户无法使用此模型。请选择其他模型。",
+  "modelFailure.needsRetention":
+    "{provider} 仅在可以保留数据 30 天的情况下提供此模型，而你的组织或工作区已关闭数据保留。请选择其他模型。",
   "modelFailure.tooLarge": "{provider} 表示此会话对该模型来说太大。请新建会话，或选择其他模型。",
   "modelFailure.declined": "{provider} 拒绝回答此消息。请换一种说法。",
   "modelFailure.unknown": "没有收到回答，Mahoraga 无法识别原因。",

@@ -16,6 +16,8 @@ export const MODEL_FAILURE_WORDS = {
   timedOut: "{provider} did not answer in time.",
   brokeOff: "{provider} was cut off before the answer was complete.",
   modelMissing: "{provider} says your account cannot use this model. Choose another one.",
+  needsRetention:
+    "{provider} offers this model only where it may keep data for 30 days, and your organization or workspace has that turned off. Choose another one.",
   tooLarge:
     "{provider} says this thread is too large for the model. Start a new one, or choose another model.",
   declined: "{provider} declined to answer this message. Say it in other words.",

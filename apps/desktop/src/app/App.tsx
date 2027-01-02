@@ -20,7 +20,11 @@ import { useTimelineRows } from "../features/conversation/hooks/use-timeline-row
 import { useTurnChanges } from "../features/conversation/hooks/use-turn-changes";
 import { focusUnderWindows, restoreTopmostDialogFocus } from "../ui/dialog-focus";
 import { ComposerPanel } from "../features/conversation/composer-panel";
-import { failedTurn, ModelFailureHelp } from "../features/conversation/model-failure";
+import {
+  failedTurn,
+  MODEL_REFUSED,
+  ModelFailureHelp,
+} from "../features/conversation/model-failure";
 import { DiffPanel } from "../features/workbench/diff-panel";
 import type { DiffPanelFileRequest } from "../features/workbench/diff-panel-types";
 import { SchemaSkewNotice } from "../features/conversation/schema-skew-notice";
@@ -1211,7 +1215,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 onStopShown={api?.setShownStop}
                 selectedSession={selectedSession}
                 lastError={snapshot.lastError}
-                refusalTold={failed?.reason === "modelMissing"}
+                refusalTold={failed !== undefined && MODEL_REFUSED.has(failed.reason)}
                 selectedSlashCommand={
                   slashMenu.activeSlashOptionCommand ?? slashMenu.selectedSlashCommand
                 }

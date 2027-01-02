@@ -5,14 +5,14 @@ import type { RuntimeAuthType } from "@pi-gui/session-driver/runtime-types";
  * private (`defaultModelPerProvider` in `core/model-resolver.js`); a test holds these to it.
  */
 export const RECOMMENDED_MODELS: Readonly<Record<string, string>> = {
-  anthropic: "claude-opus-4-8",
-  openai: "gpt-5.5",
-  google: "gemini-3.1-pro-preview",
-  openrouter: "moonshotai/kimi-k2.6",
+  anthropic: "claude-opus-5-5",
+  openai: "gpt-6.2-sol",
+  google: "gemini-4-argon",
+  openrouter: "moonshotai/kimi-k2.7-code",
 };
 
 export const RECOMMENDED_SIGN_IN_MODELS: Readonly<Record<string, readonly string[]>> = {
-  openai: ["gpt-6.1-sol", "gpt-6-astra"],
+  openai: ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra"],
 };
 
 interface ModelChoice {

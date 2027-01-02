@@ -24,7 +24,7 @@ export const en = {
   "providers.replaceKey": "Replace or remove the saved API key for {name}.",
   "providers.saveKey": "Save an API key locally for {name}.",
   "providers.anthropicKeyBilling":
-    "An Anthropic API key is billed separately from a Claude plan. Using your Claude plan here is not available yet.",
+    "An Anthropic API key is billed separately from a Claude plan. Using your Claude plan here is not available yet. Anthropic keeps a conversation in memory for up to an hour after its last use, so that the next answer starts sooner.",
   "providers.bridgeUnavailable": "Desktop bridge is not available.",
   "providers.invalidUrl": "Base URL must start with http:// or https://",
   "providers.selectModel": "Select at least one model.",
@@ -670,6 +670,8 @@ export const en = {
   "modelFailure.brokeOff": "{provider} was cut off before the answer was complete.",
   "modelFailure.modelMissing":
     "{provider} says your account cannot use this model. Choose another one.",
+  "modelFailure.needsRetention":
+    "{provider} offers this model only where it may keep data for 30 days, and your organization or workspace has that turned off. Choose another one.",
   "modelFailure.tooLarge":
     "{provider} says this thread is too large for the model. Start a new one, or choose another model.",
   "modelFailure.declined": "{provider} declined to answer this message. Say it in other words.",

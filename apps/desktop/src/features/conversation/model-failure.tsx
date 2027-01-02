@@ -9,6 +9,12 @@ import type { TimelineActivity, TimelineTranscriptItem } from "../../../contract
 import { useTranslation, type Translate } from "../../i18n";
 import { findRefusedModel, refusedSentence, type RefusedModel } from "./model-refused-notice";
 
+/** The account cannot use the model, so the row offers another one. */
+export const MODEL_REFUSED: ReadonlySet<ModelFailureReason> = new Set([
+  "modelMissing",
+  "needsRetention",
+]);
+
 const KEY_REASONS: ReadonlySet<ModelFailureReason> = new Set([
   "noKey",
   "keyRefused",
@@ -83,7 +89,7 @@ export function ModelFailureHelp({
         turn,
         nameOf: (id) => runtime?.providers.find((each) => each.id === id)?.name ?? id,
         refused:
-          turn?.reason === "modelMissing"
+          turn && MODEL_REFUSED.has(turn.reason)
             ? findRefusedModel(runtime, provider, modelId)
             : undefined,
         onSetModel,
@@ -121,7 +127,7 @@ export function ModelFailureRow({
   return (
     <div className="model-failure" data-reason={reason} data-testid="model-failure">
       <p role={last ? "status" : undefined}>
-        {last?.refused ? refusedSentence(t, last.refused) : words}
+        {last?.refused && reason === "modelMissing" ? refusedSentence(t, last.refused) : words}
         {last?.turn?.stepsDone ? ` ${t("modelFailure.stepsDone")}` : null}
       </p>
       <div className="model-failure__actions">
