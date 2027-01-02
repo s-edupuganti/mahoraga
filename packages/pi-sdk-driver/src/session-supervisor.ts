@@ -16,7 +16,11 @@ import {
   type ExtensionWidgetOptions,
   type SessionInfo,
 } from "@earendil-works/pi-coding-agent";
-import type { SessionCatalogSnapshot, WorkspaceCatalogSnapshot } from "@pi-gui/catalogs";
+import type {
+  SessionCatalogEntry,
+  SessionCatalogSnapshot,
+  WorkspaceCatalogSnapshot,
+} from "@pi-gui/catalogs";
 import type {
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
@@ -69,10 +73,12 @@ import {
   shownSession,
 } from "./session-place.js";
 import {
+  keepsUnsent,
   nameInThread,
   namesInThread,
   restoreQueue,
   saveQueue,
+  withQueue,
   type KeptMessages,
 } from "./session-queue-file.js";
 import {
@@ -97,10 +103,12 @@ import {
   defaultIsPidAlive,
   DEFAULT_LEASE_HEARTBEAT_MS,
   DEFAULT_LEASE_TTL_MS,
+  leaseBlocksBinding,
   leaseHeldBy,
   type LeaseIdentity,
   type LeaseStalenessOptions,
   putLeaseBack,
+  readLeaseSnapshot,
   refreshLeaseFile,
   releaseLeaseFile,
   sessionLeasePath,
@@ -235,6 +243,12 @@ export interface PiSdkDriverOptions {
 export interface SyncWorkspaceResult {
   readonly workspace: WorkspaceRef;
   readonly sessions: SessionCatalogSnapshot["sessions"];
+}
+
+/** A thread as the list shows it. What it adds to the catalog is looked up each time. */
+export interface ListedSession extends SessionCatalogEntry {
+  /** Messages wait in it that were left over when the app closed, and only a person sends them. */
+  readonly hasUnsentMessages?: true;
 }
 
 /** A send as the supervisor runs it; only a direct send revives an archived thread. */
@@ -566,14 +580,56 @@ export class SessionSupervisor {
   }
 
   /** With what an open thread was told to do, which can be more than could be saved. */
-  async listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot> {
+  async listSessions(
+    workspaceId?: WorkspaceId,
+  ): Promise<{ readonly sessions: readonly ListedSession[] }> {
     const { sessions } = await this.catalogs.sessions.listSessions(workspaceId);
+    const closedWithUnsent = await this.closedWithUnsent(sessions);
     return {
       sessions: sessions.map((entry) => {
-        const record = this.records.get(sessionKey(entry.sessionRef));
-        return record ? { ...entry, status: asTold(record).status } : entry;
+        const key = sessionKey(entry.sessionRef);
+        const record = this.records.get(key);
+        const hasUnsent =
+          this.openRecord(key)?.queuedMessages.some(({ leftOver }) => leftOver) ??
+          closedWithUnsent.has(key);
+        return {
+          ...entry,
+          ...(record ? { status: asTold(record).status } : {}),
+          ...(hasUnsent ? { hasUnsentMessages: true as const } : {}),
+        };
       }),
     };
+  }
+
+  private openRecord(key: string): ManagedSessionRecord | undefined {
+    const record = this.records.get(key);
+    return record?.session && !record.closed ? record : undefined;
+  }
+
+  /**
+   * Those that are not open here and keep messages that were not sent. Where another copy of the app
+   * has the thread open, they wait there, and can be sent at any moment.
+   */
+  private async closedWithUnsent(
+    sessions: SessionCatalogSnapshot["sessions"],
+  ): Promise<ReadonlySet<string>> {
+    const found = new Set<string>();
+    const queues = await withQueue(
+      sessions.flatMap(({ sessionFilePath }) => sessionFilePath ?? []),
+    );
+    for (const { sessionRef, sessionFilePath: file } of sessions) {
+      const key = sessionKey(sessionRef);
+      if (!file || !queues.has(file) || this.openRecord(key)) continue;
+      try {
+        const lease = await readLeaseSnapshot(sessionLeasePath(file));
+        if (lease && leaseBlocksBinding(lease, await this.leaseStaleness())) continue;
+        if (await keepsUnsent(file)) found.add(key);
+      } catch (error) {
+        // The list itself must not fail for that.
+        console.warn(`[pi-sdk-driver] not known whether ${key} is open elsewhere:`, error);
+      }
+    }
+    return found;
   }
 
   async registerWorkspace(path: string, displayName?: string): Promise<WorkspaceRef> {

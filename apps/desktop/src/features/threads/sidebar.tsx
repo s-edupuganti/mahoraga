@@ -51,6 +51,7 @@ import {
   SettingsIcon,
   SkillIcon,
   ClockIcon,
+  UnsentIcon,
   WorktreeIcon,
 } from "../../ui/icons";
 import {
@@ -1647,6 +1648,7 @@ const ThreadSessionRow = forwardRef<HTMLDivElement, ThreadSessionRowProps>(
     },
     ref,
   ) {
+    const { t } = useTranslation();
     const tree = useContext(ThreadListContext);
     const threadKey = sessionThreadKey(thread);
     const isAsking = Boolean(tree?.props.threadSidebarModel.askingThreadKeys.has(threadKey));
@@ -1738,6 +1740,12 @@ const ThreadSessionRow = forwardRef<HTMLDivElement, ThreadSessionRowProps>(
               <span className="session-row__title-line">
                 <span className="session-row__title">{thread.session.title}</span>
                 {isAsking ? <span className="sr-only">, waiting for your answer</span> : null}
+                {thread.session.hasUnsentMessages ? (
+                  <span className="session-row__unsent" title={t("sidebar.unsent")}>
+                    <UnsentIcon />
+                    <span className="sr-only">, {t("sidebar.unsent")}</span>
+                  </span>
+                ) : null}
               </span>
               {showContext ? (
                 <span className="session-row__context">{thread.contextLabel}</span>

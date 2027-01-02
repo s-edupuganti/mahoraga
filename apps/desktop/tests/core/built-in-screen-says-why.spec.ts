@@ -28,7 +28,6 @@ test.skip(process.platform === "win32", "the screen driver is a macOS program");
 
 const ARTIFACTS = resolve(__dirname, "../../../../.artifacts/built-in-screen-says-why");
 const ALLOWED: BuiltInPermissions = { appControl: "all_apps", screenRecording: "on" };
-const REASON = "the helper's own words for the log";
 const tool = (name: string): ScriptedReply => ({ tool: builtInScreenToolName(name), args: {} });
 
 interface App {
@@ -122,12 +121,11 @@ test("when the driver cannot work, the thread and setup say why in the same word
       "The screen driver did not start: it cannot confirm that Mahoraga is unchanged. Quit and reopen Mahoraga. If that does not help, install it again.";
 
     await test.step("a helper that refuses, in the thread", async () => {
-      await macSays({ ...NOTHING_KNOWN, refused: REASON });
+      await macSays({ ...NOTHING_KNOWN, problem: "refused" });
       await ask(tool("start_session"));
       await expect(transcript).toContainText("Answer 1.");
       await expect(row).toContainText(refused);
       await expect(lastStep).toHaveClass(/timeline-tool--error/);
-      await expect(transcript).not.toContainText(REASON);
       await window.screenshot({ path: join(ARTIFACTS, "refused-thread.png") });
       expect(driversStarted(folder)).toEqual([]);
     });
@@ -139,7 +137,6 @@ test("when the driver cannot work, the thread and setup say why in the same word
       await settings.getByRole("button", { name: "Open setup" }).click();
       const setup = window.getByTestId("setup");
       await expect(setup.getByRole("alert")).toHaveText(refused);
-      await expect(setup).not.toContainText(REASON);
       await setup.getByRole("alert").scrollIntoViewIfNeeded();
       await window.screenshot({ path: join(ARTIFACTS, "refused-setup.png") });
       await macSays(ALLOWED);
