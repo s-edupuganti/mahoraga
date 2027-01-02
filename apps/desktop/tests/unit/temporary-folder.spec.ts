@@ -417,7 +417,8 @@ function playwright(files: Record<string, string>, env: NodeJS.ProcessEnv = {}) 
 
 const SPECS = {
   a: `test("passes", () => { writeFileSync(temporaryFolder("passed-") + "/file", "x"); });
-      test("is as it should be", () => { test.fail(); temporaryFolder("expected-"); expect(1).toBe(2); });
+      test("is meant to fail", () => { test.fail(); temporaryFolder("expected-"); expect(1).toBe(2); });
+      test("is skipped halfway", () => { temporaryFolder("skipped-"); test.skip(); });
       test("still has the folders of its own file", () => {
         temporaryFolder("later-");
         expect(readdirSync(process.env.TMPDIR).some((name) => name.startsWith("passed-"))).toBe(true);
@@ -426,15 +427,15 @@ const SPECS = {
   b: `test("passes", () => { temporaryFolder("other-"); });`,
 };
 
-test("in Playwright, only the folder of the test that failed is left", async () => {
+test("in Playwright, only the folders of tests that passed go", async () => {
   skipOnWindows();
   expect(await playwright(SPECS).ended).toBe(1);
-  expect(left()).toEqual(["failed"]);
+  expect(left()).toEqual(["expected", "failed", "skipped"]);
 });
 
 test("in Playwright, all folders are left when someone wants to look at them", async () => {
   await playwright(SPECS, KEEP).ended;
-  expect(left()).toEqual(["expected", "failed", "later", "other", "passed"]);
+  expect(left()).toEqual(["expected", "failed", "later", "other", "passed", "skipped"]);
 });
 
 test("in Playwright, the folders of tests that took no time go too", async () => {

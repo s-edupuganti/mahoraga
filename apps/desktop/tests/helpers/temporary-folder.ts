@@ -14,8 +14,8 @@ function isTestRunning(): boolean {
 
 /**
  * Makes a temporary folder for the running test. It goes again at the end of the worker if the test
- * has passed, so a test can use it across restarts and hooks. A failed test keeps its folder, and so
- * does a run that is killed. `PI_APP_TEST_KEEP_FOLDERS=1` keeps all.
+ * has passed, so a test can use it across restarts and hooks. A failed test keeps its folder, also one
+ * that was meant to fail, and so does a skipped one and a run that is killed. `PI_APP_TEST_KEEP_FOLDERS=1` keeps all.
  *
  * Not for a folder made in `beforeAll`: it would count as the first test's alone, and a later one
  * that fails could lose it. Make such a folder in the spec, where nothing removes it.
@@ -28,7 +28,7 @@ export function temporaryFolder(prefix: string): string {
       // A test or hook that was cut off here counts as passed until then, so all stay.
       if (keepsFolders() || isTestRunning()) return;
       for (const { path, info } of made!)
-        if (info.status === info.expectedStatus) removeFolder(path);
+        if (info.status === "passed" && info.expectedStatus === "passed") removeFolder(path);
     });
   }
   const path = makeFolder(prefix);
