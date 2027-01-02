@@ -262,6 +262,31 @@ test("what is written and attached while the thread is still opening stays in th
   expect(thread.saved.at(-1)).toEqual(["b"]);
 });
 
+for (const end of ["sent", "refused", "not opened", "stopped"] as const)
+  test(`a row stays from the moment it is shown while another program goes on, until it is ${end}`, async () => {
+    let goOn = () => {};
+    const opened = new Promise<void>((resolve) => (goOn = resolve));
+    const thread = box({
+      isLoaded: true,
+      opening: async () => {
+        await opened;
+        if (end === "not opened") fail();
+      },
+      sending: end === "refused" || end === "stopped" ? fail : async () => undefined,
+    });
+    const sending = thread.owner.submitComposer(sessionRef, "Mine");
+    await expect.poll(thread.rows).toEqual(["Mine"]);
+    thread.goOnElsewhere("Theirs");
+    expect(thread.rows()).toEqual(["Theirs", "Mine"]);
+    if (end === "stopped") await thread.owner.stopSending();
+    goOn();
+    await sending;
+    expect(thread.rows()).toEqual(end === "sent" ? ["Theirs", "Mine"] : ["Theirs"]);
+    // It is in the file by now, or back in the box, so nothing holds it any longer.
+    thread.goOnElsewhere("Theirs, later");
+    expect(thread.rows()).toEqual(["Theirs, later"]);
+  });
+
 test("a picture added while a message is put in the queue is saved", async () => {
   const thread = box({
     status: "running",
@@ -648,28 +673,3 @@ test("quitting before the app knows that the thread works keeps what is sent the
   thread.end();
   await thread.first;
 });
-
-for (const end of ["sent", "refused", "not opened", "stopped"] as const)
-  test(`a row stays from the moment it is shown while another program goes on, until it is ${end}`, async () => {
-    let goOn = () => {};
-    const opened = new Promise<void>((resolve) => (goOn = resolve));
-    const thread = box({
-      isLoaded: true,
-      opening: async () => {
-        await opened;
-        if (end === "not opened") fail();
-      },
-      sending: end === "refused" || end === "stopped" ? fail : async () => undefined,
-    });
-    const sending = thread.owner.submitComposer(sessionRef, "Mine");
-    await expect.poll(thread.rows).toEqual(["Mine"]);
-    thread.goOnElsewhere("Theirs");
-    expect(thread.rows()).toEqual(["Theirs", "Mine"]);
-    if (end === "stopped") await thread.owner.stopSending();
-    goOn();
-    await sending;
-    expect(thread.rows()).toEqual(end === "sent" ? ["Theirs", "Mine"] : ["Theirs"]);
-    // It is in the file by now, or back in the box, so nothing holds it any longer.
-    thread.goOnElsewhere("Theirs, later");
-    expect(thread.rows()).toEqual(["Theirs, later"]);
-  });
