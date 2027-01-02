@@ -125,18 +125,7 @@ function git(cwd: string, args: readonly string[], maxBuffer = MAX_GIT_BYTES): P
   return new Promise((done, reject) => {
     execFile(
       "git",
-      [
-        "--literal-pathspecs",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.quotepath=false",
-        "-c",
-        "color.ui=false",
-        "-c",
-        "color.diff=false",
-        ...args,
-      ],
+      ["--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", ...args],
       {
         cwd,
         encoding: "buffer",

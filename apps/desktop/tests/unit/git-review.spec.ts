@@ -6,7 +6,6 @@ import {
   readFile,
   readdir,
   rename,
-  rm,
   stat,
   symlink,
   unlink,
@@ -596,34 +595,28 @@ test("produces the same patch when global and repository Git config always use c
   const cwd = await repository();
   const plainHome = await mkdtemp(join(tmpdir(), "pi-gui-git-home-plain-"));
   const colorHome = await mkdtemp(join(tmpdir(), "pi-gui-git-home-color-"));
-  try {
-    await writeFile(join(cwd, "file.txt"), "changed\n");
-    await writeFile(join(plainHome, ".gitconfig"), "", "utf8");
-    await writeFile(
-      join(colorHome, ".gitconfig"),
-      "[color]\n\tui = always\n\tdiff = always\n\tstatus = always\n\tbranch = always\n",
-      "utf8",
-    );
+  await writeFile(join(cwd, "file.txt"), "changed\n");
+  await writeFile(join(plainHome, ".gitconfig"), "", "utf8");
+  await writeFile(
+    join(colorHome, ".gitconfig"),
+    "[color]\n\tui = always\n\tdiff = always\n\tstatus = always\n\tbranch = always\n",
+    "utf8",
+  );
 
-    const plain = await withGitHome(plainHome, async () => {
-      const review = await uncommitted(cwd);
-      return (await fileContent(review, "file.txt")).result.patch;
-    });
+  const plain = await withGitHome(plainHome, async () => {
+    const review = await uncommitted(cwd);
+    return (await fileContent(review, "file.txt")).result.patch;
+  });
 
-    await git(cwd, "config", "color.ui", "always");
-    await git(cwd, "config", "color.diff", "always");
-    const colored = await withGitHome(colorHome, async () => {
-      const review = await uncommitted(cwd);
-      return (await fileContent(review, "file.txt")).result.patch;
-    });
+  await git(cwd, "config", "color.ui", "always");
+  await git(cwd, "config", "color.diff", "always");
+  const colored = await withGitHome(colorHome, async () => {
+    const review = await uncommitted(cwd);
+    return (await fileContent(review, "file.txt")).result.patch;
+  });
 
-    expect(plain).toContain("-base");
-    expect(plain).toContain("+changed");
-    expect(colored).not.toContain("\u001b");
-    expect(colored).toBe(plain);
-  } finally {
-    await rm(plainHome, { recursive: true, force: true });
-    await rm(colorHome, { recursive: true, force: true });
-    await rm(cwd, { recursive: true, force: true });
-  }
+  expect(plain).toContain("-base");
+  expect(plain).toContain("+changed");
+  expect(colored).not.toContain("\u001b");
+  expect(colored).toBe(plain);
 });

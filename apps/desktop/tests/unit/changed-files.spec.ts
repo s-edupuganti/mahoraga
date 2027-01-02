@@ -395,8 +395,5 @@ test("returns plain diffs without color codes when Git sets color.ui and color.d
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];
     }
-    await rm(plainHome, { recursive: true, force: true });
-    await rm(colorHome, { recursive: true, force: true });
-    await rm(workspacePath, { recursive: true, force: true });
   }
 });

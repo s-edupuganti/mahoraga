@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { join } from "node:path";
@@ -387,6 +387,5 @@ test("Review shows clean diff lines without ANSI codes when Git always uses colo
     expect(text).not.toMatch(/\[\d+(?:;\d+)*m/);
   } finally {
     await harness.close();
-    await rm(fakeHome, { recursive: true, force: true });
   }
 });
