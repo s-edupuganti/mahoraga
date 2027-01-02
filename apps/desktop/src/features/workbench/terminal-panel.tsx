@@ -16,6 +16,9 @@ import { appendTerminalReplay } from "../../../contracts/terminal-model";
 import { getActiveTheme, useActiveTheme } from "../../ui/active-theme";
 import { terminalThemeFor } from "./terminal-theme";
 
+/** Terminals whose output was drawn in this window. What is saved of them is old when drawn again. */
+const drawnTerminalIds = new Set<string>();
+
 interface TerminalPanelProps {
   readonly workspace: WorkspaceRecord;
   readonly sessionId: string;
@@ -99,6 +102,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
         return;
       }
       const nextPanel = await api.closeTerminalSession(terminalId);
+      drawnTerminalIds.delete(terminalId);
       if (nextPanel) {
         setPanel(nextPanel);
       } else {
@@ -241,10 +245,11 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     terminal.loadAddon(fitAddon);
     terminal.loadAddon(clipboardAddon);
     terminal.loadAddon(webLinksAddon);
-    // The replay is old output. Carried out again, its questions would send answers to the shell as
-    // if they were typed, and its copying (OSC 52, for the addon) would replace the clipboard.
-    let replaying = activeSession.replay.length > 0;
-    terminal.parser.registerOscHandler(52, () => replaying);
+    // Output that was drawn before is only drawn again. Carried out again, its questions would send
+    // answers to the shell as if they were typed, and its copying (OSC 52, for the addon) would
+    // replace the clipboard.
+    let drawingAgain = false;
+    terminal.parser.registerOscHandler(52, () => drawingAgain);
     terminal.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") {
         return true;
@@ -292,7 +297,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       return true;
     });
     terminal.onData((data) => {
-      if (replaying) return;
+      if (drawingAgain) return;
       void api.writeTerminal(activeSession.id, data).catch((error: unknown) => {
         setError(error instanceof Error ? error.message : String(error));
       });
@@ -309,11 +314,15 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       );
     });
     terminal.open(container);
-    if (replaying) {
-      terminal.write(activeSession.replay, () => {
-        replaying = false;
-      });
-    }
+    // xterm goes through one piece of output without a pause, so nothing that is typed falls between
+    // these two: what it sends meanwhile are its own answers.
+    terminal.write("", () => {
+      drawingAgain = drawnTerminalIds.has(activeSession.id);
+    });
+    terminal.write(activeSession.replay, () => {
+      drawingAgain = false;
+      if (terminalRef.current === terminal) drawnTerminalIds.add(activeSession.id);
+    });
     terminal.focus();
     terminalRef.current = terminal;
     fitAddonRef.current = fitAddon;

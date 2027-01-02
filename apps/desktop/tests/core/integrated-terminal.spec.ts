@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
@@ -290,14 +290,77 @@ test("showing a terminal again does not carry out its old output again", async (
 
     await window.keyboard.press(desktopShortcut("J"));
     await expect(terminal).toHaveCount(0);
+    // Somebody who is quicker than the drawing: this runs once the terminal is there, and before it
+    // has drawn anything.
+    await window.evaluate(() => {
+      new MutationObserver((_changes, observer) => {
+        const input = document.querySelector(".xterm-helper-textarea");
+        if (!input) return;
+        observer.disconnect();
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", "early ");
+        input.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true }));
+      }).observe(document.body, { childList: true, subtree: true });
+    });
     await window.keyboard.press(desktopShortcut("J"));
     await expect(terminal.locator(".xterm-rows")).toContainText("ASKED_ONCE", { timeout: 15_000 });
 
     await terminal.locator(".xterm").click();
     await window.keyboard.type("typed");
     await expect.poll(received, { timeout: 15_000 }).toContain("typed");
-    expect(await received()).toBe(`${answer}typed`);
+    expect(await received()).toBe(`${answer}early typed`);
     expect(await copied()).toEqual(["old words"]);
+  } finally {
+    await harness.close();
+    await rm(userDataDir, { recursive: true, force: true });
+    await rm(dirname(workspacePath), { recursive: true, force: true });
+  }
+});
+
+test("a shell that asks before its terminal is first drawn gets its answer", async () => {
+  const userDataDir = await makeUserDataDir();
+  const workspacePath = await makeWorkspace("terminal-first-question");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+  });
+
+  try {
+    const window = await harness.firstWindow();
+    const workspace = await waitForWorkspaceByPath(window, workspacePath);
+    await createNamedThread(window, "Terminal first question");
+    const sessionId = (await getDesktopState(window)).selectedSessionId;
+    // Like fish, this shell asks the terminal what it is as soon as it starts.
+    const shell = join(workspacePath, "asking-shell");
+    await writeFile(
+      shell,
+      "#!/bin/sh\nstty raw -echo\nprintf '\\033[cASKED'\nexec cat > received.txt\n",
+      { mode: 0o755 },
+    );
+    await window.evaluate((path) => window.piApp!.setIntegratedTerminalShell(path), shell);
+    // The shell starts while no terminal is drawn, so its question waits in the saved output.
+    await expect
+      .poll(() =>
+        window.evaluate(
+          async ([workspaceId, scopeId]) =>
+            (
+              await window.piApp!.ensureTerminalPanel(workspaceId!, scopeId!, {
+                cols: 80,
+                rows: 24,
+              })
+            ).sessions[0]?.replay,
+          [workspace.id, sessionId],
+        ),
+      )
+      .toContain("ASKED");
+
+    await selectSidePanel(window, "Terminal");
+    await expect(window.getByTestId("integrated-terminal").locator(".xterm-rows")).toContainText(
+      "ASKED",
+    );
+    await expect
+      .poll(() => readFile(join(workspacePath, "received.txt"), "utf8"))
+      .toBe("\x1b[?1;2c");
   } finally {
     await harness.close();
     await rm(userDataDir, { recursive: true, force: true });
