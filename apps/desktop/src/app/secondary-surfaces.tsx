@@ -161,15 +161,13 @@ export function SecondarySurfaces({
     });
   };
 
-  const handleSetScopedModelPatterns = (patterns: readonly string[]) => {
+  const handleSetScopedModelPatterns = async (patterns: readonly string[]) => {
     if (!settingsWorkspace) {
       return;
     }
-    void updateSnapshot(setSnapshot, () =>
+    await updateSnapshot(setSnapshot, () =>
       api.setScopedModelPatterns(settingsWorkspace.id, patterns),
-    ).catch((error: unknown) => {
-      console.error("[renderer] setScopedModelPatterns failed", error);
-    });
+    );
   };
 
   const handleSetModelSettingsScopeMode = (mode: "app-global" | "per-repo") => {

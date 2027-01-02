@@ -52,7 +52,7 @@ interface SettingsViewProps {
     thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"],
   ) => void;
   readonly onToggleSkillCommands: (enabled: boolean) => void;
-  readonly onSetScopedModelPatterns: (patterns: readonly string[]) => void;
+  readonly onSetScopedModelPatterns: (patterns: readonly string[]) => Promise<void>;
   readonly onLoginProvider: (providerId: string) => Promise<string | undefined>;
   readonly onLogoutProvider: (providerId: string) => void;
   readonly onSetProviderApiKey: (providerId: string, apiKey: string) => Promise<string | undefined>;
@@ -197,6 +197,7 @@ export function SettingsView({
 
           {section === "models" ? (
             <SettingsModelsSection
+              key={modelSettingsScopeMode === "per-repo" ? workspace?.id : "app-global"}
               runtime={runtime}
               screenModel={screenModel}
               onSetScreenModel={onSetScreenModel}
