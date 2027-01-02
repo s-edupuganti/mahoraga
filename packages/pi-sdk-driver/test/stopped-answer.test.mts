@@ -522,7 +522,7 @@ await test("what a saved step and reply say of a Stop", () => {
   assert.deepEqual(rows({ isError: true }, "error"), ["screen_do error", LINE]);
 });
 
-test("a stopped step is told once, also when the result before it cannot be saved", async (t) => {
+await test("a stopped step is told once, also when the result before it cannot be saved", async (t) => {
   begun = new Set();
   const thread = await setUp(
     t,
