@@ -373,6 +373,34 @@ test("the row chosen in the command window stays chosen when the list changes un
     await expect(
       window.getByTestId("file-workbench").locator(".file-editor__tab--active"),
     ).toContainText("alpha-notes.md");
+
+    // ArrowDown + Enter pressed while file ranking is still settling opens the second match.
+    await openPalette(window, "P");
+    const sawSettling = await window.evaluate(() => {
+      const input = document.querySelector<HTMLInputElement>(
+        '[data-testid="command-palette-input"]',
+      );
+      const list = document.querySelector('[role="listbox"]');
+      if (!input || !list) {
+        return false;
+      }
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setValue?.call(input, "notes");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      const stillSettling = !list.textContent?.includes("0-notes.md");
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      return stillSettling;
+    });
+    expect(sawSettling).toBe(true);
+    await expect(palette(window)).toHaveCount(0);
+    await expect(
+      window.getByTestId("file-workbench").locator(".file-editor__tab--active"),
+    ).toContainText("beta-notes.md");
   } finally {
     await harness.close();
   }

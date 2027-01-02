@@ -25,6 +25,18 @@ test("resolvePalettePosition keeps the chosen item by id and falls back to the n
     resolvePalettePosition([{ id: "chat:only" }], { scope, id: "chat:gone", index: 3 }, scope),
   ).toBe(0);
 
+  // While results are settling, a moved row number without an id applies once the list arrives.
+  expect(
+    resolvePalettePosition(
+      [{ id: "file:0-notes.md" }, { id: "file:beta-notes.md" }, { id: "file:alpha-notes.md" }],
+      { scope, id: undefined, index: 1 },
+      scope,
+    ),
+  ).toBe(1);
+  expect(
+    resolvePalettePosition([{ id: "file:only.md" }], { scope, id: undefined, index: 2 }, scope),
+  ).toBe(0);
+
   // Typing a new query or changing filter/mode resets to row 0.
   expect(
     resolvePalettePosition(

@@ -166,10 +166,17 @@ export function CommandPalette<F extends string>({
       case "ArrowDown":
       case "ArrowUp": {
         event.preventDefault();
-        if (items.length === 0 || settling) {
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        if (settling) {
+          setSelection((current) => {
+            const from = current.scope === scopeKey ? current.index : 0;
+            return { scope: scopeKey, id: undefined, index: Math.max(0, from + step) };
+          });
           return;
         }
-        const step = event.key === "ArrowDown" ? 1 : -1;
+        if (items.length === 0) {
+          return;
+        }
         setSelection((current) => {
           const from = resolvePalettePosition(items, current, scopeKey);
           const next = (from + step + items.length) % items.length;
