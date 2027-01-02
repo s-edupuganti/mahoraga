@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
 import { buildSync } from "esbuild";
 import type { BrowserWindow } from "electron";
-import type { AppView } from "../../contracts/desktop-state";
+import type { AppView, SelectedTranscriptRecord } from "../../contracts/desktop-state";
 import type { SessionDriverEvent, SessionRef } from "@pi-gui/session-driver";
 import type { DesktopAppStore } from "../../electron/application/app-store";
 import { seedNamedTextSessionFixture } from "../helpers/electron-app";
@@ -379,3 +379,81 @@ test("focus tells the window about a new branch before the file check can hold i
     await server.close();
   }
 });
+
+/** Keep the open Pi session, but make the next store read the first one for this branch. */
+async function firstLoadElsewhere() {
+  const { started, thread } = await restore(AFTER_ITS_ANSWER);
+  const key = `${thread.workspaceId}:${thread.sessionId}`;
+  await started["sessionEventQueues"].get(key);
+  await branchElsewhere(started, thread);
+  started["sessionState"].loadedTranscriptKeys.delete(key);
+  started["sessionState"].transcriptCache.delete(key);
+  await started.updateComposerDraft(thread, "Next question");
+  return { started, thread };
+}
+
+for (const when of ["during the first file check", "after a background read", "behind Settings"]) {
+  test(`sending ${when} keeps the draft when the first load found another branch`, async () => {
+    const server = await useScriptedModel();
+    try {
+      const { started, thread } = await firstLoadElsewhere();
+      const send = async () => {
+        const result = await started.submitComposer(thread, "Next question");
+        expect(server.requests).toHaveLength(0);
+        expect(result.lastError).toContain("from an earlier place, so nothing was sent");
+        expect(result.composerDraft).toBe("Next question");
+      };
+      if (when === "during the first file check") {
+        const record = started["recordSelectedTranscriptFileStat"].bind(started);
+        let tried = false;
+        started["recordSelectedTranscriptFileStat"] = async (ref) => {
+          started["recordSelectedTranscriptFileStat"] = record;
+          tried = true;
+          await send();
+          await record(ref);
+        };
+        await started.getSelectedTranscript();
+        expect(tried).toBe(true);
+      } else {
+        if (when === "behind Settings")
+          await started.getSelectedTranscriptForView({ activeView: "settings" });
+        else {
+          await started["ensureTranscriptLoaded"](thread);
+          started.publishSelectedTranscript();
+        }
+        await send();
+      }
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+for (const via of ["selected thread", "window", "listener"]) {
+  test(`a first load handed to the ${via} allows one send without another warning`, async () => {
+    const server = await useScriptedModel();
+    try {
+      const { started, thread } = await firstLoadElsewhere();
+      await started["ensureTranscriptLoaded"](thread);
+      let shown: SelectedTranscriptRecord | null;
+      if (via === "window")
+        shown = await started.getSelectedTranscriptForView({ activeView: "threads" });
+      else if (via === "listener") {
+        shown = await new Promise<SelectedTranscriptRecord | null>((ready) => {
+          const unsubscribe = started.subscribeToSelectedTranscript((payload) => {
+            unsubscribe();
+            ready(payload);
+          });
+        });
+      } else shown = await started.getSelectedTranscript();
+      expect(
+        shown?.transcript.flatMap((row) => (row.kind === "message" ? [row.text] : [])),
+      ).toEqual(["Question there", "Answer there"]);
+      const result = await started.submitComposer(thread, "Next question");
+      expect(result.lastError).toBeUndefined();
+      expect(server.requests).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+  });
+}
