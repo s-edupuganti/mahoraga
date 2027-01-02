@@ -544,6 +544,49 @@ test("of two worktrees made at once, the one that fails takes nothing from the o
   await rm(root, { recursive: true, force: true });
 });
 
+test("a branch that was just made goes with its folder, wherever the first folder went meanwhile", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "wt-moved-head-")));
+  const repo = await makeRepo(root);
+  await git(repo, "commit", "-qm", "newer", "--allow-empty");
+  const main: WorkspaceRef = { workspaceId: "main", path: repo, displayName: "repo" };
+  const { manager } = makeManager(join(root, "worktrees"));
+  const make = (name: string) =>
+    manager.createWorktree(main, {
+      path: join(root, "worktrees", "repo", name),
+      branchName: `pi/${name}`,
+    });
+  const failure = new Error("no thread");
+  const [first, second] = [await make("first"), await make("second")];
+  await git(repo, "checkout", "-q", "--detach", "HEAD~1");
+  expect(await manager.undoWorktree(main, first, failure)).toBe(failure);
+  expect(await pathExists(first.path)).toBe(false);
+  expect(await branchExists(repo, "pi/first")).toBe(false);
+
+  // A branch that cannot go is no reason to say that the folder is there.
+  await writeFile(join(repo, ".git", "refs", "heads", "pi", "second.lock"), "");
+  expect(await manager.undoWorktree(main, second, failure)).toBe(failure);
+  expect(await pathExists(second.path)).toBe(false);
+  expect(await branchExists(repo, "pi/second")).toBe(true);
+  await rm(root, { recursive: true, force: true });
+});
+
+test("a branch that went on meanwhile stays, also when its folder is gone", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "wt-went-on-")));
+  const repo = await makeRepo(root);
+  const main: WorkspaceRef = { workspaceId: "main", path: repo, displayName: "repo" };
+  const { manager } = makeManager(join(root, "worktrees"));
+  const made = await manager.createWorktree(main, {
+    path: join(root, "worktrees", "repo", "task-1"),
+    branchName: "pi/task-1",
+  });
+  await git(made.path, "commit", "-qm", "only here", "--allow-empty");
+  await git(repo, "worktree", "remove", made.path);
+  const failure = new Error("no thread");
+  expect(await manager.undoWorktree(main, made, failure)).toBe(failure);
+  expect(await git(repo, "log", "-1", "--format=%s", "pi/task-1")).toBe("only here");
+  await rm(root, { recursive: true, force: true });
+});
+
 test("a worktree whose thread could not be made goes again, unless something was put there", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "wt-thread-")));
   const repo = await makeRepo(root);

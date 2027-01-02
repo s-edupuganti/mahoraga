@@ -328,7 +328,7 @@ export class GitWorktreeManager {
     made: MadeWorktree,
     failure: unknown,
   ): Promise<unknown> {
-    const { branchName } = made;
+    const { branchName, madeAt } = made;
     const path = await canonicalPath(made.path);
     try {
       const repoRoot = await resolveRepositoryRoot(workspace.path);
@@ -337,12 +337,14 @@ export class GitWorktreeManager {
         if (!(await isAsMade(path, made))) throw new Error("something was put there");
         await runGit([...COUNT_NEW_FILES, "-C", repoRoot, "worktree", "remove", path]);
       }
-      if ((await findCommit(repoRoot, `refs/heads/${branchName}`)) !== made.madeAt)
-        throw new Error("the branch went on");
-      await runGit(["-C", repoRoot, "branch", "-d", branchName]);
+      // Only while it is at that commit. `branch -d` would ask whether the first folder has it.
+      await runGit(["-C", repoRoot, "update-ref", "-d", `refs/heads/${branchName}`, madeAt]);
       return failure;
     } catch (kept) {
-      console.warn(`pi-gui: kept the new worktree ${path}: ${errorMessage(kept)}`);
+      const isThere = await exists(path);
+      const what = isThere ? `the new worktree ${path}` : `the new branch ${branchName}`;
+      console.warn(`pi-gui: kept ${what}: ${errorMessage(kept)}`);
+      if (!isThere) return failure;
       return new Error(
         `${errorMessage(failure)}\nThe new worktree may hold something that was added meanwhile, so it was kept. It is in ${path}, on the branch ${branchName}.`,
         { cause: failure },
