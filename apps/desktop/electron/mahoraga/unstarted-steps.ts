@@ -1,5 +1,5 @@
 import type { MessageEndEvent, ToolExecutionEndEvent } from "@earendil-works/pi-coding-agent";
-import type { NestedOutputs } from "@pi-gui/session-driver";
+import type { NestedOutput, NestedOutputs } from "@pi-gui/session-driver";
 import { notRunReason } from "../../contracts/held-step";
 import { SCREEN_DO } from "../../contracts/screen-tools";
 import { surfaceOf } from "../../contracts/tool-surface";
@@ -29,7 +29,7 @@ export function unstartedSteps() {
     reworded: (message: ToolResultMessage): ToolResultMessage | undefined => {
       const { toolCallId, toolName, content, nestedCalls } = message;
       const calls = nestedCalls?.calls ?? [];
-      const nested: Record<string, { content: { type: string; text: string }[] }> = {};
+      const nested: Record<string, NestedOutput> = {};
       for (const { id, status, error } of calls) {
         const text = reasons.get(id);
         if (text !== undefined && (status === "unfinished" || error === ABORTED)) {
@@ -44,17 +44,16 @@ export function unstartedSteps() {
       }
       const [part, ...others] = content;
       const rewords = own !== undefined && part?.type === "text" && part.text === ABORTED;
-      const inside = Object.keys(nested satisfies NestedOutputs).length > 0;
+      const inside = Object.keys(nested).length > 0;
       if (!rewords && !inside) return undefined;
-      const details = message.details as { nestedOutputs?: typeof nested } | undefined;
+      const kept = message.details as { nestedOutputs?: NestedOutputs } | undefined;
+      const details: unknown = inside
+        ? { ...kept, nestedOutputs: { ...kept?.nestedOutputs, ...nested } }
+        : kept;
       return {
         ...message,
         ...(rewords ? { content: [{ type: "text", text: own }, ...others] } : {}),
-        ...(inside
-          ? {
-              details: { ...details, nestedOutputs: { ...details?.nestedOutputs, ...nested } },
-            }
-          : {}),
+        details: details as ToolResultMessage["details"],
       };
     },
   };
