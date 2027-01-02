@@ -160,6 +160,7 @@ import {
   type RunOutcome,
 } from "./session-supervisor-utils.js";
 import { isLeavingPi, oursIn, queueInPi, standsFor } from "./compat/pi-queue.js";
+import { onlyPreparesTurn } from "./compat/pi-start.js";
 import { forcePersistPiSession } from "./compat/pi-session-persistence.js";
 import { createTurnCaptureExtension } from "./turn-capture.js";
 import { createTranscriptIdentityExtension } from "./transcript-identity.js";
@@ -280,6 +281,12 @@ interface ManagedSessionRecord {
   promptStarting: boolean;
   /** Set from the start of that prompt's turn until the driver is done with it. */
   startedPrompt: Promise<void> | undefined;
+  /**
+   * That prompt is with Pi, its turn did not begin, and its message is kept elsewhere. Once it is
+   * through Pi's steps before a turn, the turn that Pi prepares is this one's: if another one ran by
+   * then, Pi has turned it away.
+   */
+  keptPromptInPi: boolean;
   /**
    * Stop arrived before Pi started its run (input handlers, auth), where Pi's abort is a
    * no-op; abort at agent_start. From before_agent_start on, Pi handles the abort itself.
@@ -845,14 +852,25 @@ export class SessionSupervisor {
   }
 
   async getTranscript(sessionRef: SessionRef): Promise<SessionTranscriptItem[]> {
+    // Reading for history or a preview does not mean the person saw another branch.
+    return (await this.transcriptForDisplay(sessionRef)).items;
+  }
+
+  /** Only the caller knows whether this read won the race to update the transcript. */
+  async transcriptForDisplay(sessionRef: SessionRef) {
     const record = this.records.get(sessionKey(sessionRef));
     if (record && record.session && !record.closed) {
-      const shown = shownSession(record.session);
-      const isAdded = shown !== record.session.sessionManager;
-      record.seenEnd = (isAdded && shown.getLeafId()) || undefined;
-      return transcriptFromSession(shown, record.updatedAt);
+      const session = record.session;
+      const shown = shownSession(session);
+      const end = shown === session.sessionManager ? undefined : (shown.getLeafId() ?? undefined);
+      return {
+        items: transcriptFromSession(shown, record.updatedAt),
+        markSeen: () => {
+          if (record.session === session && !record.closed) record.seenEnd = end;
+        },
+      };
     }
-    return this.readTranscriptFromDisk(sessionRef);
+    return { items: await this.readTranscriptFromDisk(sessionRef), markSeen: () => {} };
   }
 
   /**
@@ -1541,9 +1559,12 @@ export class SessionSupervisor {
         // One that waited, joined this turn and could not be saved.
         let lost: SessionQueuedMessage | undefined;
         let began = false;
+        let refused = false;
+        const isKept = input.kept !== undefined || record.startingQueuedMessage !== undefined;
         // Begun a moment later, so that `prompt` is there also if pi starts the turn at once.
-        const prompt = Promise.resolve().then(() =>
-          sendOnce(
+        const prompt = Promise.resolve().then(() => {
+          record.keptPromptInPi = isKept;
+          return sendOnce(
             session,
             promptText,
             {
@@ -1553,16 +1574,18 @@ export class SessionSupervisor {
             },
             () => {
               // pi does not get the message then. It stays busy, which nobody sees any more.
-              if (this.sendsNoMore) throw new Error(QUITTING);
+              refused = this.sendsNoMore;
+              if (refused) throw new Error(QUITTING);
               began = true;
+              record.keptPromptInPi = false;
               record.startedPrompt = prompt;
               record.startingSentMessage = input.kept;
             },
             (message) => {
               lost = oursIn(message);
             },
-          ),
-        );
+          );
+        });
         try {
           await prompt;
           if (!began) {
@@ -1572,6 +1595,7 @@ export class SessionSupervisor {
           }
         } finally {
           record.startedPrompt = undefined;
+          if (!refused) record.keptPromptInPi = false;
           record.promptStarting = false;
           record.startingSentMessage = undefined;
           if (record.abortOnRunStart) {
@@ -2158,6 +2182,9 @@ export class SessionSupervisor {
       return true;
     }
 
+    // Asked before Pi's queue is emptied. In doubt there is a turn to wait for.
+    const neverBegins =
+      this.sendsNoMore && record.keptPromptInPi && onlyPreparesTurn(record.session);
     record.cancellationRequested = true;
     if (record.runAwaitingSettle) record.stopBeforeSettle = true;
     if (record.promptStarting && !record.session.isStreaming) {
@@ -2176,7 +2203,10 @@ export class SessionSupervisor {
     // Again after the queue changes that are already on their way.
     this.queueStep(record, (session) => this.fillPiQueue(record, session)).catch(() => undefined);
     try {
-      await record.session.abort();
+      const aborted = record.session.abort();
+      // Pi stays busy with a message that it does not get any more, and an extension can hold that.
+      if (neverBegins) aborted.catch(() => undefined);
+      else await aborted;
     } catch (error) {
       // Abort is best-effort. Even if the runtime reports a failure we still
       // reset local run state below so the UI does not stay stuck on "running".
@@ -2551,6 +2581,7 @@ export class SessionSupervisor {
       cancellationRequested: false,
       promptStarting: false,
       startedPrompt: undefined,
+      keptPromptInPi: false,
       abortOnRunStart: false,
       pendingRunOutcome: undefined,
       stoppedReplyId: undefined,

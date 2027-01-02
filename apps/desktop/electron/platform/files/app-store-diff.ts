@@ -101,13 +101,16 @@ export async function getFileDiff(
   resolveWorkspacePath(workspacePath, filePath);
   const options = { cwd: workspacePath, maxBuffer: 5 * 1024 * 1024 };
 
-  const unstaged = await executeGit(["--literal-pathspecs", "diff", "--", filePath], options);
+  const unstaged = await executeGit(
+    ["--literal-pathspecs", "diff", "--no-color", "--", filePath],
+    options,
+  );
   if (!unstaged.error && unstaged.stdout.trim()) {
     return unstaged.stdout;
   }
 
   const staged = await executeGit(
-    ["--literal-pathspecs", "diff", "--cached", "--", filePath],
+    ["--literal-pathspecs", "diff", "--no-color", "--cached", "--", filePath],
     options,
   );
   if (!staged.error && staged.stdout.trim()) {
@@ -115,7 +118,7 @@ export async function getFileDiff(
   }
 
   const untracked = await executeGit(
-    ["--literal-pathspecs", "diff", "--no-index", "--", "/dev/null", filePath],
+    ["--literal-pathspecs", "diff", "--no-color", "--no-index", "--", "/dev/null", filePath],
     options,
   );
   // git diff --no-index exits 1 when files differ, which is expected.

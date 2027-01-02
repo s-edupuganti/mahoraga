@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -342,6 +343,69 @@ test("highlighting follows the theme when light or dark changes", async () => {
     await expect
       .poll(() => token.evaluate((el) => getComputedStyle(el).color))
       .not.toBe(colorBefore);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("Review shows clean diff lines without ANSI codes when Git always uses color", async () => {
+  test.setTimeout(45_000);
+  const userDataDir = await makeUserDataDir();
+  const fakeHome = await mkdtemp(join(tmpdir(), "pi-gui-review-git-home-"));
+  await writeFile(
+    join(fakeHome, ".gitconfig"),
+    "[color]\n\tui = always\n\tdiff = always\n\tstatus = always\n\tbranch = always\n",
+    "utf8",
+  );
+  const saved = new Map<string, string | undefined>();
+  const setEnv = (key: string, value: string | undefined) => {
+    if (!saved.has(key)) saved.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  let workspacePath: string;
+  try {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("GIT_")) setEnv(key, undefined);
+    }
+    setEnv("GIT_CONFIG_NOSYSTEM", "1");
+    setEnv("HOME", fakeHome);
+    setEnv("XDG_CONFIG_HOME", join(fakeHome, ".config"));
+    if (process.platform === "win32") setEnv("USERPROFILE", fakeHome);
+    workspacePath = await seedThreeFileWorkspace();
+    await execFileAsync("git", ["config", "color.ui", "always"], { cwd: workspacePath });
+    await execFileAsync("git", ["config", "color.diff", "always"], { cwd: workspacePath });
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+    envOverrides: {
+      HOME: fakeHome,
+      XDG_CONFIG_HOME: join(fakeHome, ".config"),
+      ...(process.platform === "win32" ? { USERPROFILE: fakeHome } : {}),
+    },
+  });
+  try {
+    const window = await harness.firstWindow();
+    await createNamedThread(window, "Review color config");
+    await selectSidePanel(window, "Review");
+
+    const diffPanel = window.locator(".diff-panel");
+    const notesRow = diffPanel.locator('.diff-panel__file[data-file-path="notes.md"]');
+    await expect(notesRow).toBeVisible();
+    await notesRow.locator(".diff-panel__file-name").click();
+
+    const diffRegion = diffPanel.getByRole("region", { name: "Diff", exact: true });
+    await expect(diffRegion).toContainText("More.");
+    const text = await diffRegion.innerText();
+    expect(text).not.toContain("\u001b");
+    expect(text).not.toMatch(/\[\d+(?:;\d+)*m/);
   } finally {
     await harness.close();
   }

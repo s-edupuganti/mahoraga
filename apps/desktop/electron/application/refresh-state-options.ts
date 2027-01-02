@@ -6,6 +6,10 @@ export interface RefreshStateOptions {
   readonly selectedSessionId?: string;
   readonly composerDraft?: string;
   readonly composerDraftSyncSource?: ComposerDraftSyncSource;
+  /**
+   * Takes away what the app says above the box of the selected thread. Only for what a person does:
+   * agents, child threads and scheduled tasks can change any thread while that one is in view.
+   */
   readonly clearLastError?: boolean;
   readonly refreshWorktrees?: boolean;
   readonly activeView?: AppView;

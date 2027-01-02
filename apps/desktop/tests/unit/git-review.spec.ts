@@ -6,6 +6,7 @@ import {
   readFile,
   readdir,
   rename,
+  rm,
   stat,
   symlink,
   unlink,
@@ -209,6 +210,110 @@ test("stages and unstages exact pathological paths, rename pairs, and unborn add
   });
   expect(await git(fresh, "ls-files")).toBe("");
   expect(await readFile(join(fresh, "new.txt"), "utf8")).toBe("first file\n");
+});
+
+test("unstaging a copy leaves what is staged in the file it was copied from", async () => {
+  const cwd = await repository();
+  // A common setting, with which Git also names the file that a new one was copied from.
+  await git(cwd, "config", "diff.renames", "copies");
+  await writeFile(join(cwd, "file.txt"), "base\nstaged on purpose\n");
+  await writeFile(join(cwd, "copy.txt"), "base\n");
+  await git(cwd, "add", "--", "file.txt", "copy.txt");
+  // Only the index still holds the staged words.
+  await writeFile(join(cwd, "file.txt"), "base\nwritten later\n");
+  for (const kind of ["uncommitted", "staged"] as const) {
+    await git(cwd, "add", "--", "copy.txt");
+    const review = await uncommitted(cwd, kind);
+    const copy = review.files.find((entry) => entry.path === "copy.txt")!;
+    expect(copy).toMatchObject({ status: "copied", previousPath: "file.txt" });
+    expect(await changeGitReviewFileStage(review, copy.id, "unstage")).toEqual({
+      state: "applied",
+    });
+    expect(await git(cwd, "diff", "--cached", "--name-only")).toBe("file.txt\n");
+    expect(await git(cwd, "show", ":file.txt")).toBe("base\nstaged on purpose\n");
+  }
+});
+
+test("a rename whose old name is staged again is an outdated review", async () => {
+  const cwd = await repository();
+  await git(cwd, "config", "diff.renames", "copies");
+  await git(cwd, "mv", "--", "file.txt", "renamed.txt");
+  const reviews = [await uncommitted(cwd, "staged"), await uncommitted(cwd)];
+  await writeFile(join(cwd, "file.txt"), "staged on purpose\n");
+  await git(cwd, "add", "--", "file.txt");
+  // Only the index still holds the staged words.
+  await writeFile(join(cwd, "file.txt"), "written later\n");
+  const index = await git(cwd, "ls-files", "--stage");
+  for (const review of reviews) {
+    const renamed = review.files.find((entry) => entry.path === "renamed.txt")!;
+    expect(renamed).toMatchObject({ status: "renamed", previousPath: "file.txt" });
+    expect(await changeGitReviewFileStage(review, renamed.id, "unstage")).toMatchObject({
+      state: "stale",
+    });
+    expect(await git(cwd, "ls-files", "--stage")).toBe(index);
+  }
+});
+
+test("unstaging refuses when other staged files stand where the old one goes back", async () => {
+  const cwd = await repository();
+  await mkdir(join(cwd, "folder"));
+  await writeFile(join(cwd, "folder", "inside.txt"), "inside\n");
+  await git(cwd, "add", "--", "folder");
+  await git(cwd, "commit", "-m", "folder");
+  // A folder where a file was, and a file where a folder was.
+  await git(cwd, "mv", "--", "file.txt", "renamed.txt");
+  await mkdir(join(cwd, "file.txt"));
+  await writeFile(join(cwd, "file.txt", "other.txt"), "staged in the folder\n");
+  await git(cwd, "mv", "--", "folder/inside.txt", "moved.txt");
+  await rm(join(cwd, "folder"), { recursive: true, force: true });
+  await writeFile(join(cwd, "folder"), "staged as a file\n");
+  await git(cwd, "add", "--", "file.txt/other.txt", "folder");
+  const index = await git(cwd, "ls-files", "--stage");
+  for (const kind of ["uncommitted", "staged"] as const) {
+    const review = await uncommitted(cwd, kind);
+    for (const [path, old, other] of [
+      ["renamed.txt", "file.txt", "file.txt/other.txt"],
+      ["moved.txt", "folder/inside.txt", "folder"],
+    ] as const) {
+      const renamed = review.files.find((entry) => entry.path === path)!;
+      expect(renamed).toMatchObject({ status: "renamed", previousPath: old });
+      expect(await changeGitReviewFileStage(review, renamed.id, "unstage")).toEqual({
+        state: "unavailable",
+        code: "name-in-use",
+        message: `Nothing was unstaged. \u201c${old}\u201d cannot go back while \u201c${other}\u201d is staged. Unstage that first.`,
+      });
+      expect(await git(cwd, "ls-files", "--stage")).toBe(index);
+    }
+  }
+  // As the words say: with the other one unstaged, it works.
+  for (const path of ["file.txt/other.txt", "renamed.txt", "folder", "moved.txt"]) {
+    const review = await uncommitted(cwd);
+    const file = review.files.find((entry) => entry.path === path)!;
+    expect(await changeGitReviewFileStage(review, file.id, "unstage")).toEqual({
+      state: "applied",
+    });
+  }
+  expect(await git(cwd, "diff", "--cached")).toBe("");
+});
+
+test("unstaging a file leaves the staged deletions of the folder it replaced", async () => {
+  const cwd = await repository();
+  await mkdir(join(cwd, "folder"));
+  await writeFile(join(cwd, "folder", "inside.txt"), "inside\n");
+  await git(cwd, "add", "--", "folder");
+  await git(cwd, "commit", "-m", "folder");
+  await git(cwd, "rm", "-r", "--quiet", "--", "folder");
+  await writeFile(join(cwd, "folder"), "something else\n");
+  await git(cwd, "add", "--", "folder");
+  for (const kind of ["uncommitted", "staged"] as const) {
+    await git(cwd, "add", "--", "folder");
+    const review = await uncommitted(cwd, kind);
+    const file = review.files.find((entry) => entry.path === "folder")!;
+    expect(await changeGitReviewFileStage(review, file.id, "unstage")).toEqual({
+      state: "applied",
+    });
+    expect(await git(cwd, "diff", "--cached", "--name-status")).toBe("D\tfolder/inside.txt\n");
+  }
 });
 
 test("stages unstaged edits on top of a staged rename", async () => {
@@ -573,4 +678,58 @@ test("what git says about a problem goes to the log, and a person reads plain wo
   });
   expect(said).toHaveLength(3);
   expect(said.join()).toMatch(/index/);
+});
+
+async function withGitHome<T>(homeDir: string, run: () => Promise<T>): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  const set = (key: string, value: string | undefined) => {
+    if (!saved.has(key)) saved.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("GIT_")) set(key, undefined);
+  }
+  set("GIT_CONFIG_NOSYSTEM", "1");
+  set("HOME", homeDir);
+  set("XDG_CONFIG_HOME", join(homeDir, ".config"));
+  if (process.platform === "win32") set("USERPROFILE", homeDir);
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test("produces the same patch when global and repository Git config always use color", async () => {
+  const plainHome = await mkdtemp(join(tmpdir(), "pi-gui-git-home-plain-"));
+  const colorHome = await mkdtemp(join(tmpdir(), "pi-gui-git-home-color-"));
+  await writeFile(join(plainHome, ".gitconfig"), "", "utf8");
+  await writeFile(
+    join(colorHome, ".gitconfig"),
+    "[color]\n\tui = always\n\tdiff = always\n\tstatus = always\n\tbranch = always\n",
+    "utf8",
+  );
+
+  const { cwd, plain } = await withGitHome(plainHome, async () => {
+    const repo = await repository();
+    await writeFile(join(repo, "file.txt"), "changed\n");
+    const review = await uncommitted(repo);
+    return { cwd: repo, plain: (await fileContent(review, "file.txt")).result.patch };
+  });
+
+  const colored = await withGitHome(colorHome, async () => {
+    await git(cwd, "config", "color.ui", "always");
+    await git(cwd, "config", "color.diff", "always");
+    const review = await uncommitted(cwd);
+    return (await fileContent(review, "file.txt")).result.patch;
+  });
+
+  expect(plain).toContain("-base");
+  expect(plain).toContain("+changed");
+  expect(colored).not.toContain("\u001b");
+  expect(colored).toBe(plain);
 });

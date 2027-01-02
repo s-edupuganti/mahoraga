@@ -577,3 +577,40 @@ test("an instruction queued behind a busy thread is a scheduled run once it is t
   host.transcripts.set(key, [before, taken, typed]);
   expect(owner.scheduledTaskBehind(sessionId)).toBeUndefined();
 });
+
+test("what an agent does with scheduled tasks is told to the agent, and a person's message stays", async () => {
+  const host = createHost();
+  let above: string | undefined = "Not stopped. Press Stop again.";
+  host.emit = () => snapshotFrom(host, above);
+  host.refreshState = async (options) => {
+    if (options?.clearLastError) above = undefined;
+    return host.emit();
+  };
+  host.withError = async (error) => {
+    above = String(error);
+    return host.emit();
+  };
+  const owner = createScheduledTaskOwner(host);
+  const input = {
+    title: "Ping",
+    instruction: "Say ping",
+    schedule: { kind: "interval", everyMs: 60_000 },
+    target: { kind: "existing-thread", workspaceId, sessionId },
+  } as const;
+  const create = () => owner.createScheduledTaskToolResult(sessionRef, input);
+  const update = (taskId: string) =>
+    owner.updateScheduledTaskToolResult({ taskId, patch: { title: "Pong" } });
+
+  const { taskId } = (await create()).details;
+  expect(host.tasks.map(({ id }) => id)).toEqual([taskId]);
+  expect((await create()).details.error).toBe("This thread already has a scheduled task.");
+  expect((await update(taskId!)).details.error).toBeUndefined();
+  expect(host.tasks.map(({ title }) => title)).toEqual(["Pong"]);
+  expect((await update("gone")).details.error).toBe("Unknown scheduled task: gone");
+  expect(above).toBe("Not stopped. Press Stop again.");
+
+  await owner.createScheduledTask(input);
+  expect(above).toBe("This thread already has a scheduled task.");
+  await owner.updateScheduledTask(taskId!, { title: "Ping" });
+  expect(above).toBeUndefined();
+});

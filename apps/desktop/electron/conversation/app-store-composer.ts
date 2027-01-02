@@ -163,9 +163,15 @@ interface ComposerStore extends ConversationOwnerHost {
 /** Also for a message that does not come from the thread's own page, such as an agent's. */
 export interface ThreadSubmitOptions extends SubmitOptions {
   readonly allowCommands?: boolean;
-  /** What is in the thread's box is not this message, and stays there also if this is not sent. */
+  /**
+   * What is in the thread's box is not this message, and stays there also if this is not sent. So
+   * does what the app says above the box, until the thread has worked well.
+   */
   readonly leaveBox?: boolean;
 }
+
+/** Shown for a Stop that did not reach the run that goes on, and only as long as one does. */
+export const NOT_STOPPED = "Not stopped. Press Stop again.";
 
 const BEING_SENT = "This message is just being sent, so it cannot be changed any more.";
 
@@ -318,7 +324,9 @@ async function updateComposerDraft(
     .filter(({ nonce }) => nonce > seen)
     .reduce(withBoxChange, composerDraft);
   store.setComposerDraftForSession(sessionRef, draft, "persist");
-  store.clearConversationError();
+  // The window can be at another thread by now, whose message stays.
+  takeMessageAway(store, sessionRef);
+  showMessageTaken(store, sessionRef);
   store.schedulePersistUiState();
   return store.emit();
 }
@@ -357,14 +365,13 @@ async function removeComposerAttachment(
   const key = sessionKey(sessionRef);
   const existing = store.conversationState.composerAttachmentsBySession.get(key) ?? [];
   const next = existing.filter((attachment) => attachment.id !== attachmentId);
-  // Also when nothing is left: without an entry the saved ones are read again.
   store.conversationState.composerAttachmentsBySession.set(key, next);
   store.publishComposerAttachments(sessionRef);
   await store.persistComposerAttachments(key, next);
   return store.emit();
 }
 
-/** Shows this in the box instead of what is there. */
+/** Shows this in the box instead of what is there. What the app said before is taken away by then. */
 async function showInBox(
   store: ComposerStore,
   sessionRef: SessionRef,
@@ -377,8 +384,7 @@ async function showInBox(
     key,
     cloneComposerAttachments(attachments),
   );
-  store.conversationState.sessionErrorsBySession.delete(key);
-  if (store.isSelectedSession(sessionRef)) store.clearConversationError();
+  showMessageTaken(store, sessionRef);
   // Before it is saved, which can fail: Enter sends what the page shows.
   store.emit();
   store.schedulePersistUiState();
@@ -405,8 +411,15 @@ async function editQueuedComposerMessage(
     return store.emit();
   }
 
+  const putBack = takeMessageAway(store, sessionRef);
   // As the driver has it: a change that was just made may not have been told here yet.
-  const held = await store.driver.holdQueuedMessage(sessionRef, messageId, true);
+  const held = await store.driver
+    .holdQueuedMessage(sessionRef, messageId, true)
+    .catch((error: unknown) => {
+      putBack();
+      store.emit();
+      throw error;
+    });
   const [message] = mergeQueuedComposerMessages(
     store.getQueuedComposerMessages(sessionRef),
     held && [held],
@@ -416,6 +429,7 @@ async function editQueuedComposerMessage(
   }
   if (store.getQueuedComposerEditState(sessionRef)) {
     // The change before this one was not taken, and goes on.
+    putBack();
     await store.driver.holdQueuedMessage(sessionRef, messageId, false);
     return store.emit();
   }
@@ -446,6 +460,7 @@ async function cancelQueuedComposerEdit(
   }
 
   store.setQueuedComposerEditState(sessionRef, undefined);
+  takeMessageAway(store, sessionRef);
   await showInBox(store, sessionRef, editState.restoreDraft, editState.restoreAttachments);
   await store.driver.holdQueuedMessage(sessionRef, editState.messageId, false);
   return store.emit();
@@ -461,23 +476,27 @@ async function removeQueuedComposerMessage(
     return store.emit();
   }
 
+  const putBack = takeMessageAway(store, sessionRef);
   const editState = store.getQueuedComposerEditState(sessionRef);
   if (editState?.messageId === messageId) {
     store.setQueuedComposerEditState(sessionRef, undefined);
     await showInBox(store, sessionRef, editState.restoreDraft, editState.restoreAttachments);
   }
   let removed = false;
-  await store.driver.changeQueuedMessages(sessionRef, (waiting) => {
-    removed = waiting.some((message) => message.id === messageId);
-    return waiting.filter((message) => message.id !== messageId);
-  });
+  try {
+    await store.driver.changeQueuedMessages(sessionRef, (waiting) => {
+      removed = waiting.some((message) => message.id === messageId);
+      return waiting.filter((message) => message.id !== messageId);
+    });
+  } catch (error) {
+    putBack();
+    store.emit();
+    throw error;
+  }
   if (!removed) {
     return store.withSessionError(sessionRef, BEING_SENT);
   }
-  return store.refreshState({
-    clearLastError: true,
-    markSelectedSessionViewed: false,
-  });
+  return store.refreshState({ markSelectedSessionViewed: false });
 }
 
 async function steerQueuedComposerMessage(
@@ -496,6 +515,7 @@ async function steerQueuedComposerMessage(
   }
 
   let changed: SessionQueuedMessage | undefined;
+  takeMessageAway(store, sessionRef);
   try {
     await store.driver.changeQueuedMessages(sessionRef, (waiting) =>
       waiting.map((message) => {
@@ -515,10 +535,7 @@ async function steerQueuedComposerMessage(
       appendQueuedUserMessage(store.conversationState.transcriptCache, sessionRef, changed);
       store.publishSelectedTranscriptFor(sessionRef);
     } else store.recordUserMessageRecency(sessionRef);
-    return await store.refreshState({
-      clearLastError: true,
-      markSelectedSessionViewed: false,
-    });
+    return await store.refreshState({ markSelectedSessionViewed: false });
   } catch (error) {
     return store.withSessionError(sessionRef, error);
   }
@@ -569,7 +586,6 @@ function takeAttachments(
 ): void {
   const { composerAttachmentsBySession: boxes } = store.conversationState;
   const left = (boxes.get(key) ?? []).filter(({ id }) => !sent.some((each) => each.id === id));
-  // An empty entry is not deleted: without one the saved ones are read again.
   boxes.set(key, left);
 }
 
@@ -705,6 +721,7 @@ async function submitComposerToSession(
     }
   }
 
+  const putBack = options.leaveBox ? undefined : takeMessageAway(store, sessionRef);
   let isBoxNewer = false;
   if (!runtimeSlashCommand && store.starting.has(key)) {
     const { composerDraftsBySession: drafts, messagesOnTheirWay } = store.conversationState;
@@ -715,6 +732,7 @@ async function submitComposerToSession(
     while (store.starting.has(key)) await store.starting.get(key)?.running;
     // Quitting has put it back into the box by now.
     if (!options.leaveBox && !messagesOnTheirWay.delete(onItsWay)) {
+      putBack?.();
       return { ...store.emit(), notSent: true };
     }
     isBoxNewer = drafts.get(key) !== draftBefore;
@@ -727,6 +745,7 @@ async function submitComposerToSession(
     if (!editingState) {
       putInFront(store, sessionRef, textInput, []);
       store.schedulePersistUiState();
+      putBack?.();
       return { ...store.emit(), notSent: true };
     }
     attachments = editingState.restoreAttachments;
@@ -799,10 +818,7 @@ async function submitComposerToSession(
         store.schedulePersistUiState();
       }
       if (!options.leaveBox) await saveAttachments(store, key);
-      return await store.refreshState({
-        clearLastError: true,
-        markSelectedSessionViewed: false,
-      });
+      return await store.refreshState({ markSelectedSessionViewed: false });
     }
 
     if (resolvedRuntimeSlashCommand?.source === "extension") {
@@ -827,16 +843,11 @@ async function submitComposerToSession(
       }
     }
     sent = true;
-    const runtimeCommandOutcome = resolvedRuntimeSlashCommand
-      ? store.finishRuntimeCommandExecution(sessionRef)
-      : undefined;
+    if (resolvedRuntimeSlashCommand) store.finishRuntimeCommandExecution(sessionRef);
     if (runtimeSlashCommand) {
       await store.refreshSessionCommandsFor(sessionRef);
     }
-    return await store.refreshState({
-      clearLastError: !runtimeCommandOutcome?.blockedMessage,
-      markSelectedSessionViewed: false,
-    });
+    return await store.refreshState({ markSelectedSessionViewed: false });
   } catch (error) {
     if (resolvedRuntimeSlashCommand) {
       store.finishRuntimeCommandExecution(sessionRef);
@@ -985,6 +996,7 @@ async function resendWithModel(
   // Two presses, or those of two windows, mean the same.
   if (resending.has(sending)) return store.emit();
   resending.add(sending);
+  const putBack = takeMessageAway(store, sessionRef);
   try {
     await store.initialize();
     await store.ensureSessionReady(sessionRef);
@@ -1011,12 +1023,15 @@ async function resendWithModel(
       again: failure,
     });
     resent.add(sending);
-    return await store.refreshState({ clearLastError: true, markSelectedSessionViewed: false });
+    return await store.refreshState({ markSelectedSessionViewed: false });
   } catch (error) {
     if (isMessageSent(error)) resent.add(sending);
     // It took the place of this failure, so to write it once more would be wrong advice.
     const isGone = resent.has(sending) && !rows().some(({ id }) => id === failure);
-    if (isGone && error instanceof Error && error.message === NOT_LAST) return store.emit();
+    if (isGone && error instanceof Error && error.message === NOT_LAST) {
+      putBack();
+      return store.emit();
+    }
     return store.withSessionError(sessionRef, error);
   } finally {
     resending.delete(sending);
@@ -1048,16 +1063,18 @@ async function cancelCurrentRun(
     return store.emit();
   }
 
+  const putBack = takeMessageAway(store, sessionRef);
   try {
     if (!(await store.driver.cancelCurrentRun(sessionRef, runId))) {
+      putBack();
+      // The end of the run before can still be on its way here, and would take this away again.
+      if (whenLate) await store.newsShown(sessionRef);
       const goesOn = store.sessionFromState(sessionRef)?.status === "running";
       return whenLate && goesOn ? store.withSessionError(sessionRef, whenLate) : store.emit();
     }
     // The queued message-end event owns this clear, so a delayed host event queue
     // can still associate the partial live row with its persisted Pi entry.
-    store.conversationState.sessionErrorsBySession.delete(sessionKey(sessionRef));
-    // The error in sight is that of the selected thread, which can be another one.
-    if (store.isSelectedSession(sessionRef)) store.clearConversationError();
+    showMessageTaken(store, sessionRef);
     store.schedulePersistUiState();
     return store.emit();
   } catch (error) {
@@ -1067,6 +1084,34 @@ async function cancelCurrentRun(
 
 /* ── Internal helpers ───────────────────────────────────── */
 
+/**
+ * For the start of what a person does in a thread: what the app said there until now goes, and what
+ * comes up while that is done stays. The answer says it again, unless there is something newer.
+ */
+function takeMessageAway(store: ComposerStore, sessionRef: SessionRef): () => void {
+  const { sessionErrorsBySession: messages } = store.conversationState;
+  const key = sessionKey(sessionRef);
+  const before = messages.get(key);
+  messages.delete(key);
+  return () => {
+    if (before === undefined || messages.has(key)) return;
+    // The run can have ended meanwhile.
+    const isOver =
+      before === NOT_STOPPED && store.sessionFromState(sessionRef)?.status !== "running";
+    if (!isOver) messages.set(key, before);
+  };
+}
+
+/** For who does not refresh the state after that. The message in sight is that of the selected thread. */
+function showMessageTaken(store: ComposerStore, sessionRef: SessionRef): void {
+  if (store.conversationState.sessionErrorsBySession.has(sessionKey(sessionRef))) return;
+  if (store.isSelectedSession(sessionRef)) store.clearConversationError();
+}
+
+/**
+ * No person sends this, so what the app says above the box stays. Once the thread has worked well,
+ * that goes as after any run.
+ */
 async function deliverBackgroundInstruction(
   store: ComposerStore,
   sessionRef: SessionRef,
@@ -1094,10 +1139,7 @@ async function deliverBackgroundInstruction(
   if (session.status === "running") {
     const message = buildQueuedMessage({ text: instruction, attachments: [], mode: "followUp" });
     await store.driver.changeQueuedMessages(sessionRef, (waiting) => withMessage(waiting, message));
-    await store.refreshState({
-      clearLastError: true,
-      markSelectedSessionViewed: false,
-    });
+    await store.refreshState({ markSelectedSessionViewed: false });
     return undefined;
   }
 
@@ -1108,7 +1150,6 @@ async function deliverBackgroundInstruction(
   );
   store.publishSelectedTranscriptFor(sessionRef);
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
-  store.conversationState.sessionErrorsBySession.delete(key);
   try {
     await sendShown(store, sessionRef, optimisticMessageId, () =>
       whileStarting(store, key, () =>
@@ -1220,7 +1261,6 @@ async function startTurn(
   );
   store.publishSelectedTranscriptFor(sessionRef);
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
-  store.conversationState.sessionErrorsBySession.delete(key);
   try {
     if (!options.keepDraft) {
       // What was typed since, while the thread was still opening, is for the next message.

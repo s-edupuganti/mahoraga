@@ -321,7 +321,6 @@ async function createChildThreadRecord(
     await store.refreshState({
       selectedWorkspaceId: input.parentWorkspaceId,
       selectedSessionId: input.parentSessionId,
-      clearLastError: true,
       activeView: "threads",
       emitState: false,
       persistState: false,

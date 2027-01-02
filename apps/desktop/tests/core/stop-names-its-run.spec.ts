@@ -5,6 +5,8 @@ import type { SessionRef } from "@pi-gui/session-driver";
 import { desktopIpc } from "../../contracts/ipc";
 import {
   createNamedThread,
+  emitTestSessionEvent,
+  fireDueScheduledTasks,
   getDesktopState,
   launchDesktop,
   makeUserDataDir,
@@ -16,6 +18,8 @@ import {
   type DesktopHarness,
 } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
+
+const LATE = "Not stopped. Press Stop again.";
 
 /** A command that runs until the file of this name is there, or for about 60 s. */
 const until = (name: string) =>
@@ -34,7 +38,10 @@ export default function holdsOn(pi) {
 }
 `;
 
-/** "Run x." runs a command until the file `x` is there, and is then answered with "x is over." */
+/**
+ * "Run x." runs a command until the file `x` is there, and is then answered with "x is over." After
+ * "Run broken." the model refuses to go on.
+ */
 async function start() {
   const userDataDir = await makeUserDataDir();
   const agentDir = join(userDataDir, "agent");
@@ -45,6 +52,7 @@ async function start() {
     const asked = messages.map(({ role }) => role).lastIndexOf("user");
     const name = /Run (\w+)\./.exec(messages[asked]?.content ?? "")?.[1] ?? "nothing";
     const done = messages.slice(asked).some(({ role }) => role === "tool");
+    if (done && name === "broken") return { status: 400, error: { message: "Invalid value: x." } };
     return done ? { text: `${name} is over.` } : { tool: "bash", args: { command: until(name) } };
   });
   await seedAgentDir(agentDir, { withOpenAiAuth: false, withDefaultModel: false });
@@ -80,6 +88,8 @@ async function start() {
   return {
     harness,
     page,
+    /** What the app says above the message box. */
+    message: page.getByTestId("composer-error-banner"),
     transcript: page.getByTestId("transcript"),
     stop: page.getByRole("button", { name: "Stop run", exact: true }),
     send: async (message: string) => {
@@ -252,51 +262,231 @@ test("Stop in the message box stops the thread the page showed, not the one the 
   }
 });
 
+/**
+ * Presses Stop for a run that has just ended, while the next one goes on in the thread in view. That
+ * one has a child thread at work, and the page has the news by then.
+ */
+async function stopTooLate(app: Awaited<ReturnType<typeof start>>) {
+  const thread = await selected(app.page);
+  // Sent past the page, which would hear of the end as the answer to its own message.
+  const send = (message: string) =>
+    app.page.evaluate(
+      ([target, text]) => {
+        globalThis.window.piApp?.submitComposer(target, text).catch(() => undefined);
+      },
+      [thread, message] as const,
+    );
+  await send("Run first.");
+  await app.runs("first");
+  await expect(app.stop).toBeVisible();
+  const letNewsGo = await holdBackNews(app.harness);
+  await app.finish("first");
+  await expect.poll(() => statusOf(app.page, thread)).toBe("idle");
+  await send("Run second.");
+  await app.runs("second");
+  await runOrchestrationRuntimeTool(app.harness, {
+    sessionRef: thread,
+    toolName: "create_child_thread",
+    toolCallId: "child",
+    params: { prompt: "Run child." },
+  });
+  await app.runs("child");
+  const { id, childSessionId } = (await getDesktopState(app.page)).orchestrationChildren[0]!;
+  await app.finish("let-child-go");
+  await app.stop.click();
+  await expect.poll(async () => (await getDesktopState(app.page)).lastError).toBe(LATE);
+  expect(await statusOf(app.page, thread)).toBe("running");
+  return {
+    thread,
+    child: { id, ref: { workspaceId: thread.workspaceId, sessionId: childSessionId! } },
+    letNewsGo,
+  };
+}
+
 test("a Stop in the message box for a run that has ended leaves the next one alone, and says so", async () => {
   test.setTimeout(120_000);
   const app = await start();
   try {
     await createNamedThread(app.page, "Thread");
-    const thread = await selected(app.page);
-    // Sent past the page, which would hear of the end as the answer to its own message.
-    const send = (message: string) =>
-      app.page.evaluate(
-        ([target, text]) => {
-          globalThis.window.piApp?.submitComposer(target, text).catch(() => undefined);
-        },
-        [thread, message] as const,
-      );
-    await send("Run first.");
-    await app.runs("first");
-    await expect(app.stop).toBeVisible();
-    const letNewsGo = await holdBackNews(app.harness);
-    await app.finish("first");
-    await expect.poll(() => statusOf(app.page, thread)).toBe("idle");
-    await send("Run second.");
-    await app.runs("second");
+    const { thread, child, letNewsGo } = await stopTooLate(app);
+    // The child thread is one of the run that goes on. It ends before the page shows the message.
+    await app.finish("child");
+    await app.wentOn("child");
+    await expect.poll(() => statusOf(app.page, child.ref)).toBe("idle");
+    await app.finish("other");
     await runOrchestrationRuntimeTool(app.harness, {
       sessionRef: thread,
+      toolName: "create_child_thread",
+      toolCallId: "other",
+      params: { prompt: "Run other." },
+    });
+    expect((await getDesktopState(app.page)).lastError).toBe(LATE);
+    // This comes back once all that the end of a turn in the child thread does is done.
+    await app.finish("again");
+    await app.page.evaluate(
+      (childThreadId) =>
+        globalThis.window.piApp?.sendChildThreadFollowUp({ childThreadId, text: "Run again." }),
+      child.id,
+    );
+    await app.wentOn("again");
+    // The page is given every state it missed, so a look at it alone could find an older one.
+    expect((await getDesktopState(app.page)).lastError).toBe(LATE);
+    await letNewsGo();
+    await expect(app.message).toHaveText(LATE);
+
+    // The Stop that is there now is the one of this run.
+    await app.stop.click();
+    await expect.poll(() => statusOf(app.page, thread)).toBe("idle");
+    await expect(app.message).toHaveCount(0);
+  } finally {
+    await app.close();
+  }
+});
+
+/** A Stop for a run that is over, pressed in this thread while another run goes on in it. */
+const stopEarlierRun = (page: Page, { workspaceId, sessionId }: SessionRef) =>
+  page.evaluate(
+    (target) => globalThis.window.piApp?.cancelCurrentRun({ ...target, runId: "earlier" }),
+    { workspaceId, sessionId },
+  );
+
+test("that a Stop came too late is no longer said once its run has failed, was stopped with its parent or lost its thread", async () => {
+  test.setTimeout(120_000);
+  const app = await start();
+  try {
+    await createNamedThread(app.page, "Parent");
+    const parent = await selected(app.page);
+    await app.send("Run broken.");
+    await app.runs("broken");
+    await expect(app.stop).toBeVisible();
+    await stopEarlierRun(app.page, parent);
+    await expect(app.message).toHaveText(LATE);
+    await app.finish("broken");
+    await expect.poll(() => statusOf(app.page, parent)).toBe("failed");
+    await expect(app.transcript).toContainText("No answer came");
+    await expect(app.message).toHaveCount(0);
+    expect((await getDesktopState(app.page)).lastError).toBeUndefined();
+
+    await app.send("Run first.");
+    await app.runs("first");
+    await runOrchestrationRuntimeTool(app.harness, {
+      sessionRef: parent,
       toolName: "create_child_thread",
       toolCallId: "child",
       params: { prompt: "Run child." },
     });
     await app.runs("child");
+    const { childSessionId } = (await getDesktopState(app.page)).orchestrationChildren[0]!;
+    const child = { workspaceId: parent.workspaceId, sessionId: childSessionId! };
+    await app.page.evaluate((target) => globalThis.window.piApp?.selectSession(target), child);
+    await expect(app.stop).toBeVisible();
+    await stopEarlierRun(app.page, child);
+    await expect(app.message).toHaveText(LATE);
     await app.finish("let-child-go");
-    await app.stop.click();
-    await expect
-      .poll(async () => (await getDesktopState(app.page)).lastError)
-      .toBe("Not stopped. Press Stop again.");
-    expect(await statusOf(app.page, thread)).toBe("running");
-    // The child thread is one of the run that goes on.
-    await app.finish("child");
-    await app.wentOn("child");
-    await letNewsGo();
-    await expect(app.page.getByText("Not stopped. Press Stop again.")).toBeVisible();
+    await app.page.evaluate((target) => globalThis.window.piApp?.cancelCurrentRun(target), parent);
+    await expect.poll(() => statusOf(app.page, child)).toBe("idle");
+    await expect(app.message).toHaveCount(0);
 
-    // The Stop that is there now is the one of this run.
+    await app.send("Run last.");
+    await app.runs("last");
+    await expect(app.stop).toBeVisible();
+    await stopEarlierRun(app.page, child);
+    await expect(app.message).toHaveText(LATE);
+    await emitTestSessionEvent(app.harness, {
+      type: "sessionClosed",
+      sessionRef: child,
+      timestamp: new Date().toISOString(),
+      reason: "manual",
+    });
+    await expect(app.message).toHaveCount(0);
+  } finally {
+    await app.close();
+  }
+});
+
+/** A task that writes into that thread, or into a new one. It is due in ten minutes. */
+const schedule = (page: Page, workspaceId: string, sessionId?: string) =>
+  page.evaluate(
+    async ([workspaceId, sessionId]) => {
+      await globalThis.window.piApp?.createScheduledTask({
+        title: "Task",
+        instruction: "Run task.",
+        schedule: { kind: "interval", everyMs: 60_000 },
+        target: sessionId
+          ? { kind: "existing-thread", workspaceId, sessionId }
+          : { kind: "new-thread", workspaceId },
+      });
+    },
+    [workspaceId, sessionId] as const,
+  );
+const inTenMinutes = () => new Date(Date.now() + 10 * 60_000).toISOString();
+
+test("that a Stop came too late is said until a Stop succeeds, whatever a schedule does in other threads", async () => {
+  test.setTimeout(120_000);
+  const app = await start();
+  try {
+    await createNamedThread(app.page, "Scheduled");
+    const scheduled = await selected(app.page);
+    await schedule(app.page, scheduled.workspaceId, scheduled.sessionId);
+    await schedule(app.page, scheduled.workspaceId);
+    await createNamedThread(app.page, "Thread");
+    const { thread, letNewsGo } = await stopTooLate(app);
+    await letNewsGo();
+    await expect(app.message).toHaveText(LATE);
+
+    await app.finish("task");
+    const { scheduledTasks } = await fireDueScheduledTasks(app.harness, inTenMinutes());
+    expect(scheduledTasks.flatMap(({ runs }) => runs.map(({ outcome }) => outcome))).toEqual([
+      "started",
+      "started",
+    ]);
+    expect(await statusOf(app.page, thread)).toBe("running");
+    expect((await getDesktopState(app.page)).lastError).toBe(LATE);
+    await expect(app.message).toHaveText(LATE);
+
     await app.stop.click();
     await expect.poll(() => statusOf(app.page, thread)).toBe("idle");
-    await expect(app.page.getByText("Not stopped. Press Stop again.")).toHaveCount(0);
+    await expect(app.message).toHaveCount(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test("why the last run failed is said until the thread has worked again, or a person sends", async () => {
+  test.setTimeout(120_000);
+  const app = await start();
+  try {
+    await createNamedThread(app.page, "Thread");
+    const thread = await selected(app.page);
+    await schedule(app.page, thread.workspaceId, thread.sessionId);
+    const fail = async () => {
+      await emitTestSessionEvent(app.harness, {
+        type: "runFailed",
+        sessionRef: thread,
+        timestamp: new Date().toISOString(),
+        error: { message: "The run broke." },
+      });
+      await expect(app.message).toHaveText("The run broke.");
+    };
+
+    await fail();
+    const fired = fireDueScheduledTasks(app.harness, inTenMinutes());
+    fired.catch(() => undefined);
+    await app.runs("task");
+    await expect(app.stop).toBeVisible();
+    await expect(app.message).toHaveText("The run broke.");
+    await app.finish("task");
+    await fired;
+    await expect(app.transcript).toContainText("task is over.");
+    await expect(app.message).toHaveCount(0);
+
+    await fail();
+    await app.send("Run mine.");
+    await app.runs("mine");
+    await expect(app.stop).toBeVisible();
+    await expect(app.message).toHaveCount(0);
+    await app.finish("mine");
+    await expect(app.transcript).toContainText("mine is over.");
   } finally {
     await app.close();
   }

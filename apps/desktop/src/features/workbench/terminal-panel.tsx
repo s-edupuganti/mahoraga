@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { ClipboardAddon } from "@xterm/addon-clipboard";
 import { FitAddon } from "@xterm/addon-fit";
@@ -14,7 +14,11 @@ import type {
 } from "../../../contracts/ipc";
 import { appendTerminalReplay } from "../../../contracts/terminal-model";
 import { getActiveTheme, useActiveTheme } from "../../ui/active-theme";
+import { ipcErrorText } from "../setup/setup-view";
 import { terminalThemeFor } from "./terminal-theme";
+
+/** Terminals that began to draw in this window. What is saved of them is only drawn from then on. */
+const drawnTerminalIds = new Set<string>();
 
 interface TerminalPanelProps {
   readonly workspace: WorkspaceRecord;
@@ -31,8 +35,10 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
   const activeTerminalIdRef = useRef("");
   const mountedRef = useRef(false);
   const lastSizeRef = useRef<TerminalSize>({ cols: 80, rows: 24 });
+  const lastSizedTerminalIdRef = useRef("");
   const [panel, setPanel] = useState<TerminalPanelSnapshot | null>(null);
   const [error, setError] = useState<string>("");
+  const [restarts, setRestarts] = useState(0);
   const activeTheme = useActiveTheme();
 
   useEffect(() => {
@@ -52,24 +58,29 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     [panel],
   );
 
+  /** After a step that worked. What an earlier one said is over. */
+  const showPanel = useCallback((nextPanel: TerminalPanelSnapshot) => {
+    setPanel(nextPanel);
+    setError("");
+  }, []);
+
   const requestPanel = useCallback(async () => {
     if (!api) {
       return;
     }
     try {
       const nextPanel = await api.ensureTerminalPanel(workspace.id, sessionId, lastSizeRef.current);
-      setPanel(nextPanel);
-      setError("");
+      showPanel(nextPanel);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(ipcErrorText(err));
     }
-  }, [api, sessionId, workspace.id]);
+  }, [api, sessionId, showPanel, workspace.id]);
 
   useEffect(() => {
     setPanel(null);
     setError("");
     void requestPanel().catch((error: unknown) => {
-      setError(error instanceof Error ? error.message : String(error));
+      setError(ipcErrorText(error));
     });
   }, [requestPanel]);
 
@@ -78,8 +89,8 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       return;
     }
     const nextPanel = await api.createTerminalSession(workspace.id, sessionId, lastSizeRef.current);
-    setPanel(nextPanel);
-  }, [api, sessionId, workspace.id]);
+    showPanel(nextPanel);
+  }, [api, sessionId, showPanel, workspace.id]);
 
   const setActiveTerminal = useCallback(
     async (terminalId: string) => {
@@ -87,9 +98,9 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
         return;
       }
       const nextPanel = await api.setActiveTerminalSession(workspace.id, sessionId, terminalId);
-      setPanel(nextPanel);
+      showPanel(nextPanel);
     },
-    [api, sessionId, workspace.id],
+    [api, sessionId, showPanel, workspace.id],
   );
 
   const closeTerminal = useCallback(
@@ -98,8 +109,9 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
         return;
       }
       const nextPanel = await api.closeTerminalSession(terminalId);
+      drawnTerminalIds.delete(terminalId);
       if (nextPanel) {
-        setPanel(nextPanel);
+        showPanel(nextPanel);
       } else {
         setPanel(null);
         // Closing a shell may finish after its task or tool view was left.
@@ -107,17 +119,27 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
         if (mountedRef.current) onHide();
       }
     },
-    [api, onHide],
+    [api, onHide, showPanel],
   );
 
   const restartTerminal = useCallback(async () => {
-    if (!api || !activeSession) {
+    const terminal = terminalRef.current;
+    if (!api || !activeSession || !terminal || terminal.options.disableStdin) {
       return;
     }
-    const nextPanel = await api.restartTerminalSession(activeSession.id, lastSizeRef.current);
-    terminalRef.current?.reset();
-    setPanel(nextPanel);
-  }, [activeSession, api]);
+    // It may still be drawing. What it answers from here on would reach the new shell.
+    terminal.options.disableStdin = true;
+    try {
+      const nextPanel = await api.restartTerminalSession(activeSession.id, lastSizeRef.current);
+      drawnTerminalIds.delete(activeSession.id);
+      showPanel(nextPanel);
+      // The new shell gets a terminal of its own, without what the old one has yet to draw.
+      if (activeTerminalIdRef.current === activeSession.id) setRestarts((count) => count + 1);
+    } catch (error) {
+      terminal.options.disableStdin = false;
+      throw error;
+    }
+  }, [activeSession, api, showPanel]);
 
   const fitAndResize = useCallback(() => {
     const terminal = terminalRef.current;
@@ -128,12 +150,18 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     }
     fitAddon.fit();
     const nextSize = { cols: terminal.cols, rows: terminal.rows };
-    if (nextSize.cols === lastSizeRef.current.cols && nextSize.rows === lastSizeRef.current.rows) {
+    // The panel may have changed size while another tab was shown, which told only that one.
+    if (
+      terminalId === lastSizedTerminalIdRef.current &&
+      nextSize.cols === lastSizeRef.current.cols &&
+      nextSize.rows === lastSizeRef.current.rows
+    ) {
       return;
     }
     lastSizeRef.current = nextSize;
+    lastSizedTerminalIdRef.current = terminalId;
     void api.resizeTerminal(terminalId, nextSize).catch((error: unknown) => {
-      setError(error instanceof Error ? error.message : String(error));
+      setError(ipcErrorText(error));
     });
   }, [api]);
 
@@ -144,7 +172,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     }
     const markFocused = () => {
       void api.setTerminalFocused(true).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
     };
     const markBlurred = (event: FocusEvent) => {
@@ -152,7 +180,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
         return;
       }
       void api.setTerminalFocused(false).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
     };
     panelElement.addEventListener("focusin", markFocused);
@@ -161,7 +189,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       panelElement.removeEventListener("focusin", markFocused);
       panelElement.removeEventListener("focusout", markBlurred);
       void api.setTerminalFocused(false).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
     };
   }, [api]);
@@ -207,7 +235,8 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     };
   }, [api]);
 
-  useEffect(() => {
+  // In one step with what React shows, so no output arrives between the saved output and the live one.
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!api || !container || !activeSession) {
       return undefined;
@@ -227,13 +256,18 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     const clipboardAddon = new ClipboardAddon();
     const webLinksAddon = new WebLinksAddon((_event, uri) => {
       void api.openExternal(uri).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
     });
 
     terminal.loadAddon(fitAddon);
     terminal.loadAddon(clipboardAddon);
     terminal.loadAddon(webLinksAddon);
+    // Output that was drawn before is only drawn again. Carried out again, its questions would send
+    // answers to the shell as if they were typed, and its copying (OSC 52, for the addon) would
+    // replace the clipboard.
+    let drawingAgain = false;
+    terminal.parser.registerOscHandler(52, () => drawingAgain);
     terminal.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") {
         return true;
@@ -255,7 +289,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       const key = event.key.toLowerCase();
       if (commandModifier && !event.shiftKey && key === "t") {
         void createTerminal().catch((error: unknown) => {
-          setError(error instanceof Error ? error.message : String(error));
+          setError(ipcErrorText(error));
         });
         return false;
       }
@@ -273,7 +307,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
         const sequence = macTerminalSequenceForEvent(event);
         if (sequence) {
           void api.writeTerminal(activeSession.id, sequence).catch((error: unknown) => {
-            setError(error instanceof Error ? error.message : String(error));
+            setError(ipcErrorText(error));
           });
           return false;
         }
@@ -281,13 +315,14 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       return true;
     });
     terminal.onData((data) => {
+      if (drawingAgain) return;
       void api.writeTerminal(activeSession.id, data).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
     });
     terminal.onTitleChange((title) => {
       void api.setTerminalTitle(activeSession.id, title).catch((error: unknown) => {
-        setError(error instanceof Error ? error.message : String(error));
+        setError(ipcErrorText(error));
       });
       setPanel((currentPanel) =>
         updateSession(currentPanel, activeSession.id, (session) => ({
@@ -297,9 +332,15 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       );
     });
     terminal.open(container);
-    if (activeSession.replay) {
-      terminal.write(activeSession.replay);
-    }
+    // xterm goes through one piece of output without a pause, so nothing that is typed falls between
+    // these two: what it sends meanwhile are its own answers.
+    terminal.write("", () => {
+      drawingAgain = drawnTerminalIds.has(activeSession.id);
+      if (terminalRef.current === terminal) drawnTerminalIds.add(activeSession.id);
+    });
+    terminal.write(activeSession.replay, () => {
+      drawingAgain = false;
+    });
     terminal.focus();
     terminalRef.current = terminal;
     fitAddonRef.current = fitAddon;
@@ -315,7 +356,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       activeTerminalIdRef.current = "";
       terminal.dispose();
     };
-  }, [activeSession?.id, api, createTerminal, fitAndResize]);
+  }, [activeSession?.id, api, createTerminal, fitAndResize, restarts]);
 
   return (
     <section
@@ -339,7 +380,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
                 data-testid="terminal-tab"
                 onClick={() =>
                   void setActiveTerminal(session.id).catch((error: unknown) => {
-                    setError(error instanceof Error ? error.message : String(error));
+                    setError(ipcErrorText(error));
                   })
                 }
               >
@@ -355,7 +396,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
                 onClick={(event) => {
                   event.stopPropagation();
                   void closeTerminal(session.id).catch((error: unknown) => {
-                    setError(error instanceof Error ? error.message : String(error));
+                    setError(ipcErrorText(error));
                   });
                 }}
               >
@@ -372,7 +413,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
             aria-label="New terminal"
             onClick={() =>
               void createTerminal().catch((error: unknown) => {
-                setError(error instanceof Error ? error.message : String(error));
+                setError(ipcErrorText(error));
               })
             }
           >
@@ -385,7 +426,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
             aria-label="Restart terminal"
             onClick={() =>
               void restartTerminal().catch((error: unknown) => {
-                setError(error instanceof Error ? error.message : String(error));
+                setError(ipcErrorText(error));
               })
             }
           >
@@ -393,11 +434,8 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
           </button>
         </div>
       </div>
-      {error ? (
-        <div className="terminal-panel__error">{error}</div>
-      ) : (
-        <div className="terminal-panel__viewport" ref={containerRef} />
-      )}
+      {error ? <div className="terminal-panel__error">{error}</div> : null}
+      <div className="terminal-panel__viewport" ref={containerRef} />
     </section>
   );
 }

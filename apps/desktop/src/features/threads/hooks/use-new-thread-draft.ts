@@ -58,7 +58,7 @@ export function useNewThreadDraft(
   api: PiDesktopApi | undefined,
   page: NewThreadPage,
   pageRef: RefObject<NewThreadPage>,
-  tell: (problem: string) => void,
+  tell: (problem: string | undefined) => void,
 ) {
   const draftRef = useRef<Draft | null>(null);
   draftRef.current ??= newDraft();
@@ -102,7 +102,7 @@ export function useNewThreadDraft(
         })
         .then((problem) => {
           // Also when the page has another message by now, for this is about losing one.
-          if (problem) tell(problem);
+          tell(problem);
           return hasArrived;
         })
         .finally(() => savingRef.current.delete(saving));
@@ -200,9 +200,9 @@ export function useNewThreadDraft(
         const question = (questionRef.current += 1);
         const kept = await api?.takeNewThreadDraft(from);
         // Something was typed, chosen or asked since. The next save gives this one back.
-        if (!kept || questionRef.current !== question || !isBlank(pageRef.current)) return;
-        if (!kept.draftId) {
-          if (kept.problem) tell(kept.problem);
+        if (questionRef.current !== question || !isBlank(pageRef.current)) return;
+        if (!kept?.draftId) {
+          tell(kept?.problem);
           return;
         }
         const { draftId: id, prompt = "", attachments = [], problem, ...rest } = kept;
@@ -211,7 +211,7 @@ export function useNewThreadDraft(
         startMessage();
         show({ ...rest, prompt, attachments });
         savedRef.current = pageRef.current;
-        if (problem) tell(problem);
+        tell(problem);
       },
     }),
     [api, pageRef, save, startMessage, tell],

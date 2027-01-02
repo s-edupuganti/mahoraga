@@ -5,6 +5,7 @@ import {
   readWindowLine,
   type ScreenElementsDetails,
 } from "../../contracts/built-in-screen-words";
+import { wasHeldBack } from "../../contracts/held-step";
 import {
   BUILT_IN_SCREEN_BATCH_TOOL,
   builtInScreenLooks,
@@ -97,29 +98,42 @@ export function innerStepOutput(
 }
 
 /**
- * Consume this call's children, even when too large to save. Pi can reuse the ID later.
- * The outputs are keyed as the driver reads them. One that does not fit is
- * left out whole: a mode saved without its reply would show a stopped step as done.
+ * Keeps the outputs of one call within the limit: shell marks and why a step was not run go first,
+ * ahead of large replies. One that does not fit is left out whole: a mode saved without its reply
+ * would show a stopped step as done.
  */
-export function takeNestedOutputs(
-  callId: string,
-  outputs: Map<string, NestedOutput>,
-): NestedOutputs | undefined {
+export function fitNestedOutputs(outputs: NestedOutputs): NestedOutputs {
   const saved: Record<string, NestedOutput> = {};
   let bytes = 0;
-  // Reserve space for the short shell marks before any large screen replies.
-  const priority = (output: NestedOutput) =>
-    output.details?.shellUndoMark ? 0 : lookOutputs.has(output) ? 2 : 1;
-  const steps = [...outputs]
-    .filter(([id]) => id.startsWith(`${callId}/`))
-    .sort(([, a], [, b]) => priority(a) - priority(b));
-  for (const [id, output] of steps) {
-    outputs.delete(id);
-    const key = id.slice(callId.length + 1);
+  const priority = (output: NestedOutput) => {
+    if (output.details?.shellUndoMark) return 0;
+    if (wasHeldBack(output)) return 1;
+    return lookOutputs.has(output) ? 3 : 2;
+  };
+  const steps = Object.entries(outputs).sort(([, a], [, b]) => priority(a) - priority(b));
+  for (const [key, output] of steps) {
     const size = Buffer.byteLength(JSON.stringify({ [key]: output }));
     if (bytes + size > MAX_SAVED_BYTES) continue;
     bytes += size;
     saved[key] = output;
   }
-  return bytes > 0 ? saved : undefined;
+  return saved;
+}
+
+/**
+ * Consume this call's children, even when too large to save. Pi can reuse the ID later.
+ * The outputs are keyed as the driver reads them.
+ */
+export function takeNestedOutputs(
+  callId: string,
+  outputs: Map<string, NestedOutput>,
+): NestedOutputs | undefined {
+  const taken: Record<string, NestedOutput> = {};
+  for (const [id, output] of outputs) {
+    if (!id.startsWith(`${callId}/`)) continue;
+    outputs.delete(id);
+    taken[id.slice(callId.length + 1)] = output;
+  }
+  const saved = fitNestedOutputs(taken);
+  return Object.keys(saved).length > 0 ? saved : undefined;
 }

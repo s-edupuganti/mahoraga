@@ -164,6 +164,7 @@ import { createWorkspaceOwner, type WorkspaceOwner } from "../workspace/app-stor
 import { resolveExtensionFlags, type ResolvedExtensionFlags } from "../workspace/extension-flags";
 import {
   createConversationOwner,
+  NOT_STOPPED,
   type ConversationOwner,
 } from "../conversation/app-store-composer";
 import * as orchestration from "../orchestration/app-store-orchestration";
@@ -2415,7 +2416,7 @@ export class DesktopAppStore {
       return;
     }
     try {
-      const skippedSavedAttachments = await this.validatePersistedAttachments();
+      const skippedSavedAttachments = await this.restoreAttachments();
       if (skippedSavedAttachments > 0) {
         startupDiagnostics.push({
           scope: "application",
@@ -2706,7 +2707,11 @@ export class DesktopAppStore {
     return skippedCounts.reduce((total, count) => total + count, 0);
   }
 
-  private async validatePersistedAttachments(): Promise<number> {
+  /**
+   * Fills all boxes before there is a window. From then on only what a person does changes them:
+   * one that was read later could lose what was kept in it, or what was done to it meanwhile.
+   */
+  private async restoreAttachments(): Promise<number> {
     const keys = await this.attachmentStore.listKeys();
     const skippedCounts = await Promise.all(
       keys.map(async (key) => {
@@ -2714,7 +2719,9 @@ export class DesktopAppStore {
         if (!attachments) {
           return 0;
         }
-        return quarantinePersistedComposerAttachments(attachments).skipped;
+        const { kept, skipped } = quarantinePersistedComposerAttachments(attachments);
+        if (kept.length > 0) this.sessionState.composerAttachmentsBySession.set(key, kept);
+        return skipped;
       }),
     );
     return skippedCounts.reduce((total, count) => total + count, 0);
@@ -2788,7 +2795,6 @@ export class DesktopAppStore {
           sessionId: selectedSessionId,
         };
         await this.ensureSessionReady(sessionRef);
-        await this.ensureComposerAttachmentsLoaded(sessionRef);
       }
 
       // What a thread does is what its news told. The list that was read above can be ahead of the
@@ -3088,27 +3094,46 @@ export class DesktopAppStore {
       return;
     }
 
+    const { items, markSeen } = await this.driver.transcriptForDisplay(sessionRef);
     const transcript = timelineFromDriverTranscript(
-      await this.driver.getTranscript(sessionRef),
+      items,
       extensionToolLabels(this.runtimeByWorkspace.get(sessionRef.workspaceId)),
     );
     // Somebody else was faster, and what is shown can be newer than this by now.
     if (this.sessionState.loadedTranscriptKeys.has(key)) return;
     this.sessionState.loadedTranscriptKeys.add(key);
     this.sessionState.transcriptCache.set(key, transcript);
+    markSeen();
     await this.recordSelectedTranscriptFileStat(sessionRef);
   }
 
-  async reloadTranscriptFromDriver(sessionRef: SessionRef): Promise<void> {
+  async reloadTranscriptFromDriver(sessionRef: SessionRef, source?: "focus"): Promise<void> {
     const key = sessionKey(sessionRef);
+    const { transcriptCache, rowsOnTheirWay, runningSinceBySession } = this.sessionState;
+    const before = transcriptCache.get(key);
+    const { items, markSeen } = await this.driver.transcriptForDisplay(sessionRef);
+    if (source === "focus") {
+      // Pi can write our message before the running event reaches us. A whole turn can
+      // even finish during the read. In either case leave the rows and file baseline alone.
+      await this.sessionEventQueues.get(key);
+      if (runningSinceBySession.has(key) || transcriptCache.get(key) !== before) return;
+    }
     const transcript = timelineFromDriverTranscript(
-      await this.driver.getTranscript(sessionRef),
+      items,
       extensionToolLabels(this.runtimeByWorkspace.get(sessionRef.workspaceId)),
     );
+    // As with transcriptReplaced, a message shown while its thread opens may not be on disk yet.
+    if (rowsOnTheirWay.size) {
+      for (const row of transcriptCache.get(key) ?? []) {
+        if (rowsOnTheirWay.has(row.id)) transcript.push(row);
+      }
+    }
     this.sessionState.loadedTranscriptKeys.add(key);
-    this.sessionState.transcriptCache.set(key, transcript);
-    await this.recordSelectedTranscriptFileStat(sessionRef);
+    transcriptCache.set(key, transcript);
+    // Do not let a send run while the window still has the other branch.
+    markSeen();
     this.publishSelectedTranscriptFor(sessionRef);
+    await this.recordSelectedTranscriptFileStat(sessionRef);
   }
 
   /* ── CLI ↔ GUI reconcile (startup / workspace switch / window focus) ─────── */
@@ -3206,24 +3231,16 @@ export class DesktopAppStore {
    */
   private async reloadSelectedTranscriptIfChangedOnFocus(workspaceId: string): Promise<void> {
     const selected = this.selectedSessionRef();
-    if (
-      !selected ||
-      selected.workspaceId !== workspaceId ||
-      this.sessionState.runningSinceBySession.has(sessionKey(selected))
-    ) {
-      return;
-    }
-    const previous = this.selectedTranscriptFileStats.get(sessionKey(selected));
+    if (!selected || selected.workspaceId !== workspaceId) return;
+    const key = sessionKey(selected);
+    if (this.sessionState.runningSinceBySession.has(key)) return;
+    const previous = this.selectedTranscriptFileStats.get(key);
     const current = await this.statSelectedTranscriptFile(selected);
-    if (!current) {
-      return;
-    }
+    if (!current) return;
     if (previous && previous.mtimeMs === current.mtimeMs && previous.size === current.size) {
       return;
     }
-    // reloadTranscriptFromDriver re-records the baseline, so a later unchanged
-    // focus is a no-op.
-    await this.reloadTranscriptFromDriver(selected);
+    await this.reloadTranscriptFromDriver(selected, "focus");
   }
 
   sessionFilePath(sessionRef: SessionRef): Promise<string | undefined> {
@@ -3282,22 +3299,6 @@ export class DesktopAppStore {
         this.sessionSchemaInfoCache.delete(key);
       }
     }
-  }
-
-  private async ensureComposerAttachmentsLoaded(sessionRef: SessionRef): Promise<void> {
-    const key = sessionKey(sessionRef);
-    if (this.sessionState.composerAttachmentsBySession.has(key)) {
-      return;
-    }
-
-    const attachments = await this.attachmentStore.read(key);
-    if (attachments === undefined) {
-      return;
-    }
-    const quarantined = quarantinePersistedComposerAttachments(
-      cloneComposerAttachments(attachments),
-    );
-    this.sessionState.composerAttachmentsBySession.set(key, quarantined.kept);
   }
 
   private async ensureRuntimeLoaded(
@@ -3787,7 +3788,6 @@ export class DesktopAppStore {
             selectedSessionId: shouldFollowSessionMutation
               ? event.sessionRef.sessionId
               : this.state.selectedSessionId,
-            clearLastError: true,
           });
           refreshedFollowedSession = shouldFollowSessionMutation;
         } else {
@@ -3892,6 +3892,14 @@ export class DesktopAppStore {
       } else if (
         event.type === "sessionClosed" ||
         (event.type === "runCompleted" && !isOlderThanError)
+      ) {
+        this.sessionState.sessionErrorsBySession.delete(key);
+      }
+      // However the run ended, also by a Stop from elsewhere: there is nothing left to stop.
+      if (
+        status &&
+        status !== "running" &&
+        this.sessionState.sessionErrorsBySession.get(key) === NOT_STOPPED
       ) {
         this.sessionState.sessionErrorsBySession.delete(key);
       }
@@ -4777,7 +4785,6 @@ export class DesktopAppStore {
     const runtimeMissing = !this.runtimeByWorkspace.has(sessionRef.workspaceId);
     await Promise.all([
       this.ensureSessionReady(sessionRef),
-      this.ensureComposerAttachmentsLoaded(sessionRef),
       runtimeMissing ? this.ensureRuntimeLoaded(sessionRef.workspaceId) : Promise.resolve(),
     ]);
 

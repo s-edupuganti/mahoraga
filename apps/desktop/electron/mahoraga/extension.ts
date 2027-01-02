@@ -67,6 +67,7 @@ import {
   type ScreenMode,
   type ToolCallClass,
 } from "./surface";
+import { unstartedSteps } from "./unstarted-steps";
 
 const SUPERSEDED_STEP = notRunReason(
   "screen",
@@ -274,7 +275,7 @@ export function createMahoragaExtension(options: {
     let lastQuestion: Promise<unknown> = Promise.resolve();
     // Nobody is there, so the rest of the run is not asked about: each question would wait again.
     let unanswered = false;
-    const endedQuestions = new Map<string, string>();
+    const unstarted = unstartedSteps();
     const stepModes = new Map<string, ScreenMode>();
     const lookStarts = new Map<string, number>();
     const innerOutputs = new Map<string, NestedOutput>();
@@ -379,16 +380,10 @@ export function createMahoragaExtension(options: {
         await saveCapture(sessionFile, message);
       }
       if (message.role !== "toolResult") return undefined;
-      const text = endedQuestions.get(message.toolCallId);
-      endedQuestions.delete(message.toolCallId);
-      const [part, ...others] = message.content;
-      return text !== undefined &&
-        others.length === 0 &&
-        part?.type === "text" &&
-        part.text === "Operation aborted"
-        ? { message: { ...message, content: [{ type: "text", text }] } }
-        : undefined;
+      const reworded = unstarted.reworded(message);
+      return reworded && { message: reworded };
     });
+    pi.on("tool_execution_end", unstarted.ended);
     pi.on("context", async ({ messages }, ctx) => {
       if (screenWork?.other(ctx)) return { messages: dropScreenPictures(messages) };
       const sessionFile = ctx.sessionManager.getSessionFile();
@@ -427,7 +422,7 @@ export function createMahoragaExtension(options: {
       unanswered = false;
     });
     pi.on("agent_start", () => {
-      endedQuestions.clear();
+      unstarted.clear();
       stepModes.clear();
       innerOutputs.clear();
       elementsOf.clear();
@@ -594,7 +589,7 @@ export function createMahoragaExtension(options: {
         if (unanswered) return nobodyAnsweredReason(surface);
         if (signal?.aborted) {
           const ended = notRunReason(surface, "the run ended before the question was answered.");
-          endedQuestions.set(event.toolCallId, ended);
+          unstarted.questionEnded(event.toolCallId, ended);
           return ended;
         }
         if (approved !== true) return userSaidNoReason(surface);
