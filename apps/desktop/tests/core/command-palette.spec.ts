@@ -3,10 +3,15 @@ import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
   createNamedThread,
+  createSessionViaIpc,
   desktopShortcut,
+  emitTestSessionEvent,
+  getDesktopState,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
+  selectSidePanel,
+  waitForWorkspaceByPath,
 } from "../helpers/electron-app";
 
 function palette(window: Page) {
@@ -238,6 +243,136 @@ test("clicking a button does not leave its shortcut tooltip stuck open, while Ta
     await window.keyboard.press("Tab");
     await expect(searchButton).toBeFocused();
     await expect(searchTooltip).toHaveCSS("opacity", "1");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("the row chosen in the command window stays chosen when the list changes underneath it", async () => {
+  test.setTimeout(60_000);
+  const userDataDir = await makeUserDataDir();
+  const workspacePath = await makeWorkspace("palette-choice");
+  await writeFile(join(workspacePath, "alpha-notes.md"), "# Alpha\n", "utf8");
+  await writeFile(join(workspacePath, "beta-notes.md"), "# Beta\n", "utf8");
+
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+  });
+  try {
+    const window = await harness.firstWindow();
+    const workspace = await waitForWorkspaceByPath(window, workspacePath);
+    await createNamedThread(window, "First thread");
+    await createNamedThread(window, "Second thread");
+    await createNamedThread(window, "Third thread");
+
+    // Hover a row so the pointer rests there, then let a new thread join at the top.
+    await openPalette(window, "K");
+    const chosen = window.locator(".command-palette__item--active");
+    await expect(chosen).toContainText("Third thread");
+    const firstRow = paletteOptions(window).filter({ hasText: "First thread" });
+    await firstRow.hover();
+    await expect(chosen).toContainText("First thread");
+    const box = await firstRow.boundingBox();
+    expect(box).not.toBeNull();
+
+    // As an agent or a scheduled task does meanwhile.
+    await createSessionViaIpc(window, workspace.id, "Made meanwhile");
+    await expect(paletteOptions(window).first()).toContainText("Made meanwhile");
+    // Even a mousemove at the unchanged pointer position must not move the choice to the row now underneath.
+    if (box) {
+      await window.evaluate(
+        ({ x, y }) => {
+          const target = document.elementFromPoint(x, y);
+          target?.dispatchEvent(
+            new MouseEvent("mousemove", { bubbles: true, clientX: x, clientY: y }),
+          );
+        },
+        { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+      );
+    }
+    await expect(chosen).toContainText("First thread");
+    await window.keyboard.press("Enter");
+    await expect
+      .poll(async () => {
+        const state = await getDesktopState(window);
+        return state.workspaces
+          .flatMap(({ sessions }) => sessions)
+          .find(({ id }) => id === state.selectedSessionId)?.title;
+      })
+      .toBe("First thread");
+
+    // When the chosen thread disappears, selection falls back to the nearest row; a new query resets to row 0.
+    await openPalette(window, "K");
+    await window.keyboard.press("ArrowDown"); // Third thread
+    await expect(chosen).toContainText("Third thread");
+    const thirdId = (await getDesktopState(window)).workspaces
+      .flatMap(({ sessions }) => sessions)
+      .find(({ title }) => title === "Third thread")?.id;
+    expect(thirdId).toBeTruthy();
+    await window.evaluate(
+      async ({ workspaceId, sessionId }) => {
+        await globalThis.window.piApp?.archiveSession({ workspaceId, sessionId });
+      },
+      { workspaceId: workspace.id, sessionId: thirdId! },
+    );
+    await expect(paletteOptions(window).filter({ hasText: "Third thread" })).toHaveCount(0);
+    await expect(chosen).toContainText("Second thread");
+    await window.getByTestId("command-palette-input").fill("Made");
+    await expect(chosen).toContainText("Made meanwhile");
+    await window.keyboard.press("Escape");
+
+    // Cmd+P files list keeps the chosen file when a new matching file joins above it.
+    await selectSidePanel(window, "Files");
+    await openPalette(window, "P");
+    await window.getByTestId("command-palette-input").fill("notes");
+    await expect(paletteOptions(window)).toHaveCount(2);
+    await expect(chosen).toContainText("beta-notes.md");
+    await window.keyboard.press("ArrowDown");
+    await expect(chosen).toContainText("alpha-notes.md");
+
+    await writeFile(join(workspacePath, "0-notes.md"), "# Zero\n", "utf8");
+    const currentState = await getDesktopState(window);
+    const activeRef = {
+      workspaceId: currentState.selectedWorkspaceId!,
+      sessionId: currentState.selectedSessionId!,
+    };
+    // Trigger useTurnsOver in the open Files workbench so the shared file list refreshes live.
+    const timestamp = new Date().toISOString();
+    await emitTestSessionEvent(harness, {
+      type: "sessionUpdated",
+      sessionRef: activeRef,
+      timestamp,
+      snapshot: {
+        ref: activeRef,
+        title: "First thread",
+        preview: "",
+        status: "running",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+    });
+    await expect(window.getByRole("button", { name: "Stop run", exact: true })).toBeVisible();
+    await emitTestSessionEvent(harness, {
+      type: "sessionUpdated",
+      sessionRef: activeRef,
+      timestamp,
+      snapshot: {
+        ref: activeRef,
+        title: "First thread",
+        preview: "",
+        status: "idle",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+    });
+    await expect(paletteOptions(window)).toHaveCount(3);
+    await expect(paletteOptions(window).first()).toContainText("0-notes.md");
+    await expect(chosen).toContainText("alpha-notes.md");
+    await window.keyboard.press("Enter");
+    await expect(
+      window.getByTestId("file-workbench").locator(".file-editor__tab--active"),
+    ).toContainText("alpha-notes.md");
   } finally {
     await harness.close();
   }

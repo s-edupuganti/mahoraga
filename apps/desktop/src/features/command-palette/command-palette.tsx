@@ -49,6 +49,33 @@ interface CommandPaletteProps<F extends string> {
   readonly onClose: () => void;
 }
 
+export interface PaletteSelection {
+  readonly scope: string;
+  readonly id: string | undefined;
+  readonly index: number;
+}
+
+/** Keeps the chosen item by id as the list changes; falls back to the nearest row if it left. */
+export function resolvePalettePosition(
+  items: readonly Pick<PaletteItem, "id">[],
+  selection: PaletteSelection,
+  scope: string,
+): number {
+  if (items.length === 0) {
+    return -1;
+  }
+  if (selection.scope !== scope) {
+    return 0;
+  }
+  if (selection.id !== undefined) {
+    const found = items.findIndex((item) => item.id === selection.id);
+    if (found >= 0) {
+      return found;
+    }
+  }
+  return Math.max(0, Math.min(selection.index, items.length - 1));
+}
+
 export function CommandPalette<F extends string>({
   label,
   placeholder,
@@ -65,11 +92,17 @@ export function CommandPalette<F extends string>({
 }: CommandPaletteProps<F>) {
   const listId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const scopeKey = `${label}\0${activeFilter ?? ""}\0${query}`;
+  const [selection, setSelection] = useState<PaletteSelection>({
+    scope: scopeKey,
+    id: undefined,
+    index: 0,
+  });
   const [enterQueued, setEnterQueued] = useState(false);
   const items = sections.flatMap((section) => section.items);
-  const activePosition = Math.min(activeIndex, items.length - 1);
-  const active = items[activePosition];
+  const activePosition = resolvePalettePosition(items, selection, scopeKey);
+  const active = activePosition >= 0 ? items[activePosition] : undefined;
   // Item ids can hold paths with spaces, so DOM ids use the position instead.
   const optionId = (position: number) => `${listId}-option-${position}`;
 
@@ -88,8 +121,17 @@ export function CommandPalette<F extends string>({
   }, []);
 
   useEffect(() => {
-    setActiveIndex(0);
-  }, [query, activeFilter, label]);
+    if (settling) {
+      return;
+    }
+    const nextId = active?.id;
+    const nextIndex = activePosition < 0 ? 0 : activePosition;
+    setSelection((current) =>
+      current.scope === scopeKey && current.id === nextId && current.index === nextIndex
+        ? current
+        : { scope: scopeKey, id: nextId, index: nextIndex },
+    );
+  }, [active?.id, activePosition, scopeKey, settling]);
 
   useEffect(() => {
     if (enterQueued && !settling) {
@@ -100,7 +142,9 @@ export function CommandPalette<F extends string>({
 
   // Keyed on the position, not the item: items are rebuilt on every app render.
   useLayoutEffect(() => {
-    document.getElementById(optionId(activePosition))?.scrollIntoView({ block: "nearest" });
+    if (activePosition >= 0) {
+      document.getElementById(optionId(activePosition))?.scrollIntoView({ block: "nearest" });
+    }
   }, [activePosition, query, activeFilter, label]);
 
   const cycleFilter = (step: 1 | -1) => {
@@ -122,13 +166,14 @@ export function CommandPalette<F extends string>({
       case "ArrowDown":
       case "ArrowUp": {
         event.preventDefault();
-        if (items.length === 0) {
+        if (items.length === 0 || settling) {
           return;
         }
         const step = event.key === "ArrowDown" ? 1 : -1;
-        setActiveIndex((current) => {
-          const from = Math.min(current, items.length - 1);
-          return (from + step + items.length) % items.length;
+        setSelection((current) => {
+          const from = resolvePalettePosition(items, current, scopeKey);
+          const next = (from + step + items.length) % items.length;
+          return { scope: scopeKey, id: items[next]?.id, index: next };
         });
         return;
       }
@@ -263,8 +308,15 @@ export function CommandPalette<F extends string>({
                         role="option"
                         onClick={() => item.run()}
                         onMouseDown={(event) => event.preventDefault()}
-                        onMouseMove={() => {
-                          if (!selected) setActiveIndex(index);
+                        onMouseMove={(event) => {
+                          const last = lastPointerRef.current;
+                          if (last && last.x === event.clientX && last.y === event.clientY) {
+                            return;
+                          }
+                          lastPointerRef.current = { x: event.clientX, y: event.clientY };
+                          if (!selected) {
+                            setSelection({ scope: scopeKey, id: item.id, index });
+                          }
                         }}
                       >
                         <span className="command-palette__item-icon" aria-hidden="true">
