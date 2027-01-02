@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +10,7 @@ import type { SessionDriverEvent, SessionRef } from "@pi-gui/session-driver";
 import type { DesktopAppStore } from "../../electron/application/app-store";
 import { seedNamedTextSessionFixture } from "../helpers/electron-app";
 import { startScriptedOpenAiServer } from "../helpers/scripted-openai-server";
+import { appendMessagesToSessionFile } from "../helpers/session-file";
 
 const HOUR = 3_600_000;
 /** When the person last looked at the thread. Its answer is an hour old. */
@@ -273,6 +274,60 @@ test("focus does not replace an answer that arrived during the transcript read",
       expect.objectContaining({ role: "assistant", text: "Watered." }),
     );
     expect(stats.has(key)).toBe(false);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a branch read on focus but never shown still warns before sending", async () => {
+  const server = await useScriptedModel();
+  try {
+    const { started, thread } = await restore(AFTER_ITS_ANSWER);
+    const key = `${thread.workspaceId}:${thread.sessionId}`;
+    const events = started["sessionEventQueues"];
+    await events.get(key);
+    const file = await started.sessionFilePath(thread);
+    if (!file) throw new Error("No thread file");
+    const place = {
+      type: "custom",
+      id: "another",
+      parentId: null,
+      timestamp: new Date().toISOString(),
+      customType: "another",
+    };
+    await appendFile(file, `${JSON.stringify(place)}\n`);
+    await appendMessagesToSessionFile(file, [
+      { role: "user", text: "Question there" },
+      { role: "assistant", text: "Answer there" },
+    ]);
+
+    // The queued notice changes the shown rows after focus reads the other branch.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const driver = started["driver"];
+    const read = driver.getTranscript.bind(driver);
+    driver.getTranscript = async (ref) => {
+      driver.getTranscript = read;
+      const rows = await read(ref);
+      release();
+      return rows;
+    };
+    events.set(key, held.then(() => started.tellThread(thread, "Notice")));
+    await started["reloadSelectedTranscriptIfChangedOnFocus"](thread.workspaceId);
+    const shown = async () =>
+      (await started.getSelectedTranscript())?.transcript.flatMap((row) =>
+        row.kind === "message" ? [row.text] : [],
+      );
+    expect(await shown()).toEqual(["Question", "Answer"]);
+    await started.updateComposerDraft(thread, "Next question");
+    const result = await started.submitComposer(thread, "Next question");
+    expect(server.requests).toHaveLength(0);
+    expect(result.lastError).toContain("from an earlier place, so nothing was sent");
+    expect(result.composerDraft).toBe("Next question");
+    await events.get(key);
+    expect(await shown()).toEqual(["Question there", "Answer there"]);
+    await started.submitComposer(thread, "Next question");
+    expect(server.requests).toHaveLength(1);
   } finally {
     await server.close();
   }
