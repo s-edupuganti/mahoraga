@@ -238,6 +238,100 @@ test("unstaging a copy leaves what is staged in the file it was copied from", as
   }
 });
 
+test("a rename whose old name is staged again is an outdated review", async () => {
+  const cwd = await repository();
+  try {
+    await git(cwd, "config", "diff.renames", "copies");
+    await git(cwd, "mv", "--", "file.txt", "renamed.txt");
+    const reviews = [await uncommitted(cwd, "staged"), await uncommitted(cwd)];
+    await writeFile(join(cwd, "file.txt"), "staged on purpose\n");
+    await git(cwd, "add", "--", "file.txt");
+    // Only the index still holds the staged words.
+    await writeFile(join(cwd, "file.txt"), "written later\n");
+    const index = await git(cwd, "ls-files", "--stage");
+    for (const review of reviews) {
+      const renamed = review.files.find((entry) => entry.path === "renamed.txt")!;
+      expect(renamed).toMatchObject({ status: "renamed", previousPath: "file.txt" });
+      expect(await changeGitReviewFileStage(review, renamed.id, "unstage")).toMatchObject({
+        state: "stale",
+      });
+      expect(await git(cwd, "ls-files", "--stage")).toBe(index);
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("unstaging refuses when other staged files stand where the old one goes back", async () => {
+  const cwd = await repository();
+  try {
+    await mkdir(join(cwd, "folder"));
+    await writeFile(join(cwd, "folder", "inside.txt"), "inside\n");
+    await git(cwd, "add", "--", "folder");
+    await git(cwd, "commit", "-m", "folder");
+    // A folder where a file was, and a file where a folder was.
+    await git(cwd, "mv", "--", "file.txt", "renamed.txt");
+    await mkdir(join(cwd, "file.txt"));
+    await writeFile(join(cwd, "file.txt", "other.txt"), "staged in the folder\n");
+    await git(cwd, "mv", "--", "folder/inside.txt", "moved.txt");
+    await rm(join(cwd, "folder"), { recursive: true, force: true });
+    await writeFile(join(cwd, "folder"), "staged as a file\n");
+    await git(cwd, "add", "--", "file.txt/other.txt", "folder");
+    const index = await git(cwd, "ls-files", "--stage");
+    for (const kind of ["uncommitted", "staged"] as const) {
+      const review = await uncommitted(cwd, kind);
+      for (const [path, old, other] of [
+        ["renamed.txt", "file.txt", "file.txt/other.txt"],
+        ["moved.txt", "folder/inside.txt", "folder"],
+      ] as const) {
+        const renamed = review.files.find((entry) => entry.path === path)!;
+        expect(renamed).toMatchObject({ status: "renamed", previousPath: old });
+        expect(await changeGitReviewFileStage(review, renamed.id, "unstage")).toEqual({
+          state: "unavailable",
+          code: "name-in-use",
+          message: `Nothing was unstaged. \u201c${old}\u201d cannot go back while \u201c${other}\u201d is staged. Unstage that first.`,
+        });
+        expect(await git(cwd, "ls-files", "--stage")).toBe(index);
+      }
+    }
+    // As the words say: with the other one unstaged, it works.
+    for (const path of ["file.txt/other.txt", "renamed.txt", "folder", "moved.txt"]) {
+      const review = await uncommitted(cwd);
+      const file = review.files.find((entry) => entry.path === path)!;
+      expect(await changeGitReviewFileStage(review, file.id, "unstage")).toEqual({
+        state: "applied",
+      });
+    }
+    expect(await git(cwd, "diff", "--cached")).toBe("");
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("unstaging a file leaves the staged deletions of the folder it replaced", async () => {
+  const cwd = await repository();
+  try {
+    await mkdir(join(cwd, "folder"));
+    await writeFile(join(cwd, "folder", "inside.txt"), "inside\n");
+    await git(cwd, "add", "--", "folder");
+    await git(cwd, "commit", "-m", "folder");
+    await git(cwd, "rm", "-r", "--quiet", "--", "folder");
+    await writeFile(join(cwd, "folder"), "something else\n");
+    await git(cwd, "add", "--", "folder");
+    for (const kind of ["uncommitted", "staged"] as const) {
+      await git(cwd, "add", "--", "folder");
+      const review = await uncommitted(cwd, kind);
+      const file = review.files.find((entry) => entry.path === "folder")!;
+      expect(await changeGitReviewFileStage(review, file.id, "unstage")).toEqual({
+        state: "applied",
+      });
+      expect(await git(cwd, "diff", "--cached", "--name-status")).toBe("D\tfolder/inside.txt\n");
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 test("stages unstaged edits on top of a staged rename", async () => {
   const cwd = await repository();
   await git(cwd, "mv", "--", "file.txt", "renamed.txt");
