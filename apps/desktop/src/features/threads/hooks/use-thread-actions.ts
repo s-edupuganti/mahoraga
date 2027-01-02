@@ -36,7 +36,8 @@ interface UseThreadActionsParams {
 
 /** Where a thread menu is open: a sidebar row's right-click menu, or the thread header. */
 type OpenThreadMenu =
-  { readonly surface: "sidebar"; readonly sessionId: string } | { readonly surface: "header" };
+  | { readonly surface: "sidebar"; readonly sessionId: string }
+  | { readonly surface: "header"; readonly sessionId: string };
 
 export interface ThreadMenuState {
   readonly platform: NodeJS.Platform;
@@ -47,7 +48,9 @@ export interface ThreadMenuState {
   readonly menuWrapRef: RefObject<HTMLDivElement | null>;
   readonly renamePanelRef: RefObject<HTMLFormElement | null>;
   readonly openSidebarMenu: (sessionId: string) => void;
-  readonly toggleHeaderMenu: () => void;
+  readonly toggleHeaderMenu: (sessionId: string) => void;
+  readonly closeHeaderMenu: (keepSessionId?: string) => void;
+  readonly consumeRenameInitialSelect: () => boolean;
   readonly submitRename: (subject: ThreadActionSubject) => void;
   readonly cancelRename: () => void;
   /**
@@ -72,6 +75,7 @@ export function useThreadActions({
   const [openMenu, setOpenMenu] = useState<OpenThreadMenu | null>(null);
   const [renameSessionId, setRenameSessionId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const renameNeedsSelectRef = useRef(false);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
   const renamePanelRef = useRef<HTMLFormElement | null>(null);
 
@@ -82,12 +86,16 @@ export function useThreadActions({
       if (!menuWrapRef.current?.contains(target) && !renamePanelRef.current?.contains(target)) {
         setOpenMenu(null);
         setRenameSessionId(null);
+        setRenameDraft("");
+        renameNeedsSelectRef.current = false;
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.isComposing) {
         setOpenMenu(null);
         setRenameSessionId(null);
+        setRenameDraft("");
+        renameNeedsSelectRef.current = false;
       }
     };
     window.addEventListener("mousedown", handlePointerDown);
@@ -126,6 +134,7 @@ export function useThreadActions({
     startRename: (subject) => {
       // The rename field lives in the sidebar row, so show the sidebar first.
       if (sidebarCollapsed) mutate((desktopApi) => desktopApi.setSidebarCollapsed(false));
+      renameNeedsSelectRef.current = true;
       setRenameSessionId(subject.session.id);
       setRenameDraft(subject.session.title);
     },
@@ -167,22 +176,45 @@ export function useThreadActions({
     renamePanelRef,
     openSidebarMenu: (sessionId) => {
       setRenameSessionId(null);
+      setRenameDraft("");
+      renameNeedsSelectRef.current = false;
       setOpenMenu({ surface: "sidebar", sessionId });
     },
-    toggleHeaderMenu: () => {
+    toggleHeaderMenu: (sessionId) => {
       setRenameSessionId(null);
-      setOpenMenu((current) => (current?.surface === "header" ? null : { surface: "header" }));
+      setRenameDraft("");
+      renameNeedsSelectRef.current = false;
+      setOpenMenu((current) =>
+        current?.surface === "header" && current.sessionId === sessionId
+          ? null
+          : { surface: "header", sessionId },
+      );
+    },
+    closeHeaderMenu: (keepSessionId) => {
+      setOpenMenu((current) =>
+        current?.surface === "header" &&
+        (keepSessionId === undefined || current.sessionId !== keepSessionId)
+          ? null
+          : current,
+      );
+    },
+    consumeRenameInitialSelect: () => {
+      const shouldSelect = renameNeedsSelectRef.current;
+      renameNeedsSelectRef.current = false;
+      return shouldSelect;
     },
     submitRename: (subject) => {
       const nextTitle = renameDraft.trim();
       setRenameSessionId(null);
       setRenameDraft("");
+      renameNeedsSelectRef.current = false;
       if (!nextTitle || nextTitle === subject.session.title) return;
       mutate((desktopApi) => desktopApi.renameSession(targetFor(subject), nextTitle));
     },
     cancelRename: () => {
       setRenameSessionId(null);
       setRenameDraft("");
+      renameNeedsSelectRef.current = false;
     },
     actionsFor: (subject) =>
       buildThreadActions(subject, handlers).map((action) => ({

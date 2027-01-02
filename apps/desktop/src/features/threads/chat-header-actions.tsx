@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import { effectivePermissionLevel, type SessionRecord } from "../../../contracts/desktop-state";
 import type { TimelineTranscriptItem } from "../../../contracts/timeline-types";
 import { RunningLabel } from "../conversation/running-label";
@@ -32,6 +32,14 @@ export function ChatHeaderActions({
 }: ChatHeaderActionsProps) {
   const counts = countSurfaces(timeline);
   const steps = (["shell", "screen"] as const).filter((surface) => counts[surface] > 0);
+  const menuOpen =
+    threadMenu.openMenu?.surface === "header" && threadMenu.openMenu.sessionId === session.id;
+  const closeHeaderMenuRef = useRef(threadMenu.closeHeaderMenu);
+  closeHeaderMenuRef.current = threadMenu.closeHeaderMenu;
+  useEffect(() => {
+    closeHeaderMenuRef.current(session.id);
+  }, [session.id]);
+  useEffect(() => () => closeHeaderMenuRef.current(), []);
   return (
     <>
       {steps.length > 0 ? (
@@ -56,22 +64,19 @@ export function ChatHeaderActions({
           formatRelativeTime(session.updatedAt)
         )}
       </div>
-      <div
-        className="chat-header__menu-wrap"
-        ref={threadMenu.openMenu?.surface === "header" ? threadMenu.menuWrapRef : undefined}
-      >
+      <div className="chat-header__menu-wrap" ref={menuOpen ? threadMenu.menuWrapRef : undefined}>
         <button
           aria-haspopup="menu"
-          aria-expanded={threadMenu.openMenu?.surface === "header"}
+          aria-expanded={menuOpen}
           aria-label="Thread actions"
           className="icon-button"
           data-testid="thread-header-menu"
           type="button"
-          onClick={threadMenu.toggleHeaderMenu}
+          onClick={() => threadMenu.toggleHeaderMenu(session.id)}
         >
           …
         </button>
-        {threadMenu.openMenu?.surface === "header" && actions ? (
+        {menuOpen && actions ? (
           <ThreadActionsMenu actions={actions} className="chat-header__menu" />
         ) : null}
       </div>
