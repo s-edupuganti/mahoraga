@@ -609,6 +609,19 @@ export function Sidebar(props: SidebarProps) {
               }}
             >
               <div className="workspace-list" data-testid="workspace-list">
+                {pinnedThreads.length > 0 ? (
+                  <PinnedThreadsSection
+                    pinnedThreads={pinnedThreads}
+                    sortableIds={pinnedSortableIds}
+                    sortableIdForThread={pinnedSortableId}
+                    selectedWorkspace={selectedWorkspace}
+                    selectedSession={selectedSession}
+                    threadMenu={threadMenu}
+                    onArchiveSession={onArchiveSession}
+                    onSelectSession={onSelectSession}
+                    onSetSessionPinned={onSetSessionPinned}
+                  />
+                ) : null}
                 <SortableContext items={rootGroupIds} strategy={verticalListSortingStrategy}>
                   {rootGroups.map((group) => (
                     <SortableWorkspaceFolder
@@ -680,19 +693,6 @@ export function Sidebar(props: SidebarProps) {
                     />
                   </section>
                 ))}
-                {pinnedThreads.length > 0 ? (
-                  <PinnedThreadsSection
-                    pinnedThreads={pinnedThreads}
-                    sortableIds={pinnedSortableIds}
-                    sortableIdForThread={pinnedSortableId}
-                    selectedWorkspace={selectedWorkspace}
-                    selectedSession={selectedSession}
-                    threadMenu={threadMenu}
-                    onArchiveSession={onArchiveSession}
-                    onSelectSession={onSelectSession}
-                    onSetSessionPinned={onSetSessionPinned}
-                  />
-                ) : null}
                 {threadGrouping === "time"
                   ? threadSidebarModel.recencySections.map((section) => (
                       <RecencyThreadSectionView
@@ -1008,7 +1008,7 @@ function WorkspaceFolderContent(
               wsMenu.setWorkspaceRenameDraft(event.target.value);
             }}
             onKeyDown={(event) => {
-              if (event.key === "Escape") {
+              if (event.key === "Escape" && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 wsMenu.cancelRename();
               }
@@ -1813,46 +1813,7 @@ const ThreadSessionRow = forwardRef<HTMLDivElement, ThreadSessionRowProps>(
           </span>
         </div>
         {threadMenu?.renameSessionId === thread.session.id ? (
-          <form
-            className="workspace-rename session-rename"
-            ref={threadMenu.renamePanelRef}
-            onSubmit={(event) => {
-              event.preventDefault();
-              threadMenu.submitRename(thread);
-            }}
-          >
-            <input
-              aria-label={`Rename thread ${thread.session.title}`}
-              className="workspace-rename__input"
-              // Mounts when a rename starts, including after the sidebar or a
-              // collapsed group opens to reveal the row.
-              autoFocus
-              onFocus={(event) => event.currentTarget.select()}
-              value={threadMenu.renameDraft}
-              onChange={(event) => threadMenu.setRenameDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  threadMenu.cancelRename();
-                }
-              }}
-            />
-            <div className="workspace-rename__actions">
-              <button
-                className="workspace-rename__button"
-                type="button"
-                onClick={threadMenu.cancelRename}
-              >
-                Cancel
-              </button>
-              <button
-                className="workspace-rename__button workspace-rename__button--primary"
-                type="submit"
-              >
-                Save
-              </button>
-            </div>
-          </form>
+          <ThreadRenameForm key={threadKey} thread={thread} threadMenu={threadMenu} />
         ) : null}
         {tree && !overlay && childrenOpen && children.length > 0 ? (
           <div
@@ -1880,3 +1841,69 @@ const ThreadSessionRow = forwardRef<HTMLDivElement, ThreadSessionRowProps>(
     );
   },
 );
+
+function ThreadRenameForm({
+  thread,
+  threadMenu,
+}: {
+  readonly thread: ThreadListEntry;
+  readonly threadMenu: ThreadMenuState;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const didSelectInitialRef = useRef(false);
+  const consumeInitialSelectRef = useRef(threadMenu.consumeRenameInitialSelect);
+  consumeInitialSelectRef.current = threadMenu.consumeRenameInitialSelect;
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    if (didSelectInitialRef.current || consumeInitialSelectRef.current()) {
+      didSelectInitialRef.current = true;
+      input.select();
+    } else {
+      const end = input.value.length;
+      input.setSelectionRange(end, end);
+    }
+  }, []);
+
+  return (
+    <form
+      className="workspace-rename session-rename"
+      ref={threadMenu.renamePanelRef}
+      onSubmit={(event) => {
+        event.preventDefault();
+        threadMenu.submitRename(thread);
+      }}
+    >
+      <input
+        ref={inputRef}
+        aria-label={`Rename thread ${thread.session.title}`}
+        className="workspace-rename__input"
+        value={threadMenu.renameDraft}
+        onChange={(event) => threadMenu.setRenameDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            threadMenu.cancelRename();
+          }
+        }}
+      />
+      <div className="workspace-rename__actions">
+        <button
+          className="workspace-rename__button"
+          type="button"
+          onClick={threadMenu.cancelRename}
+        >
+          Cancel
+        </button>
+        <button
+          className="workspace-rename__button workspace-rename__button--primary"
+          type="submit"
+        >
+          Save
+        </button>
+      </div>
+    </form>
+  );
+}
