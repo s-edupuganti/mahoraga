@@ -81,6 +81,8 @@ const { platform } = process;
 const pretendToBe = (name: NodeJS.Platform) =>
   Object.defineProperty(process, "platform", { value: name });
 test.afterEach(() => pretendToBe(platform));
+/** For what can only be seen where folders are removed. */
+const skipOnWindows = () => test.skip(platform === "win32", "folders stay on Windows");
 
 /** Changes what the helper reads about some paths. */
 const pretendStats = (edit: (at: string, stats: fs.BigIntStats) => void) =>
@@ -104,7 +106,15 @@ const takesItsPlace = (path: string) => {
 };
 const read = (...parts: string[]) => readFileSync(join(...parts), "utf8");
 
+test("on Windows every folder stays", () => {
+  const path = makeFull();
+  pretendToBe("win32");
+  expect(removeFolder(path)).toBe("folders stay on Windows");
+  expect(read(path, "file")).toBe("x");
+});
+
 test("a folder is removed with all in it, but not what its links lead to", () => {
+  skipOnWindows();
   const path = makeFull();
   mkdirSync(join(path, "deep/er"), { recursive: true });
   writeFileSync(join(path, "deep/er/file"), "x");
@@ -118,6 +128,7 @@ test("a folder is removed with all in it, but not what its links lead to", () =>
 });
 
 test.describe("a folder stays", () => {
+  skipOnWindows();
   /** What happens to a folder, and why it then stays. `kept` is what must be left. */
   type Case = (path: string) => { why: string; kept?: string } | Promise<{ why: string }>;
   const cases: Record<string, Case> = {
@@ -397,6 +408,7 @@ const SPECS = {
 };
 
 test("in Playwright, only the folder of the test that failed is left", async () => {
+  skipOnWindows();
   expect(await playwright(SPECS).ended).toBe(1);
   expect(left()).toEqual(["failed"]);
 });
@@ -407,6 +419,7 @@ test("in Playwright, all folders are left when someone wants to look at them", a
 });
 
 test("in Playwright, the folders of tests that took no time go too", async () => {
+  skipOnWindows();
   const body = `for (let i = 0; i < 15; i += 1) test("fast " + i, () => { temporaryFolder("fast-"); });`;
   expect(await playwright({ a: body }).ended).toBe(0);
   expect(left()).toEqual([]);
@@ -485,6 +498,7 @@ async function nodeTest(body: string, env: NodeJS.ProcessEnv = {}) {
 }
 
 test("in node --test, the folders go when the whole file passed", async () => {
+  skipOnWindows();
   const good = `test("a", () => { temporaryFolder("first-"); }); test("b", () => { temporaryFolder("second-"); });`;
   const bad = `${good} test("c", () => { throw new Error("no"); });`;
   expect(await nodeTest(good)).toEqual({ folders: [], passed: 2, failed: 0 });

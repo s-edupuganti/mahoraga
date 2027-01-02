@@ -76,8 +76,11 @@ function refuseMounts() {
  * Something else can take the place of the folder after any look at it. So this goes into the folder
  * first, and looks at where it is. From there on, names without a path lead into that folder alone,
  * whatever is in its old place by then. That place is only ever cleared of an empty folder.
+ *
+ * On Windows everything stays, because none of this was ever run there.
  */
 export function removeFolder(path) {
+  if (process.platform === "win32") return "folders stay on Windows";
   return (
     notOurs(path) ??
     failure(() => {
