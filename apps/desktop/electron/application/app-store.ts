@@ -3073,6 +3073,8 @@ export class DesktopAppStore {
       await this.driver.getTranscript(sessionRef),
       extensionToolLabels(this.runtimeByWorkspace.get(sessionRef.workspaceId)),
     );
+    // Somebody else was faster, and what is shown can be newer than this by now.
+    if (this.sessionState.loadedTranscriptKeys.has(key)) return;
     this.sessionState.loadedTranscriptKeys.add(key);
     this.sessionState.transcriptCache.set(key, transcript);
     await this.recordSelectedTranscriptFileStat(sessionRef);
@@ -3890,6 +3892,7 @@ export class DesktopAppStore {
         this.sessionState.runningSinceBySession,
         this.sessionState.lastViewedAtBySession,
       );
+      if (status === "running") this.conversationOwner.noteRunning(event.sessionRef);
       if (event.type === "toolFinished") {
         await this.orchestrationOwner.handleOrchestrationThreadToolResult(event);
       }

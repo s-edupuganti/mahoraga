@@ -307,6 +307,11 @@ interface ManagedSessionRecord {
   eventsWaiting: number;
   /** What the thread did by the newest news that was told (see asTold). */
   told: Pick<ManagedSessionRecord, "status" | "runningRunId"> | undefined;
+  /** Counts the changes to what waits (see setWaiting). */
+  waitingChanges: number;
+  /** What was told to wait by the newest news of that, and after how many changes. */
+  toldWaiting:
+    { readonly changes: number; readonly messages: SessionSnapshot["queuedMessages"] } | undefined;
   unsubscribeAgent: (() => void) | undefined;
   pendingHostUiRequests: Map<
     string,
@@ -1051,13 +1056,7 @@ export class SessionSupervisor {
   async openSession(sessionRef: SessionRef): Promise<SessionSnapshot> {
     const record = await this.ensureRecord(sessionRef);
     await this.touchWorkspace(record.workspace.workspaceId);
-    const snapshot = buildSnapshot(record);
-    await this.emit(record, {
-      type: "sessionOpened",
-      sessionRef: record.ref,
-      timestamp: nowIso(),
-      snapshot,
-    });
+    // No news: whoever listens by now began while it was opening, and was told then what it does.
     return buildSnapshot(asTold(record));
   }
 
@@ -1200,6 +1199,7 @@ export class SessionSupervisor {
   /** Every change to what waits goes through here, so that it is kept beside the thread. */
   private setWaiting(record: ManagedSessionRecord, waiting: readonly SessionQueuedMessage[]): void {
     record.queuedMessages = waiting;
+    record.waitingChanges += 1;
     this.keepOrTell(record);
   }
 
@@ -2410,6 +2410,8 @@ export class SessionSupervisor {
       eventQueue: Promise.resolve(),
       eventsWaiting: 0,
       told: undefined,
+      waitingChanges: 0,
+      toldWaiting: undefined,
       unsubscribeAgent: undefined,
       pendingHostUiRequests: new Map(),
       extensionUiState: createEmptyExtensionUiState(),
@@ -3300,6 +3302,7 @@ export class SessionSupervisor {
       return;
     }
 
+    const { waitingChanges } = record;
     record.eventsWaiting += 1;
     record.eventQueue = chainRecoveringEventQueue(
       record.eventQueue,
@@ -3309,7 +3312,7 @@ export class SessionSupervisor {
             await this.tryPersistSnapshot(record);
           }
           for (const event of events) {
-            await this.deliver(record, event);
+            await this.deliver(record, event, waitingChanges);
           }
         } finally {
           record.eventsWaiting -= 1;
@@ -3749,10 +3752,24 @@ export class SessionSupervisor {
     }
   }
 
-  private async deliver(record: ManagedSessionRecord, event: SessionDriverEvent): Promise<void> {
+  /** News that had to wait can be older than what was told of the waiting messages meanwhile. */
+  private async deliver(
+    record: ManagedSessionRecord,
+    news: SessionDriverEvent,
+    waitingChanges = record.waitingChanges,
+  ): Promise<void> {
+    let event = news;
     if ("snapshot" in event) {
       const { status, runningRunId } = event.snapshot;
       record.told = { status, runningRunId };
+      const { queuedMessages: messages, ...snapshot } = event.snapshot;
+      const { toldWaiting } = record;
+      if (toldWaiting && waitingChanges < toldWaiting.changes) {
+        const now = toldWaiting.messages && { queuedMessages: toldWaiting.messages };
+        event = { ...event, snapshot: { ...snapshot, ...now } };
+      } else {
+        record.toldWaiting = { changes: waitingChanges, messages };
+      }
     }
     for (const listener of [...record.listeners]) {
       try {
