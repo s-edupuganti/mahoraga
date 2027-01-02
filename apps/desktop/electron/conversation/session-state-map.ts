@@ -65,6 +65,8 @@ export class SessionStateMap {
   readonly composerDraftsBySession = new Map<string, string>();
   /** What was sent from a box and is not known yet to be in its thread. */
   readonly messagesOnTheirWay = new Set<MessageOnItsWay>();
+  /** The rows of messages that are shown already, and that their threads may not have yet. */
+  readonly rowsOnTheirWay = new Set<string>();
   readonly boxChangesBySession = new Map<string, readonly BoxChange[]>();
   readonly composerAttachmentsBySession = new Map<string, ComposerAttachment[]>();
   readonly queuedComposerMessagesBySession = new Map<string, QueuedComposerMessage[]>();

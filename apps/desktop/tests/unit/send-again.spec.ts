@@ -31,7 +31,7 @@ function thread(
     readonly opening?: (of: { readonly goOn: () => void }) => void;
     readonly switching?: (of: { readonly goOn: () => void }) => void;
     readonly unarchiving?: (of: { readonly goOn: () => void }) => void | Promise<void>;
-    readonly sending?: () => void;
+    readonly sending?: (of: { readonly goOn: () => void }) => void;
     /** An extension went to another branch, and only the driver knows. */
     readonly elsewhere?: boolean;
     readonly archived?: boolean;
@@ -49,6 +49,11 @@ function thread(
     transcripts.set(key, [...transcripts.get(key)!, message("B"), row("failure:b")]);
     last = "failure:b";
   };
+  // Another program did, so the driver shows the thread anew, and the row on its way stays.
+  const goOnElsewhere = () => {
+    const onItsWay = transcripts.get(key)!.slice(-1);
+    transcripts.set(key, [message("A"), row("failure:a"), message("B"), ...onItsWay]);
+  };
   const owner = createConversationOwner({
     initialize: async () => undefined,
     conversationState: {
@@ -57,6 +62,7 @@ function thread(
       composerDraftsBySession: new Map(),
       loadedTranscriptKeys: new Set([key]),
       messagesOnTheirWay: new Set(),
+      rowsOnTheirWay: new Set(),
       sessionConfigBySession: new Map([[key, { provider: "other", modelId: "one" }]]),
       sessionErrorsBySession: new Map(),
       transcriptCache: transcripts,
@@ -70,7 +76,7 @@ function thread(
       unarchiveSession: async () => on.unarchiving?.({ goOn }),
       sendUserMessage: async (_ref: unknown, input: SessionMessageInput) => {
         sent.push(input);
-        on.sending?.();
+        on.sending?.({ goOn: goOnElsewhere });
       },
     },
     sessionFromState: () => ({
@@ -86,6 +92,7 @@ function thread(
     },
     applyLocalSessionUpdate: () => undefined,
     isSelectedSession: () => true,
+    newsShown: async () => undefined,
     recordUserMessageRecency: () => true,
     publishSelectedTranscriptFor: () => undefined,
     schedulePersistUiState: () => undefined,
@@ -176,4 +183,16 @@ test("when it cannot be sent, its rows are back", async () => {
   await of.press();
   expect(of.errors).toEqual(["no room"]);
   expect(of.rows()).toEqual(["A", "failure:a"]);
+});
+
+test("when the thread was shown anew before that, its rows are there once", async () => {
+  const of = thread({
+    sending: ({ goOn }) => {
+      goOn();
+      throw new Error("no longer the last");
+    },
+  });
+  await of.press();
+  expect(of.errors).toEqual(["no longer the last"]);
+  expect(of.rows()).toEqual(["A", "failure:a", "B"]);
 });

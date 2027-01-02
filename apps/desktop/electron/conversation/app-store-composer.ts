@@ -56,6 +56,7 @@ type ConversationMutableState = Pick<
   | "composerDraftsBySession"
   | "loadedTranscriptKeys"
   | "messagesOnTheirWay"
+  | "rowsOnTheirWay"
   | "boxChangesBySession"
   | "sessionCommandsBySession"
   | "sessionConfigBySession"
@@ -140,6 +141,8 @@ interface ConversationOwnerHost {
   ): void;
   getQueuedComposerEditState(sessionRef: SessionRef): QueuedComposerEditState | undefined;
   reloadTranscriptFromDriver(sessionRef: SessionRef): Promise<void>;
+  /** Ends once all that a thread has told so far is shown. */
+  newsShown(sessionRef: SessionRef): Promise<void>;
   publishSelectedTranscriptFor(sessionRef: SessionRef): void;
   clearPendingAutoTitle(sessionRef: SessionRef): void;
 }
@@ -935,6 +938,8 @@ async function resendWithModel(
     await store.ensureSessionReady(sessionRef);
     // An extension can have gone to another branch, which only the driver knows.
     const canSend = await store.driver.canSendAgain(sessionRef, failure);
+    // To tell, it can have opened the thread again with what another program added.
+    await store.newsShown(sessionRef);
     if (!canSend || !unansweredMessage(rows(), failure)) throw new Error(NOT_LAST);
     const config = store.conversationState.sessionConfigBySession.get(key);
     if (config?.provider !== provider || config.modelId !== modelId) {
@@ -1046,7 +1051,7 @@ async function deliverBackgroundInstruction(
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
   store.conversationState.sessionErrorsBySession.delete(key);
   try {
-    await store.driver.sendUserMessage(sessionRef, {
+    await sendShown(store, sessionRef, optimisticMessageId, {
       text: instruction,
       attachments: [],
     });
@@ -1068,6 +1073,23 @@ async function deliverBackgroundInstruction(
     throw error;
   }
   return optimisticMessageId;
+}
+
+/** Sends a message whose row is shown already. It stays if the thread is shown anew meanwhile. */
+async function sendShown(
+  store: ComposerStore,
+  sessionRef: SessionRef,
+  row: string,
+  message: Parameters<ConversationDriver["sendUserMessage"]>[1],
+): Promise<void> {
+  const { rowsOnTheirWay } = store.conversationState;
+  rowsOnTheirWay.add(row);
+  try {
+    await store.driver.sendUserMessage(sessionRef, message);
+  } finally {
+    const forget = () => rowsOnTheirWay.delete(row);
+    store.newsShown(sessionRef).then(forget, forget);
+  }
 }
 
 async function sendMessageToSession(
@@ -1117,7 +1139,7 @@ async function sendMessageToSession(
     const { keepDraft, onItsWay } = options;
     // Saved before the model has the message, so that it never comes back into the box.
     if (!keepDraft && !onItsWay) await saveAttachments(store, key);
-    await store.driver.sendUserMessage(sessionRef, {
+    await sendShown(store, sessionRef, optimisticMessageId, {
       text,
       attachments: toSessionAttachments(attachments),
       ...(again === undefined ? {} : { again }),
@@ -1133,11 +1155,14 @@ async function sendMessageToSession(
   } catch (error) {
     if (!isMessageSent(error)) {
       const transcript = store.conversationState.transcriptCache.get(key) ?? [];
+      // They are there already if the thread was shown anew meanwhile.
+      const isBack = again !== undefined && transcript.some(({ id }) => id === again);
       store.conversationState.transcriptCache.set(
         key,
-        transcript.flatMap((message) =>
-          message.id === optimisticMessageId ? rows.slice(kept) : [message],
-        ),
+        transcript.flatMap((message) => {
+          if (message.id !== optimisticMessageId) return [message];
+          return isBack ? [] : rows.slice(kept);
+        }),
       );
       store.publishSelectedTranscriptFor(sessionRef);
     }
