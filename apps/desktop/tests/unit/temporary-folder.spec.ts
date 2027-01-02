@@ -445,8 +445,8 @@ test("in Playwright, the folders of tests that took no time go too", async () =>
   expect(left()).toEqual([]);
 });
 
-test("a run that is killed leaves the folder it was using", async () => {
-  test.setTimeout(120_000);
+/** Runs a test that passes and then one that hangs, and ends it there. */
+async function cutOff(hangs: string, end: (child: ChildProcess) => void) {
   // The worker connects here. The system closes that when the worker ends, however it ends, so
   // nothing has to be asked about a process.
   const server = createServer();
@@ -454,8 +454,9 @@ test("a run that is killed leaves the folder it was using", async () => {
   await once(server, "listening");
   const { child } = playwright(
     {
-      a: `test("hangs", async () => {
-            temporaryFolder("cut-");
+      a: `test("passes", () => { temporaryFolder("passed-"); });
+          test("hangs", async () => {
+            ${hangs}
             connect(Number(process.env.PORT), "127.0.0.1").on("close", () => process.exit(1));
             await new Promise(() => undefined);
           });`,
@@ -466,14 +467,30 @@ test("a run that is killed leaves the folder it was using", async () => {
   try {
     [worker] = (await once(server, "connection")) as [Socket];
     const gone = once(worker.on("error", () => undefined).resume(), "close");
-    child.kill("SIGKILL");
+    end(child);
     await gone;
-    expect(left()).toEqual(["cut"]);
   } finally {
     // This ends the worker too, should it still be there.
     worker?.destroy();
     server.close();
   }
+}
+
+test("a run that is killed leaves its folders", async () => {
+  test.setTimeout(120_000);
+  await cutOff(`temporaryFolder("cut-");`, (child) => child.kill("SIGKILL"));
+  expect(left()).toEqual(["cut", "passed"]);
+});
+
+test("a run that is interrupted leaves its folders", async () => {
+  test.setTimeout(120_000);
+  test.skip(platform === "win32", "there is no such signal, and folders stay anyway");
+  // Like Ctrl+C in a terminal, which reaches all of its processes.
+  await cutOff("", ({ pid }) => process.kill(-pid!, "SIGINT"));
+  expect(left()).toEqual(["passed"]);
+  // And like a program that only ends the one it started.
+  await cutOff(`temporaryFolder("cut-");`, (child) => child.kill("SIGINT"));
+  expect(left()).toEqual(["cut", "passed", "passed"]);
 });
 
 test.describe("a process that ends in the middle leaves the folder", () => {
@@ -494,6 +511,15 @@ test.describe("a process that ends in the middle leaves the folder", () => {
   test("in a test of node --test", async () => {
     const body = `test("ends", () => { temporaryFolder("cut-"); process.exit(0); });`;
     expect((await nodeTest(body)).folders).toEqual(["cut"]);
+  });
+  test("in a file of node --test that is interrupted", async () => {
+    skipOnWindows();
+    const body = `test("passes", () => { temporaryFolder("passed-"); });
+      test("is interrupted", async () => {
+        process.kill(process.pid, "SIGINT");
+        await new Promise((done) => setTimeout(done, 20_000));
+      });`;
+    expect((await nodeTest(body)).folders).toEqual(["passed"]);
   });
 });
 

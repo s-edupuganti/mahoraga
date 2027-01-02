@@ -14,8 +14,9 @@ function isTestRunning(): boolean {
 
 /**
  * Makes a temporary folder for the running test. It goes again at the end of the worker if the test
- * has passed, so a test can use it across restarts and hooks. A failed test keeps its folder, also one
- * that was meant to fail, and so does a skipped one and a run that is killed. `PI_APP_TEST_KEEP_FOLDERS=1` keeps all.
+ * has passed, so a test can use it across restarts and hooks. A failed test keeps its folder, also
+ * one that was meant to fail, and so does a skipped one. A worker that is interrupted or killed in a
+ * test keeps all of them. `PI_APP_TEST_KEEP_FOLDERS=1` keeps all.
  *
  * Not for a folder made in `beforeAll`: it would count as the first test's alone, and a later one
  * that fails could lose it. Make such a folder in the spec, where nothing removes it.
@@ -24,9 +25,15 @@ export function temporaryFolder(prefix: string): string {
   const info = test.info();
   if (!made) {
     made = [];
+    // After Ctrl+C the worker still ends in the usual way, and also when Playwright itself is killed.
+    // But Playwright talks to it between tests, and in the middle of one only to stop it. The signal
+    // itself can come too late to be seen.
+    let interrupted = false;
+    process.on("message", () => (interrupted ||= isTestRunning()));
+    process.once("disconnect", () => (interrupted = true));
     process.once("exit", () => {
       // A test or hook that was cut off here counts as passed until then, so all stay.
-      if (keepsFolders() || isTestRunning()) return;
+      if (keepsFolders() || interrupted || isTestRunning()) return;
       for (const { path, info } of made!)
         if (info.status === "passed" && info.expectedStatus === "passed") removeFolder(path);
     });
