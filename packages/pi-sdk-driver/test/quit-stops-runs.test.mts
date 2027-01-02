@@ -90,7 +90,11 @@ async function overlapping(t: TestContext, holds: Readonly<Record<string, Moment
       await at("input", text);
       return { action: "continue" };
     });
-    pi.on("before_agent_start", ({ prompt }) => at("turn", (prepared = prompt)));
+    pi.on("before_agent_start", async (event) => {
+      if (event.messageType !== "user") return;
+      prepared = event.prompt;
+      await at("turn", prepared);
+    });
     pi.on("agent_start", () => at("begin", prepared));
   });
   assert.equal(await thread.send("First"), "sent");
@@ -196,21 +200,25 @@ for (const [moment, held] of [
 for (const triggerTurn of [undefined, false])
   await test(`quitting does not say that all is saved while Pi still holds what an extension showed (${triggerTurn})`, async (t) => {
     const thread = await overlapping(t, { Second: "turn" });
-    void thread.fromBox();
+    const second = thread.fromBox();
     await thread.held.Second.arrived;
     thread.pi.sendMessage(
       { customType: "card", content: "A card", display: true },
       { triggerTurn },
     );
     await waits(thread);
+    thread.held.Second.release();
+    assert.equal(await second, "not sent");
   });
 
 await test("quitting does not say that all is saved when nobody keeps the message that Pi does not get", async (t) => {
   const thread = await overlapping(t, { Second: "turn" });
   // As an agent or a scheduled task sends it.
-  void thread.send("Second");
+  const second = thread.send("Second");
   await thread.held.Second.arrived;
   await waits(thread);
+  thread.held.Second.release();
+  assert.equal(await second, "not sent");
 });
 
 await test("a Stop while the app goes on waits for a turn that is being prepared", async (t) => {
