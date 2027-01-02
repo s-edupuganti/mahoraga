@@ -307,3 +307,35 @@ await test("a message that Pi could not save as a Stop came waits, and is not se
   assert.deepEqual(thread.asked.at(-1), ["First", "Second", "Third"]);
   assert.deepEqual(thread.left(), aside("A"));
 });
+
+await test("a Stop while a message that failed is on its way back holds it back as well", async (t) => {
+  const adding = pause(t);
+  const thread = await working(t, (pi) => {
+    pi.on("input", async ({ text }) => {
+      if (text === "B") await adding.here();
+      return undefined;
+    });
+  });
+  await thread.queue("A", { id: "a" });
+  const manager = thread.session().sessionManager;
+  const persist = manager._persist.bind(manager);
+  let added: Promise<void> | undefined;
+  manager._persist = (entry) => {
+    if (entry.type !== "message" || entry.message.role !== "user") return persist(entry);
+    manager._persist = persist;
+    // What comes back waits until this is done.
+    added = thread.queue("B", { id: "b" });
+    throw new Error("no room for the message");
+  };
+  thread.answer.release();
+  await adding.arrived;
+  await rest();
+  const stopped = thread.stop();
+  adding.release();
+  await Promise.all([added, stopped, thread.second]);
+  await rest();
+  // It was never told to go out by itself again, not even for a moment.
+  assert.deepEqual([...new Set(thread.returned.map(({ leftOver }) => leftOver))], ["notSent"]);
+  assert.deepEqual(thread.left(), aside("A", "B"));
+  assert.equal(thread.session().pendingMessageCount, 0);
+});

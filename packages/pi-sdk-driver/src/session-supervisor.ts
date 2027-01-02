@@ -1942,12 +1942,15 @@ export class SessionSupervisor {
     record: ManagedSessionRecord,
     message: SessionQueuedMessage,
   ): Promise<void> {
-    const returned = this.stoppedMessages.has(message)
-      ? leftOverFrom(message)
-      : { ...message, mode: "followUp" as const };
-    let waits = false;
+    // Until it is back in the list, a Stop finds it here.
+    if (![...record.leavingMessages, ...record.queuedMessages].includes(message))
+      record.leavingMessages = [...record.leavingMessages, message];
+    let returned: SessionQueuedMessage | undefined;
     await this.queueStep(record, async (session) => {
-      waits = true;
+      // Asked only now, as a Stop can come while this step waits for its turn.
+      returned = this.stoppedMessages.has(message)
+        ? leftOverFrom(message)
+        : { ...message, mode: "followUp" };
       record.queuedStartFailed = true;
       record.leavingMessages = record.leavingMessages.filter((other) => other !== message);
       this.setWaiting(record, [
@@ -1957,7 +1960,7 @@ export class SessionSupervisor {
       await this.fillPiQueue(record, session);
     });
     // The step is skipped when the session closed.
-    if (!waits) return;
+    if (!returned) return;
     // What pi told of its start is still on its way, and shows the queue without it.
     await record.eventQueue;
     record.updatedAt = nowIso();
