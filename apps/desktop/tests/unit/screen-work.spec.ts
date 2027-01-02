@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
@@ -23,6 +22,7 @@ import { createMahoragaExtension } from "../../electron/mahoraga/extension";
 import { screenGuide } from "../../electron/mahoraga/screen-guide";
 import { createBuiltInScreenExtension } from "../../electron/screen-driver/extension";
 import { calculation, display, keypad } from "../helpers/scripted-keypad";
+import { temporaryFolder } from "../helpers/temporary-folder";
 
 interface Asked {
   readonly tools: readonly string[];
@@ -87,7 +87,7 @@ async function startPi(options: {
 }) {
   const pi = await import("@earendil-works/pi-coding-agent");
   const { startSideSession } = await import("../../../../packages/pi-sdk-driver/dist/index.js");
-  const root = await mkdtemp(join(tmpdir(), "screen-work-"));
+  const root = temporaryFolder("screen-work-");
   const [cwd, agentDir] = [join(root, "project"), join(root, "agent")];
   await Promise.all([mkdir(cwd), mkdir(agentDir)]);
   const provider = (id: string, name: string, models: readonly object[], apiKey?: string) => ({
@@ -938,7 +938,7 @@ test("a Freefall step that Stop ends may have done something", async () => {
 });
 
 test("the screen model cannot save a picture to a file, where the chat's model could read it", async () => {
-  const path = join(await mkdtemp(join(tmpdir(), "screen-file-")), "screen.png");
+  const path = join(temporaryFolder("screen-file-"), "screen.png");
   const file = { screenshot_out_file: path };
   for (const step of [
     builtIn("get_desktop_state", file),

@@ -11,6 +11,7 @@ import {
   makeUserDataDir,
   type DesktopHarness,
 } from "../helpers/electron-app";
+import { sharedFolder } from "../helpers/temporary-folder";
 
 // Can the packaged app decode a picture of the screen? The adapter that needs it (observe.ts) is
 // not in use yet, and neither are the two checks in ./observation-decoder. So the spec brings
@@ -196,7 +197,7 @@ test.describe("decoding a picture of the screen in the package", () => {
       "tests/production/observation-decoder/worker.ts",
     ]);
 
-    userDataDir = await makeUserDataDir();
+    userDataDir = await makeUserDataDir(undefined, sharedFolder);
     harness = await launchPackagedDesktop(userDataDir, {
       testMode: "background",
       scrubProviderEnv: true,

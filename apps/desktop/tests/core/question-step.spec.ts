@@ -15,6 +15,7 @@ import {
   writeProjectExtension,
   type DesktopHarness,
 } from "../helpers/electron-app";
+import { sharedFolder } from "../helpers/temporary-folder";
 
 /** `/ask` opens all questions in ask.json at once, each with its step if it has one. */
 const askingExtension = String.raw`
@@ -111,8 +112,8 @@ const waitsBegun = () =>
   });
 
 test.beforeAll(async () => {
-  userDataDir = await makeUserDataDir();
-  workspace = await makeWorkspace("question-step");
+  userDataDir = await makeUserDataDir(undefined, sharedFolder);
+  workspace = await makeWorkspace("question-step", sharedFolder);
   await writeProjectExtension(workspace, "asking.ts", askingExtension);
   await launch();
   await createNamedThread(window, "Questions");

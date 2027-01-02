@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import {
   chmod,
   link,
-  mkdtemp,
   mkdir,
   readFile,
   readdir,
@@ -12,7 +11,6 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { TurnCaptureBoundary } from "@pi-gui/session-driver";
@@ -20,6 +18,7 @@ import {
   TurnCheckpointStore,
   type CheckpointCapture,
 } from "../../electron/workbench/checkpoint-store";
+import { temporaryFolder } from "../helpers/temporary-folder";
 
 async function git(cwd: string, args: string[], input?: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -35,7 +34,7 @@ async function git(cwd: string, args: string[], input?: string): Promise<Buffer>
 }
 
 async function fixture() {
-  const directory = await mkdtemp(join(tmpdir(), "pi-checkpoint-"));
+  const directory = temporaryFolder("pi-checkpoint-");
   const workspace = join(directory, "source");
   const userData = join(directory, "app-data");
   await mkdir(workspace);

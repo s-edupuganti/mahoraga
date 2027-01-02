@@ -213,8 +213,10 @@ export async function packFreefall(home: string, appPath: string) {
   await mkdir(folder);
   await rename(appPath, join(folder, "Freefall.app"));
   const image = join(home, "Freefall-macOS.dmg");
+  // Unlike `create`, this mounts nothing while it works, so a test that is killed leaves nothing
+  // mounted.
   await promisify(execFile)("/usr/bin/hdiutil", [
-    ...["create", "-quiet", "-volname", "Freefall", "-srcfolder", folder, image],
+    ...["makehybrid", "-quiet", "-hfs", "-hfs-volume-name", "Freefall", "-o", image, folder],
   ]);
   const bytes = await readFile(image);
   const sha256 = createHash("sha256").update(bytes).digest("hex");

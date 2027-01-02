@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import {
   chmod,
   mkdir,
-  mkdtemp,
   readFile,
   readdir,
   rename,
@@ -11,7 +10,6 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
@@ -22,6 +20,7 @@ import {
   readGitReviewFile,
   type GitReviewSnapshot,
 } from "../../electron/platform/files/git-review";
+import { temporaryFolder } from "../helpers/temporary-folder";
 
 const execute = promisify(execFile);
 async function git(cwd: string, ...args: string[]): Promise<string> {
@@ -30,7 +29,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 }
 
 async function repository(unborn = false): Promise<string> {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-gui-git-review-test-"));
+  const cwd = temporaryFolder("pi-gui-git-review-test-");
   await git(cwd, "init", "-b", "trunk");
   await git(cwd, "config", "user.email", "review@example.invalid");
   await git(cwd, "config", "user.name", "Review fixture");
@@ -323,7 +322,7 @@ test("makes binary, deleted, empty, conflict, and submodule coverage explicit", 
 
 test("renders symlink text without following its target and reports oversized content", async () => {
   const cwd = await repository();
-  const secret = join(await mkdtemp(join(tmpdir(), "pi-review-outside-")), "secret.txt");
+  const secret = join(temporaryFolder("pi-review-outside-"), "secret.txt");
   await writeFile(secret, "outside-content-must-not-be-read");
   await symlink(secret, join(cwd, "link"));
   await writeFile(join(cwd, "large.txt"), Buffer.alloc(8 * 1024 * 1024 + 1, 65));
@@ -342,7 +341,7 @@ test("reads captured trees from a separate bare repository", async () => {
   await writeFile(join(cwd, "file.txt"), "captured after\n");
   await git(cwd, "commit", "-am", "after");
   const afterTreeOid = (await git(cwd, "rev-parse", "HEAD^{tree}")).trim();
-  const directory = await mkdtemp(join(tmpdir(), "pi-review-capture-"));
+  const directory = temporaryFolder("pi-review-capture-");
   const bare = join(directory, "objects.git");
   await git(directory, "clone", "--bare", cwd, bare);
   const review = await createGitReview(bare, {
@@ -538,7 +537,7 @@ test("Uncommitted counts staged additions before the first commit", async () => 
 });
 
 test("a folder without Git says so in plain words, and git is not asked", async () => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-gui-git-review-test-"));
+  const cwd = temporaryFolder("pi-gui-git-review-test-");
   const said: string[] = [];
   const review = await createGitReview(cwd, { kind: "uncommitted" }, {}, (text) => said.push(text));
   expect(review).toEqual({

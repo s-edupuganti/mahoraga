@@ -1,5 +1,4 @@
-import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { toolRefId, type TaskWorkbenchTemplate } from "../../contracts/workbench";
@@ -9,6 +8,7 @@ import {
   writePersistedUiState,
 } from "../../electron/persistence/app-store-persistence";
 import { writeFileAtomicQueued } from "../../electron/persistence/atomic-file-write";
+import { temporaryFolder } from "../helpers/temporary-folder";
 
 function workbenchTemplate(): TaskWorkbenchTemplate {
   return {
@@ -34,7 +34,7 @@ function workbenchTemplate(): TaskWorkbenchTemplate {
 }
 
 test("concurrent v19 saves retain exactly one immutable copy of the original v17 bytes", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "workbench-migration-"));
+  const dir = temporaryFolder("workbench-migration-");
   const path = join(dir, "ui-state.json");
   const original =
     '\t{\r\n  "version" : 17,\r\n  "composerDraft" : "keep café",\r\n  "threadGrouping" : "workspace"\r\n}\r\n';
@@ -76,7 +76,7 @@ test("concurrent v19 saves retain exactly one immutable copy of the original v17
 });
 
 test("migrating recovered v17 state keeps its original bytes and the damaged primary", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "workbench-recovery-"));
+  const dir = temporaryFolder("workbench-recovery-");
   const path = join(dir, "ui-state.json");
   const good = '{ "version": 17, "composerDraft": "recovered draft" }\n\n';
   const damaged = "{damaged primary\n";
@@ -104,7 +104,7 @@ test("migrating recovered v17 state keeps its original bytes and the damaged pri
 });
 
 test("v18 layouts default to Uncommitted and retain their exact original bytes across v19 scope saves", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "workbench-scope-migration-"));
+  const dir = temporaryFolder("workbench-scope-migration-");
   const path = join(dir, "ui-state.json");
   const template = workbenchTemplate();
   const original = `${JSON.stringify(
@@ -181,7 +181,7 @@ test("v18 layouts default to Uncommitted and retain their exact original bytes a
 });
 
 test("a migration-copy collision rejects the save without changing existing files", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "workbench-backup-failure-"));
+  const dir = temporaryFolder("workbench-backup-failure-");
   const path = join(dir, "ui-state.json");
   const migrationPath = join(dir, "ui-state.pre-workbench-v17.existing.json");
   const original = '{ "version": 17, "composerDraft": "original draft" }\n';
@@ -267,7 +267,7 @@ const invalidLayouts: readonly { name: string; value: unknown }[] = [
 
 for (const { name, value } of invalidLayouts) {
   test(`drops a ${name} and keeps the rest of saved UI state`, async () => {
-    const dir = await mkdtemp(join(tmpdir(), "workbench-invalid-layout-"));
+    const dir = temporaryFolder("workbench-invalid-layout-");
     const path = join(dir, "ui-state.json");
     await writeFile(
       path,

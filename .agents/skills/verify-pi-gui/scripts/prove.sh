@@ -10,6 +10,8 @@ esac
 mkdir -p .artifacts/verify-pi-gui
 PI_GUI_PROOF_DIR=$(mktemp -d "$PWD/.artifacts/verify-pi-gui/run-XXXXXX")
 export PI_GUI_PROOF_DIR
+# The workspaces in the temporary folder are part of what this run leaves to look at.
+export PI_APP_TEST_KEEP_FOLDERS=1
 printf 'Evidence: %s\n' "$PI_GUI_PROOF_DIR"
 if [ "$spec" = conversation.spec.ts ] || [ "$spec" = maintenance.spec.ts ]; then
   if [ "${PI_APP_REAL_AUTH:-}" != 1 ] || [ -z "${PI_APP_REAL_AUTH_SOURCE_DIR:-}" ] || [ -z "${PI_GUI_PROVIDER:-}" ] || [ -z "${PI_GUI_MODEL:-}" ]; then

@@ -1,8 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
 import { _electron as electron, type ElectronApplication } from "playwright";
@@ -15,6 +14,7 @@ import type {
   SessionRecord,
   WorkspaceRecord,
 } from "../../contracts/desktop-state";
+import { temporaryFolder } from "./temporary-folder";
 import { resolvePackagedAppExecutable } from "./packaged-app";
 import { TINY_PNG_BASE64 } from "./native-input";
 import { redact } from "../../electron/platform/run-log";
@@ -639,8 +639,12 @@ function isMissingPathError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }
 
-export async function makeUserDataDir(prefix = "pi-gui-user-data-"): Promise<string> {
-  return mkdtemp(join(tmpdir(), prefix));
+/** For one that is made in `beforeAll`, `make` has to be `sharedFolder`. */
+export async function makeUserDataDir(
+  prefix = "pi-gui-user-data-",
+  make = temporaryFolder,
+): Promise<string> {
+  return make(prefix);
 }
 
 export async function seedAgentDir(
@@ -1120,8 +1124,9 @@ async function withAgentDirEnv<T>(agentDir: string, action: () => Promise<T>): P
   }
 }
 
-export async function makeWorkspace(name: string): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "pi-gui-workspace-"));
+/** For one that is made in `beforeAll`, `make` has to be `sharedFolder`. */
+export async function makeWorkspace(name: string, make = temporaryFolder): Promise<string> {
+  const root = make("pi-gui-workspace-");
   const workspacePath = join(root, name);
   await mkdir(workspacePath, { recursive: true });
   await writeFile(join(workspacePath, "README.md"), `# ${name}\n`, "utf8");
