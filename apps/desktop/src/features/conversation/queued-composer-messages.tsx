@@ -72,8 +72,12 @@ export function QueuedComposerMessages({
             <div className="queued-composer-message__actions">
               {/* The one that is being changed is in the box, which can send it as a steer too. */}
               {message.mode !== "steer" && message.id !== editingQueuedMessageId ? (
-                <button type="button" onClick={() => onSteerMessage(message.id)}>
-                  {message.leftOver ? t("queued.send") : "Steer"}
+                <button
+                  title={message.leftOver ? undefined : t("queued.sendNowHint")}
+                  type="button"
+                  onClick={() => onSteerMessage(message.id)}
+                >
+                  {message.leftOver ? t("queued.send") : t("queued.sendNow")}
                 </button>
               ) : null}
               {/* Annotations cannot be reattached, and an origin header must stay intact. */}

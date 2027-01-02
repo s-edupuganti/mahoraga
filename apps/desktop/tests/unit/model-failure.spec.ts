@@ -26,7 +26,7 @@ test("the notification and the thread have the same words, and Chinese has all o
     expect(en[`modelFailure.${reason}`]).toBe(MODEL_FAILURE_WORDS[reason]);
     expect(zhCN[`modelFailure.${reason}`], reason).toBeTruthy();
   }
-  for (const word of ["retrying", "stepsDone", "writeAgain", "openProviders", "details"] as const)
+  for (const word of ["retrying", "stepsDone", "sendAgain", "openProviders", "details"] as const)
     expect(zhCN[`modelFailure.${word}`], word).toBeTruthy();
 });
 

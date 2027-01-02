@@ -17,6 +17,29 @@ import { NEW_THREAD_PLACEHOLDER_TITLE } from "../conversation/thread-title-const
 
 /* ── Public methods ─────────────────────────────────────── */
 
+/**
+ * Picks the next unused numbered title for a forked thread, Finder-style (`Title (2)`, then `(3)`).
+ * Returns `undefined` for an unnamed thread or one still carrying the placeholder title.
+ */
+export function nextForkTitle(
+  sourceTitle: string,
+  existingTitles: readonly string[],
+): string | undefined {
+  const trimmed = sourceTitle.trim();
+  if (!trimmed || trimmed === NEW_THREAD_PLACEHOLDER_TITLE) {
+    return undefined;
+  }
+  const numbered = /^(.*?)\s+\(([2-9]|[1-9]\d{1,2})\)$/.exec(trimmed);
+  const base = numbered?.[1]?.trim() ? numbered[1].trim() : trimmed;
+  const taken = new Set(existingTitles.map((title) => title.trim()));
+  taken.add(trimmed);
+  let index = 2;
+  while (taken.has(`${base} (${index})`)) {
+    index += 1;
+  }
+  return `${base} (${index})`;
+}
+
 export async function createWorktree(
   store: WorkspaceOwnerHost,
   input: CreateWorktreeInput,
@@ -293,6 +316,7 @@ export async function forkThread(
       }
     }
 
+    const sourceTitle = store.sessionFromState(sourceRef)?.title;
     let session: Awaited<ReturnType<typeof store.driver.forkSession>>["snapshot"];
     let selectedText: Awaited<ReturnType<typeof store.driver.forkSession>>["selectedText"];
     // A fork keeps the flags its source thread started with, as terminal pi keeps them for the process.
@@ -311,6 +335,29 @@ export async function forkThread(
     }
     store.updateSessionConfig(session.ref, session.config);
     store.recordExtensionFlags(session.ref, extensionFlagValues);
+
+    // Name only a fork that carries message history and an established title. A failure here logs
+    // and leaves the fork and any new worktree intact.
+    const hasHistory = await store.driver
+      .getTranscript(session.ref)
+      .then((items) => items.some((item) => item.kind === "message"))
+      .catch(() => false);
+    if (hasHistory) {
+      const forkTitle = nextForkTitle(
+        sourceTitle ?? session.title,
+        siblingSessionTitles(store, input.sourceWorkspaceId, session.ref.workspaceId),
+      );
+      if (forkTitle) {
+        try {
+          await store.driver.renameSession(session.ref, forkTitle);
+        } catch (error) {
+          console.warn(
+            `[app-store-worktree] could not name forked thread ${session.ref.workspaceId}:${session.ref.sessionId}:`,
+            error,
+          );
+        }
+      }
+    }
 
     // Set selection eagerly so subscription replay events read the new session ID.
     store.setActiveSession(session.ref);
@@ -583,4 +630,27 @@ function shortDisplayTitle(value: string | undefined, limit = 44): string | unde
     return undefined;
   }
   return trimmed.length > limit ? `${trimmed.slice(0, limit - 3).trimEnd()}...` : trimmed;
+}
+
+function siblingSessionTitles(
+  store: WorkspaceOwnerHost,
+  sourceWorkspaceId: string,
+  targetWorkspaceId: string,
+): readonly string[] {
+  const workspaces = store.workspaceState().workspaces;
+  const sourceWorkspace = workspaces.find((workspace) => workspace.id === sourceWorkspaceId);
+  const rootId = sourceWorkspace?.rootWorkspaceId ?? sourceWorkspace?.id ?? sourceWorkspaceId;
+  const titles: string[] = [];
+  for (const workspace of workspaces) {
+    if (
+      workspace.id === rootId ||
+      workspace.rootWorkspaceId === rootId ||
+      workspace.id === targetWorkspaceId
+    ) {
+      for (const session of workspace.sessions) {
+        titles.push(session.title);
+      }
+    }
+  }
+  return titles;
 }

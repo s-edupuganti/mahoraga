@@ -3,6 +3,7 @@ import type {
   ScheduledTaskRecord,
   ScheduledTaskSchedule,
   ScheduledTaskTarget,
+  UpdateScheduledTaskInput,
   WorkspaceRecord,
 } from "../../../contracts/desktop-state";
 import {
@@ -123,16 +124,34 @@ export function saysTheSame(one: TaskForm, other: TaskForm): boolean {
   return whatOf(one) === whatOf(other);
 }
 
-/** Whether a task has exactly what was asked for. */
+/** Send only edits. Another window or the agent can change the task even while Save waits. */
+export function editsOf(
+  { start, form }: OpenTaskForm,
+  task?: ScheduledTaskRecord,
+): UpdateScheduledTaskInput {
+  const { title, instruction, schedule, target } = inputOf(form, task);
+  const rescheduled = whenOf(form) !== whenOf(start);
+  return {
+    ...(title !== start.title.trim() && { title }),
+    ...(instruction !== start.instruction.trim() && { instruction }),
+    ...(whereOf(form) !== whereOf(start) && { target }),
+    ...(rescheduled && { schedule }),
+    ...(rescheduled && task?.status === "completed" && { status: "active" }),
+  };
+}
+
+/** A save can be taken back. Check only what this form asked to save. */
 export function isSavedAs(
-  { title, instruction, schedule, target }: CreateScheduledTaskInput,
+  { title, instruction, schedule, target, status }: UpdateScheduledTaskInput,
   task: ScheduledTaskRecord,
 ): boolean {
   return (
-    task.title === title &&
-    task.instruction === instruction &&
-    scheduledTaskSchedulesEqual(task.schedule, schedule) &&
-    JSON.stringify(targetFields(task.target)) === JSON.stringify(targetFields(target))
+    (title === undefined || task.title === title) &&
+    (instruction === undefined || task.instruction === instruction) &&
+    (schedule === undefined || scheduledTaskSchedulesEqual(task.schedule, schedule)) &&
+    (target === undefined ||
+      JSON.stringify(targetFields(task.target)) === JSON.stringify(targetFields(target))) &&
+    (status === undefined || task.status === status)
   );
 }
 

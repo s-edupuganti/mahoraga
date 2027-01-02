@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import type { ScheduledTaskRecord, WorkspaceRecord } from "../../../contracts/desktop-state";
 import {
   MAX_SCHEDULE_INTERVAL_MS,
@@ -8,9 +9,11 @@ import {
 import { useTranslation } from "../../i18n";
 import { trapDialogFocus } from "../../ui/dialog-focus";
 import { useWaits } from "../../ui/waiting-window";
-import { isKeptOnlyHere, keepForm } from "./kept-task-forms";
+import { isKeptOnlyHere, isStillKept, keepForm } from "./kept-task-forms";
 import {
+  formOfTask,
   isChanged,
+  openTask,
   problemsOf,
   type OpenTaskForm,
   type TaskForm,
@@ -33,7 +36,7 @@ interface ScheduledTaskEditorProps {
   readonly error?: string;
   readonly onClose: () => void;
   readonly onStartOver: (form: TaskForm) => void;
-  readonly onSubmit: (form: TaskForm) => void;
+  readonly onSubmit: (draft: OpenTaskForm) => void;
   readonly onOpenChat?: (target: { workspaceId: string; sessionId: string }) => void;
 }
 
@@ -63,12 +66,13 @@ export function ScheduledTaskEditor({
   const { t, locale } = useTranslation();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const waits = useWaits(submitting, dialogRef);
-  const [form, setForm] = useState(opened.form);
+  const [draft, setDraft] = useState(opened);
+  const { start, form } = draft;
   const [problems, setProblems] = useState<TaskFormProblems>({});
   const taskId = editor.mode === "edit" ? editor.taskId : undefined;
   const [isOnlyHere, setIsOnlyHere] = useState(() => isKeptOnlyHere(taskId));
   const task = tasks.find(({ id }) => id === taskId);
-  const isFromLastTime = isChanged(opened) && isChanged({ start: opened.start, form });
+  const isFromLastTime = isChanged(opened) && isChanged(draft);
   const workspace = workspaces.find(({ id }) => id === form.workspaceId);
   const threads = (workspace?.sessions ?? []).filter((session) => !session.archivedAt);
   const lastRun = task?.runs.at(-1);
@@ -79,21 +83,37 @@ export function ScheduledTaskEditor({
   }, []);
 
   const change = (fields: Partial<TaskForm>) => {
-    const next = { ...form, ...fields };
-    setForm(next);
+    const next = { start, form: { ...form, ...fields } };
+    setDraft(next);
     setProblems((current) =>
       Object.fromEntries(Object.entries(current).filter(([field]) => !(field in fields))),
     );
-    keepForm(taskId, { start: opened.start, form: next });
+    keepForm(taskId, next);
     setIsOnlyHere(isKeptOnlyHere(taskId));
   };
 
   const submit = () => {
-    const found = problemsOf(form, { task, tasks, workspaces, now: Date.now() });
-    setProblems(found);
+    const now = Date.now();
+    // Validate the edits on today's task. A time or thread left untouched can be out of date.
+    const proposed = task ? openTask(formOfTask(task, now), draft) : draft;
+    const found = problemsOf(proposed.form, { task, tasks, workspaces, now });
     const [first] = Object.keys(found);
-    if (first) dialogRef.current?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus();
-    else onSubmit(form);
+    if (!first) {
+      setProblems(found);
+      onSubmit(draft);
+      return;
+    }
+    // The destination may have changed elsewhere. Show it before focusing a newly visible field,
+    // and count a choice to go back to the old destination as an edit.
+    flushSync(() => {
+      if (task && (found.workspaceId || found.sessionId)) {
+        setDraft(proposed);
+        if (isStillKept(taskId, form)) keepForm(taskId, proposed);
+        setIsOnlyHere(isKeptOnlyHere(taskId));
+      }
+      setProblems(found);
+    });
+    dialogRef.current?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
