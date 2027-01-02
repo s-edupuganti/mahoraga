@@ -211,8 +211,10 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
   const resolvedSessionModelId =
     selectedSession?.config?.modelId ??
     (selectedDefaultEnabled ? selectedModelRuntime?.settings.defaultModelId : undefined);
-  const resolvedSessionThinkingLevel =
-    selectedSession?.config?.thinkingLevel ?? selectedModelRuntime?.settings.defaultThinkingLevel;
+  // The driver leaves the level out when a thread's own is off. The default is for new threads.
+  const resolvedSessionThinkingLevel = selectedSession?.config
+    ? (selectedSession.config.thinkingLevel ?? "off")
+    : selectedModelRuntime?.settings.defaultThinkingLevel;
   const selectedSessionModelOnboarding = deriveModelOnboardingState(selectedModelRuntime, {
     provider: resolvedSessionProvider,
     modelId: resolvedSessionModelId,
