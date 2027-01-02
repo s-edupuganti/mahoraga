@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { SessionMessageInput } from "@pi-gui/session-driver";
 import type { TranscriptMessage } from "../../contracts/desktop-state";
+import type { RefreshStateOptions } from "../../electron/application/refresh-state-options";
 import { createConversationOwner } from "../../electron/conversation/app-store-composer";
 
 const sessionRef = { workspaceId: "workspace", sessionId: "session" };
@@ -46,6 +47,8 @@ function thread(
   const sent: SessionMessageInput[] = [];
   const errors: string[] = [];
   const seenBy: string[] = [];
+  /** What the app says above the box. */
+  const above = new Map<string, string>([[key, "Not sent."]]);
   // Another window sent B, and B got no answer either.
   const goOn = () => {
     transcripts.set(key, [...transcripts.get(key)!, message("B"), row("failure:b")]);
@@ -66,7 +69,7 @@ function thread(
       messagesOnTheirWay: new Set(),
       rowsOnTheirWay: new Set(),
       sessionConfigBySession: new Map([[key, { provider: "other", modelId: "one" }]]),
-      sessionErrorsBySession: new Map(),
+      sessionErrorsBySession: above,
       transcriptCache: transcripts,
     },
     driver: {
@@ -99,7 +102,8 @@ function thread(
     recordUserMessageRecency: () => true,
     publishSelectedTranscriptFor: () => undefined,
     schedulePersistUiState: () => undefined,
-    refreshState: async () => {
+    refreshState: async (options: RefreshStateOptions) => {
+      if (options.clearLastError) above.clear();
       on.refreshing?.();
       return {};
     },
@@ -112,6 +116,7 @@ function thread(
     sent,
     errors,
     seenBy,
+    above,
     rows: () =>
       transcripts.get(key)!.flatMap((each) => {
         if (each.kind === "message") return [each.text];
@@ -130,6 +135,15 @@ test("the message of the failure is sent once with its picture, and names that f
   expect(of.sent).toEqual([{ text: "A", attachments: [PICTURE], again: "failure:a" }]);
   expect(of.errors).toEqual([]);
   expect(of.rows()).toEqual(["A"]);
+});
+
+test("sending it again takes away what the app said before, and not what it says since", async () => {
+  const of = thread();
+  await of.press();
+  expect([...of.above]).toEqual([]);
+  const later = thread({ sending: () => later.above.set(key, "Not stopped.") });
+  await later.press();
+  expect([...later.above]).toEqual([[key, "Not stopped."]]);
 });
 
 test("two presses send it once also while the thread is brought back from the archive", async () => {

@@ -163,7 +163,10 @@ interface ComposerStore extends ConversationOwnerHost {
 /** Also for a message that does not come from the thread's own page, such as an agent's. */
 export interface ThreadSubmitOptions extends SubmitOptions {
   readonly allowCommands?: boolean;
-  /** What is in the thread's box is not this message, and stays there also if this is not sent. */
+  /**
+   * What is in the thread's box is not this message, and stays there also if this is not sent. So
+   * does what the app says above the box, until the thread has worked well.
+   */
   readonly leaveBox?: boolean;
 }
 
@@ -474,10 +477,8 @@ async function removeQueuedComposerMessage(
   if (!removed) {
     return store.withSessionError(sessionRef, BEING_SENT);
   }
-  return store.refreshState({
-    clearLastError: true,
-    markSelectedSessionViewed: false,
-  });
+  store.conversationState.sessionErrorsBySession.delete(sessionKey(sessionRef));
+  return store.refreshState({ markSelectedSessionViewed: false });
 }
 
 async function steerQueuedComposerMessage(
@@ -515,10 +516,8 @@ async function steerQueuedComposerMessage(
       appendQueuedUserMessage(store.conversationState.transcriptCache, sessionRef, changed);
       store.publishSelectedTranscriptFor(sessionRef);
     } else store.recordUserMessageRecency(sessionRef);
-    return await store.refreshState({
-      clearLastError: true,
-      markSelectedSessionViewed: false,
-    });
+    store.conversationState.sessionErrorsBySession.delete(sessionKey(sessionRef));
+    return await store.refreshState({ markSelectedSessionViewed: false });
   } catch (error) {
     return store.withSessionError(sessionRef, error);
   }
@@ -789,6 +788,7 @@ async function submitComposerToSession(
         withMessage(waiting, message),
       );
       sent = true;
+      if (!options.leaveBox) store.conversationState.sessionErrorsBySession.delete(key);
       if (message.mode === "steer") {
         appendQueuedUserMessage(store.conversationState.transcriptCache, sessionRef, message);
         store.publishSelectedTranscriptFor(sessionRef);
@@ -799,10 +799,7 @@ async function submitComposerToSession(
         store.schedulePersistUiState();
       }
       if (!options.leaveBox) await saveAttachments(store, key);
-      return await store.refreshState({
-        clearLastError: true,
-        markSelectedSessionViewed: false,
-      });
+      return await store.refreshState({ markSelectedSessionViewed: false });
     }
 
     if (resolvedRuntimeSlashCommand?.source === "extension") {
@@ -819,6 +816,7 @@ async function submitComposerToSession(
       try {
         await sendMessageToSession(store, sessionRef, text, attachments, {
           keepDraft: options.leaveBox,
+          leaveError: options.leaveBox,
           isBoxNewer,
           onItsWay,
         });
@@ -833,10 +831,14 @@ async function submitComposerToSession(
     if (runtimeSlashCommand) {
       await store.refreshSessionCommandsFor(sessionRef);
     }
-    return await store.refreshState({
-      clearLastError: !runtimeCommandOutcome?.blockedMessage,
-      markSelectedSessionViewed: false,
-    });
+    // A message took it away when it was sent. What came up since is not about that one.
+    if (
+      resolvedRuntimeSlashCommand?.source === "extension" &&
+      !runtimeCommandOutcome?.blockedMessage
+    ) {
+      store.conversationState.sessionErrorsBySession.delete(key);
+    }
+    return await store.refreshState({ markSelectedSessionViewed: false });
   } catch (error) {
     if (resolvedRuntimeSlashCommand) {
       store.finishRuntimeCommandExecution(sessionRef);
@@ -1011,7 +1013,7 @@ async function resendWithModel(
       again: failure,
     });
     resent.add(sending);
-    return await store.refreshState({ clearLastError: true, markSelectedSessionViewed: false });
+    return await store.refreshState({ markSelectedSessionViewed: false });
   } catch (error) {
     if (isMessageSent(error)) resent.add(sending);
     // It took the place of this failure, so to write it once more would be wrong advice.
@@ -1067,6 +1069,10 @@ async function cancelCurrentRun(
 
 /* ── Internal helpers ───────────────────────────────────── */
 
+/**
+ * No person sends this, so what the app says above the box stays. Once the thread has worked well,
+ * that goes as after any run.
+ */
 async function deliverBackgroundInstruction(
   store: ComposerStore,
   sessionRef: SessionRef,
@@ -1094,10 +1100,7 @@ async function deliverBackgroundInstruction(
   if (session.status === "running") {
     const message = buildQueuedMessage({ text: instruction, attachments: [], mode: "followUp" });
     await store.driver.changeQueuedMessages(sessionRef, (waiting) => withMessage(waiting, message));
-    await store.refreshState({
-      clearLastError: true,
-      markSelectedSessionViewed: false,
-    });
+    await store.refreshState({ markSelectedSessionViewed: false });
     return undefined;
   }
 
@@ -1108,7 +1111,6 @@ async function deliverBackgroundInstruction(
   );
   store.publishSelectedTranscriptFor(sessionRef);
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
-  store.conversationState.sessionErrorsBySession.delete(key);
   try {
     await sendShown(store, sessionRef, optimisticMessageId, () =>
       whileStarting(store, key, () =>
@@ -1190,6 +1192,8 @@ async function startTurn(
   attachments: readonly ComposerAttachment[],
   options: {
     readonly keepDraft?: boolean | undefined;
+    /** No person sends it, so what they were told above the box stays. */
+    readonly leaveError?: boolean | undefined;
     /** The box has something else by now, so only what goes with the message leaves it. */
     readonly isBoxNewer?: boolean;
     /** It comes from the box, and is kept beside its thread until that has it. */
@@ -1220,7 +1224,7 @@ async function startTurn(
   );
   store.publishSelectedTranscriptFor(sessionRef);
   clearActiveAssistantMessage(store.conversationState.activeAssistantMessageBySession, sessionRef);
-  store.conversationState.sessionErrorsBySession.delete(key);
+  if (!options.leaveError) store.conversationState.sessionErrorsBySession.delete(key);
   try {
     if (!options.keepDraft) {
       // What was typed since, while the thread was still opening, is for the next message.

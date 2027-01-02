@@ -3787,7 +3787,6 @@ export class DesktopAppStore {
             selectedSessionId: shouldFollowSessionMutation
               ? event.sessionRef.sessionId
               : this.state.selectedSessionId,
-            clearLastError: true,
           });
           refreshedFollowedSession = shouldFollowSessionMutation;
         } else {
