@@ -46,6 +46,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Baseline checks (same command as local development)
+        env:
+          NODE_OPTIONS: --max-old-space-size=5120
         run: pnpm check
 
       - name: Verify dev launcher argv/PATH contract
