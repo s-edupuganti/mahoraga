@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { readFile, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   createNamedThread,
@@ -241,6 +241,67 @@ test("writes an oversized terminal paste in chunks instead of dropping it", asyn
     expect(await readFile(payloadPath, "utf8")).toBe(payload);
   } finally {
     await harness.close();
+  }
+});
+
+test("showing a terminal again does not carry out its old output again", async () => {
+  test.setTimeout(90_000);
+  const userDataDir = await makeUserDataDir();
+  const workspacePath = await makeWorkspace("terminal-shown-again");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+  });
+
+  try {
+    const window = await harness.firstWindow();
+    await waitForWorkspaceByPath(window, workspacePath);
+    await createNamedThread(window, "Terminal shown again");
+    // Stands in for the clipboard of this Mac.
+    await window.evaluate(() => {
+      const copied: string[] = [];
+      Object.assign(globalThis, { copiedByTerminal: copied });
+      navigator.clipboard.writeText = async (text) => void copied.push(text);
+    });
+    const copied = () =>
+      window.evaluate(
+        () => (globalThis as unknown as { copiedByTerminal: string[] }).copiedByTerminal,
+      );
+
+    await selectSidePanel(window, "Terminal");
+    const terminal = window.getByTestId("integrated-terminal");
+    await terminal.locator(".xterm").click();
+
+    // Like an editor: it asks the terminal what it is, copies a word, and keeps what it is sent.
+    const program = [
+      'const fs = require("node:fs")',
+      "process.stdin.setRawMode(true)",
+      'process.stdin.on("data", (data) => fs.appendFileSync("received.txt", data))',
+      `process.stdout.write("\\x1b[c\\x1b]52;c;${Buffer.from("old words").toString("base64")}\\x07ASKED_" + "ONCE\\n")`,
+    ].join(";");
+    await window.keyboard.type(`node -e '${program}'`);
+    await window.keyboard.press("Enter");
+    await expect(terminal.locator(".xterm-rows")).toContainText("ASKED_ONCE", { timeout: 15_000 });
+    const received = () =>
+      readFile(join(workspacePath, "received.txt"), "utf8").catch(() => "nothing yet");
+    const answer = "\x1b[?1;2c";
+    await expect.poll(received, { timeout: 15_000 }).toBe(answer);
+    await expect.poll(copied).toEqual(["old words"]);
+
+    await window.keyboard.press(desktopShortcut("J"));
+    await expect(terminal).toHaveCount(0);
+    await window.keyboard.press(desktopShortcut("J"));
+    await expect(terminal.locator(".xterm-rows")).toContainText("ASKED_ONCE", { timeout: 15_000 });
+
+    await terminal.locator(".xterm").click();
+    await window.keyboard.type("typed");
+    await expect.poll(received, { timeout: 15_000 }).toContain("typed");
+    expect(await received()).toBe(`${answer}typed`);
+    expect(await copied()).toEqual(["old words"]);
+  } finally {
+    await harness.close();
+    await rm(userDataDir, { recursive: true, force: true });
+    await rm(dirname(workspacePath), { recursive: true, force: true });
   }
 });
 

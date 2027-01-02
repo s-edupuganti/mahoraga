@@ -234,6 +234,10 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
     terminal.loadAddon(fitAddon);
     terminal.loadAddon(clipboardAddon);
     terminal.loadAddon(webLinksAddon);
+    // The replay is old output. Carried out again, its questions would send answers to the shell as
+    // if they were typed, and its copying (OSC 52, for the addon) would replace the clipboard.
+    let replaying = activeSession.replay.length > 0;
+    terminal.parser.registerOscHandler(52, () => replaying);
     terminal.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") {
         return true;
@@ -281,6 +285,7 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       return true;
     });
     terminal.onData((data) => {
+      if (replaying) return;
       void api.writeTerminal(activeSession.id, data).catch((error: unknown) => {
         setError(error instanceof Error ? error.message : String(error));
       });
@@ -297,8 +302,10 @@ export function TerminalPanel({ workspace, sessionId, onHide }: TerminalPanelPro
       );
     });
     terminal.open(container);
-    if (activeSession.replay) {
-      terminal.write(activeSession.replay);
+    if (replaying) {
+      terminal.write(activeSession.replay, () => {
+        replaying = false;
+      });
     }
     terminal.focus();
     terminalRef.current = terminal;
