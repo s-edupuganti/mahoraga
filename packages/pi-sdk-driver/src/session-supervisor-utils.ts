@@ -544,8 +544,8 @@ interface NestedCall extends NestedToolCallRecord {
 }
 
 /** The calls that a step's tool made, by the ID of the step's row. */
-function nestedCallsOf(message: Record<string, unknown>, rowId: string): readonly NestedCall[] {
-  const { nestedCalls, details, toolCallId } = message;
+export function nestedCallsOf(message: object, rowId: string): readonly NestedCall[] {
+  const { nestedCalls, details, toolCallId } = message as Record<string, unknown>;
   if (!isRecord(nestedCalls) || !Array.isArray(nestedCalls.calls)) return [];
   const outputs = isRecord(details) && isRecord(details.nestedOutputs) ? details.nestedOutputs : {};
   return nestedCalls.calls
