@@ -315,8 +315,8 @@ export class DesktopAppStore {
   private scheduledTaskTimer: NodeJS.Timeout | undefined;
   private scheduledTaskWakeAt: string | undefined;
   private readonly extensionNoticeTimers = new Map<string, NodeJS.Timeout>();
-  /** Whether the thread was unread when it was restored, which later news of it does not change. */
-  private readonly restoredSelectedSessionKeysAwaitingSelection = new Map<string, boolean>();
+  /** A thread that was unread when it was restored. It waits for a person, whatever comes later. */
+  private readonly restoredSelectedSessionKeysAwaitingSelection = new Set<string>();
   private initPromise: Promise<void> | undefined;
   private selectionEpoch = 0;
   private refreshStateDepth = 0;
@@ -2532,11 +2532,13 @@ export class DesktopAppStore {
         console.error("[app-store] reconcileWorktrees failed", error);
       });
       const restoredSessionRef = this.selectedSessionRef();
-      if (restoredSessionRef && persisted.selectedWorkspaceId && persisted.selectedSessionId) {
-        this.restoredSelectedSessionKeysAwaitingSelection.set(
-          sessionKey(restoredSessionRef),
-          this.sessionFromState(restoredSessionRef)?.hasUnseenUpdate ?? false,
-        );
+      if (
+        restoredSessionRef &&
+        persisted.selectedWorkspaceId &&
+        persisted.selectedSessionId &&
+        this.sessionFromState(restoredSessionRef)?.hasUnseenUpdate
+      ) {
+        this.restoredSelectedSessionKeysAwaitingSelection.add(sessionKey(restoredSessionRef));
       }
       this.startSelectedSessionHydration(restoredSessionRef, { markViewed: false });
       this.scheduleOrchestrationSupervision();
@@ -3907,7 +3909,7 @@ export class DesktopAppStore {
         await this.orchestrationOwner.handleOrchestrationThreadToolResult(event);
       }
       // What was unread at the start waits for a person, also when more comes in view.
-      if (!this.restoredSelectedSessionKeysAwaitingSelection.get(key)) {
+      if (!this.restoredSelectedSessionKeysAwaitingSelection.has(key)) {
         this.markSessionViewedIfShown(event.sessionRef);
       }
       this.state = this.syncDerivedSessionState(this.state, event.sessionRef);

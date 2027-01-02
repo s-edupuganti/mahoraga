@@ -4,6 +4,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
 import { buildSync } from "esbuild";
+import type { BrowserWindow } from "electron";
+import type { AppView } from "../../contracts/desktop-state";
 import type { SessionDriverEvent, SessionRef } from "@pi-gui/session-driver";
 import type { DesktopAppStore } from "../../electron/application/app-store";
 import { seedNamedTextSessionFixture } from "../helpers/electron-app";
@@ -59,6 +61,13 @@ async function loadStore(): Promise<typeof DesktopAppStore> {
   return loaded.DesktopAppStore;
 }
 
+const openWindow: Partial<BrowserWindow> = {
+  isDestroyed: () => false,
+  isMinimized: () => false,
+  isVisible: () => true,
+  isFocused: () => false,
+};
+
 /** Starts the app with the thread in view, and waits for the first news of it. */
 async function restore(lastViewed: number) {
   const workspaceId = join(folder, "garden");
@@ -81,10 +90,12 @@ async function restore(lastViewed: number) {
     }),
   );
   const Store = await loadStore();
+  let view: AppView = "threads";
   const started = new Store({
     userDataDir: folder,
     initialWorkspacePaths: [workspaceId],
-    isSessionShown: () => true,
+    isSessionShown: () => view === "threads",
+    getWindow: () => openWindow as BrowserWindow,
   });
   store = started;
   const news = new Promise<SessionDriverEvent>((resolve) => {
@@ -106,7 +117,11 @@ async function restore(lastViewed: number) {
       snapshot: { ...first.snapshot, updatedAt },
     });
   };
-  return { started, thread: { workspaceId, sessionId }, isUnread, tellMore };
+  const goTo = async (next: AppView) => {
+    view = next;
+    await started.setActiveView(next);
+  };
+  return { started, thread: { workspaceId, sessionId }, isUnread, tellMore, goTo };
 }
 
 /** A scheduled task writes in the thread, and a model of this computer answers it. */
@@ -173,3 +188,15 @@ test("what comes in a restored thread after a person marked it as read is seen",
   await tellMore();
   expect(await isUnread()).toBe(false);
 });
+
+for (const wasUnread of [false, true])
+  test(`coming back from Settings ${wasUnread ? "leaves the mark of a restored thread that was not read" : "shows what came meanwhile in a restored thread that was read"}`, async () => {
+    const { isUnread, tellMore, goTo } = await restore(
+      wasUnread ? BEFORE_ITS_ANSWER : AFTER_ITS_ANSWER,
+    );
+    await goTo("settings");
+    await tellMore();
+    expect(await isUnread()).toBe(true);
+    await goTo("threads");
+    expect(await isUnread()).toBe(wasUnread);
+  });
