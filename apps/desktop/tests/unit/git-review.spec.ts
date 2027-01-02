@@ -574,3 +574,57 @@ test("what git says about a problem goes to the log, and a person reads plain wo
   expect(said).toHaveLength(3);
   expect(said.join()).toMatch(/index/);
 });
+
+async function withGitHome<T>(homeDir: string, run: () => Promise<T>): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  const set = (key: string, value: string | undefined) => {
+    if (!saved.has(key)) saved.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("GIT_")) set(key, undefined);
+  }
+  set("GIT_CONFIG_NOSYSTEM", "1");
+  set("HOME", homeDir);
+  set("XDG_CONFIG_HOME", join(homeDir, ".config"));
+  if (process.platform === "win32") set("USERPROFILE", homeDir);
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test("produces the same patch when global and repository Git config always use color", async () => {
+  const plainHome = await mkdtemp(join(tmpdir(), "pi-gui-git-home-plain-"));
+  const colorHome = await mkdtemp(join(tmpdir(), "pi-gui-git-home-color-"));
+  await writeFile(join(plainHome, ".gitconfig"), "", "utf8");
+  await writeFile(
+    join(colorHome, ".gitconfig"),
+    "[color]\n\tui = always\n\tdiff = always\n\tstatus = always\n\tbranch = always\n",
+    "utf8",
+  );
+
+  const { cwd, plain } = await withGitHome(plainHome, async () => {
+    const repo = await repository();
+    await writeFile(join(repo, "file.txt"), "changed\n");
+    const review = await uncommitted(repo);
+    return { cwd: repo, plain: (await fileContent(review, "file.txt")).result.patch };
+  });
+
+  const colored = await withGitHome(colorHome, async () => {
+    await git(cwd, "config", "color.ui", "always");
+    await git(cwd, "config", "color.diff", "always");
+    const review = await uncommitted(cwd);
+    return (await fileContent(review, "file.txt")).result.patch;
+  });
+
+  expect(plain).toContain("-base");
+  expect(plain).toContain("+changed");
+  expect(colored).not.toContain("\u001b");
+  expect(colored).toBe(plain);
+});

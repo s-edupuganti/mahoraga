@@ -1008,7 +1008,17 @@ async function readPatch(
     const right = await materialize("b", path, after);
     const result = await git(
       scratch,
-      ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-prefix", "--", left, right],
+      [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-prefix",
+        "--",
+        left,
+        right,
+      ],
       MAX_PATCH_BYTES,
     );
     const patch = result.stdout.toString("utf8");
