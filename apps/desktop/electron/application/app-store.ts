@@ -3114,8 +3114,15 @@ export class DesktopAppStore {
       await this.driver.getTranscript(sessionRef),
       extensionToolLabels(this.runtimeByWorkspace.get(sessionRef.workspaceId)),
     );
+    // As with transcriptReplaced, a message shown while its thread opens may not be on disk yet.
+    const { transcriptCache, rowsOnTheirWay } = this.sessionState;
+    if (rowsOnTheirWay.size) {
+      for (const row of transcriptCache.get(key) ?? []) {
+        if (rowsOnTheirWay.has(row.id)) transcript.push(row);
+      }
+    }
     this.sessionState.loadedTranscriptKeys.add(key);
-    this.sessionState.transcriptCache.set(key, transcript);
+    transcriptCache.set(key, transcript);
     await this.recordSelectedTranscriptFileStat(sessionRef);
     this.publishSelectedTranscriptFor(sessionRef);
   }
@@ -3215,18 +3222,14 @@ export class DesktopAppStore {
    */
   private async reloadSelectedTranscriptIfChangedOnFocus(workspaceId: string): Promise<void> {
     const selected = this.selectedSessionRef();
-    if (
-      !selected ||
-      selected.workspaceId !== workspaceId ||
-      this.sessionState.runningSinceBySession.has(sessionKey(selected))
-    ) {
-      return;
-    }
-    const previous = this.selectedTranscriptFileStats.get(sessionKey(selected));
+    if (!selected || selected.workspaceId !== workspaceId) return;
+    const key = sessionKey(selected);
+    const { runningSinceBySession } = this.sessionState;
+    if (runningSinceBySession.has(key)) return;
+    const previous = this.selectedTranscriptFileStats.get(key);
     const current = await this.statSelectedTranscriptFile(selected);
-    if (!current) {
-      return;
-    }
+    // The turn can start while the file is checked. Its events own the rows from then on.
+    if (!current || runningSinceBySession.has(key)) return;
     if (previous && previous.mtimeMs === current.mtimeMs && previous.size === current.size) {
       return;
     }
