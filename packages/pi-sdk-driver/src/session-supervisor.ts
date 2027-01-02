@@ -760,7 +760,7 @@ export class SessionSupervisor {
       });
     } catch (error) {
       try {
-        await runtime.dispose();
+        await this.endRuntime(runtime);
       } finally {
         stopSaving(runtime.session.sessionManager);
       }
@@ -1742,7 +1742,7 @@ export class SessionSupervisor {
     } catch (error) {
       // The session that is open goes on, with what began in it meanwhile.
       stopSaving(opened);
-      await runtime.dispose();
+      await this.endRuntime(runtime);
       throw error;
     }
     const previous = this.requireRuntime(record);
@@ -2498,7 +2498,7 @@ export class SessionSupervisor {
    */
   private disposeRecordRuntime(record: ManagedSessionRecord): Promise<void> {
     return (record.ending ??= this.endSession(record)
-      .catch((error: unknown) => this.tellNotDisposed(record, error))
+      .catch((error: unknown) => this.tellNotDisposed(record.ref.sessionId, error))
       .finally(() => {
         record.ending = undefined;
       }));
@@ -2523,20 +2523,25 @@ export class SessionSupervisor {
     record.session = undefined;
     record.sessionCommands = [];
     try {
-      if (runtime) {
-        const disposed = runtime.dispose();
-        if (!(await within(END_LIMIT_MS, disposed))) {
-          disposed.catch((error: unknown) => this.tellNotDisposed(record, error));
-        }
-      } else session?.dispose();
+      if (runtime) await this.endRuntime(runtime);
+      else session?.dispose();
     } finally {
       if (session) stopSaving(session.sessionManager);
       await this.releaseSessionLease(record);
     }
   }
 
-  private tellNotDisposed(record: ManagedSessionRecord, error: unknown): void {
-    console.warn(`[pi-sdk-driver] failed to dispose runtime for ${sessionKey(record.ref)}:`, error);
+  /** An extension that does not end must not hold whoever ends its session. */
+  private async endRuntime(runtime: AgentSessionRuntime): Promise<void> {
+    const { sessionId } = runtime.session;
+    const disposed = runtime.dispose();
+    if (!(await within(END_LIMIT_MS, disposed))) {
+      disposed.catch((error: unknown) => this.tellNotDisposed(sessionId, error));
+    }
+  }
+
+  private tellNotDisposed(sessionId: string, error: unknown): void {
+    console.warn(`[pi-sdk-driver] failed to dispose the runtime of ${sessionId}:`, error);
   }
 
   private getLeaseIdentity(): Promise<LeaseIdentity> {

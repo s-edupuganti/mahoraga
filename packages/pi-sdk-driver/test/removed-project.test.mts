@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
@@ -164,6 +164,35 @@ await test("a thread that is being opened when its project is removed stays clos
   assert.equal(existsSync(lease), false);
   await thread.close();
   assert.deepEqual(await thread.listed(), []);
+});
+
+await test("an extension that does not end keeps no thread whose project was removed while it opened", async (t) => {
+  let opening: ReturnType<typeof pause> | undefined;
+  const ending = pause(t);
+  const thread = await setUp(t, async (pi) => {
+    if (!opening) return;
+    await opening.here();
+    pi.on("session_shutdown", async () => {
+      await ending.here();
+      pi.appendEntry("late", {});
+    });
+  });
+  await thread.send("First");
+  const file = await thread.file();
+  await thread.close();
+  opening = pause(t);
+  const opened = assert.rejects(thread.open(), /not in the catalog/);
+  await opening.arrived;
+  await thread.driver().removeWorkspace(PROJECT);
+  opening.release();
+  await ending.arrived;
+  assert.equal(existsSync(`${file}.lease`), true);
+  const before = readFileSync(file, "utf8");
+  await opened;
+  assert.equal(existsSync(`${file}.lease`), false);
+  ending.release();
+  await setTimeout(200);
+  assert.equal(readFileSync(file, "utf8"), before);
 });
 
 await test("a thread that is being made when its project is removed is not kept open", async (t) => {
