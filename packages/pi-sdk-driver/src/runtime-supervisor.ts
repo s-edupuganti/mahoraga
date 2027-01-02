@@ -548,10 +548,10 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   }
 
   async getGlobalModelSettings(workspace: WorkspaceRef): Promise<ModelSettingsSnapshot> {
-    const context = await this.ensureContext(workspace);
-    return toModelSettingsSnapshot(
-      context.settingsManager.getGlobalSettings() as Record<string, unknown>,
-    );
+    const { settingsManager } = await this.ensureContext(workspace);
+    // Another folder can have changed them since. Each one holds a copy of its own.
+    await settingsManager.reload();
+    return toModelSettingsSnapshot(settingsManager.getGlobalSettings() as Record<string, unknown>);
   }
 
   async getCurrentModelSettings(workspace: WorkspaceRef): Promise<ModelSettingsSnapshot> {
@@ -611,6 +611,8 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
       throw new Error(`Unknown skill: ${filePath}`);
     }
 
+    // The whole list is written, so it starts from what another folder may have saved since.
+    await context.settingsManager.reload();
     this.toggleResource(context, resource, enabled, "skill");
     await context.settingsManager.flush();
     await this.reloadResources(context);
@@ -631,6 +633,8 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
       throw new Error(`Unknown extension: ${filePath}`);
     }
 
+    // The whole list is written, so it starts from what another folder may have saved since.
+    await context.settingsManager.reload();
     this.toggleResource(context, resource, enabled, "extension");
     await context.settingsManager.flush();
     await this.reloadResources(context);
