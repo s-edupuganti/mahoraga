@@ -3124,9 +3124,10 @@ export class DesktopAppStore {
     }
     this.sessionState.loadedTranscriptKeys.add(key);
     transcriptCache.set(key, transcript);
+    // Do not let a send run while the window still has the other branch.
     markSeen();
-    await this.recordSelectedTranscriptFileStat(sessionRef);
     this.publishSelectedTranscriptFor(sessionRef);
+    await this.recordSelectedTranscriptFileStat(sessionRef);
   }
 
   /* ── CLI ↔ GUI reconcile (startup / workspace switch / window focus) ─────── */
