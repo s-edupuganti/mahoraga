@@ -247,3 +247,33 @@ test("focus shows a saved message once while the running event waits in the queu
     await server.close();
   }
 });
+
+test("focus does not replace an answer that arrived during the transcript read", async () => {
+  const server = await useScriptedModel();
+  try {
+    const { started, thread } = await restore(AFTER_ITS_ANSWER);
+    const key = `${thread.workspaceId}:${thread.sessionId}`;
+    const events = started["sessionEventQueues"];
+    await events.get(key);
+    // Make focus read again, then finish an entire turn before that read returns.
+    const stats = started["selectedTranscriptFileStats"];
+    stats.delete(key);
+    const driver = started["driver"];
+    const read = driver.getTranscript.bind(driver);
+    driver.getTranscript = async (ref) => {
+      driver.getTranscript = read;
+      const old = await read(ref);
+      await started.submitComposer(thread, "Water the garden");
+      await events.get(key);
+      return old;
+    };
+    await started["reloadSelectedTranscriptIfChangedOnFocus"](thread.workspaceId);
+    const shown = await started.getSelectedTranscript();
+    expect(shown?.transcript).toContainEqual(
+      expect.objectContaining({ role: "assistant", text: "Watered." }),
+    );
+    expect(stats.has(key)).toBe(false);
+  } finally {
+    await server.close();
+  }
+});
