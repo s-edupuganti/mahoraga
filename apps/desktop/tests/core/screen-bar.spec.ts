@@ -17,6 +17,7 @@ import {
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
+  readIpcInvokeControl,
   seedAgentDir,
   selectSession,
   writeProjectExtension,
@@ -79,25 +80,59 @@ async function ownBar(harness: DesktopHarness, thread: string) {
 
 /**
  * Presses the Stop of this thread in whichever window has it now, as a bar or in full. It asks the
- * windows themselves, as a page that ended stays a page for the test. False while none has it.
+ * windows themselves, as a page that ended stays a page for the test.
  */
 const pressStopOf = ({ electronApp }: DesktopHarness, thread: string) =>
   electronApp.evaluate(async ({ BrowserWindow }, title) => {
-    const press = `(() => {
-      const bar = document.querySelector(".screen-bar");
-      const [name, stop] = bar
-        ? [bar.querySelector(".screen-bar__thread"), bar.querySelector(".screen-bar__stop")]
-        : [document.querySelector(".chat-header__title"), document.querySelector("[data-testid=stop]")];
-      if (!stop || name?.textContent !== ${JSON.stringify(title)}) return false;
-      stop.click();
-      return true;
-    })()`;
-    for (const { webContents } of BrowserWindow.getAllWindows()) {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue;
+      const { webContents } = window;
       if (webContents.isCrashed() || webContents.isLoadingMainFrame()) continue;
-      if (await webContents.executeJavaScript(press).catch(() => false)) return true;
+      // A page can go away after that check. Give its script the same limit as the wait for it.
+      const limit = 500;
+      const press = `(() => {
+        const bar = document.querySelector(".screen-bar");
+        const [name, stop] = bar
+          ? [bar.querySelector(".screen-bar__thread"), bar.querySelector(".screen-bar__stop")]
+          : [document.querySelector(".chat-header__title"), document.querySelector("[data-testid=stop]")];
+        if (!stop || name?.textContent !== ${JSON.stringify(title)}) return false;
+        if (Date.now() >= ${Date.now() + limit}) return false;
+        stop.click();
+        return true;
+      })()`;
+      let timer: NodeJS.Timeout | undefined;
+      const expired = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), limit);
+      });
+      try {
+        if (await Promise.race([webContents.executeJavaScript(press), expired])) return true;
+      } catch {
+        // A closed page can also reject.
+      } finally {
+        clearTimeout(timer);
+      }
     }
     return false;
   }, thread);
+
+/** The page can disappear after pressing Stop but before reporting the press. */
+async function stopAfterCrash(harness: DesktopHarness, thread: string) {
+  const channels = [desktopIpc.stopScreenBar, desktopIpc.cancelCurrentRun];
+  for (const channel of channels) {
+    await installIpcInvokeControl(harness, channel, { mode: "passthrough" });
+  }
+  await expect
+    .poll(
+      async () => {
+        for (const channel of channels) {
+          if ((await readIpcInvokeControl(harness, channel)).invokeCount) return true;
+        }
+        return pressStopOf(harness, thread);
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(true);
+}
 
 const statusOf = async (page: Page, thread: string) =>
   (await getDesktopState(page)).workspaces
@@ -791,9 +826,7 @@ test("a full window whose page ends after a good start gives way to a Stop, thou
     await (
       await electronApp.browserWindow(full)
     ).evaluate((window: BrowserWindow) => window.webContents.forcefullyCrashRenderer());
-    await expect
-      .poll(() => pressStopOf(app.harness, "Hidden thread"), { timeout: 20_000 })
-      .toBe(true);
+    await stopAfterCrash(app.harness, "Hidden thread");
     await expect.poll(() => statusOf(app.page, "Hidden thread")).toBe("idle");
     expect(await statusOf(app.page, "Screen thread")).toBe("idle");
   } finally {
@@ -818,9 +851,7 @@ test("a window that is a bar and whose page ends gives way to a Stop, though not
       ({ BrowserWindow }, id) => BrowserWindow.fromId(id)!.webContents.forcefullyCrashRenderer(),
       firstId,
     );
-    await expect
-      .poll(() => pressStopOf(app.harness, "Acting thread"), { timeout: 20_000 })
-      .toBe(true);
+    await stopAfterCrash(app.harness, "Acting thread");
     await expect.poll(() => statusOf(page, "Acting thread")).toBe("idle");
     await expect.poll(() => ownBars(app.harness).length).toBe(0);
   } finally {
