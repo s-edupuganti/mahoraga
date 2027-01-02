@@ -310,6 +310,60 @@ for (const way of ["queued", "sent as a correction"] as const)
     assert.deepEqual(thread.left(), aside("A", "B"));
   });
 
+for (const [when, way] of [
+  ["was just asked for", "queue"],
+  ["was just asked for", "send"],
+  ["is being kept", "send"],
+  ["is being saved", "send"],
+] as const)
+  await test(`a Stop while a message ${when} (${way}) holds it back, and not the next one`, async (t) => {
+    const [ending, busy] = [pause(t), pause(t)];
+    let holds = false;
+    const thread = await working(t, (pi) => {
+      pi.on("turn_end", () => (holds ? ending.here() : undefined));
+    });
+    holds = true;
+    thread.answer.release();
+    await ending.arrived;
+    const { agent } = thread.session();
+    const given: string[] = [];
+    for (const mode of ["steer", "followUp"] as const) {
+      const give = agent[mode].bind(agent);
+      agent[mode] = (message) => {
+        given.push(mode);
+        give(message);
+      };
+    }
+    if (when === "is being saved") thread.whenSaved(busy.here);
+    const sent =
+      way === "queue"
+        ? thread.queue("B", { id: "b" })
+        : thread.driver().sendUserMessage(thread.ref, {
+            text: "B",
+            deliverAs: "steer",
+            ...(when === "is being kept" ? { onKept: () => busy.here() } : {}),
+          });
+    if (when !== "was just asked for") await busy.arrived;
+    const stopped = thread.stop();
+    if (when !== "was just asked for") {
+      // What the Stop does to the queue is over before the message gets there.
+      await rest();
+      busy.release();
+    }
+    await sent;
+    assert.deepEqual(thread.left(), aside("B"));
+    assert.deepEqual(given, []);
+    const later = thread.queue("C", { id: "c" });
+    ending.release();
+    await Promise.all([later, stopped, thread.second]);
+    await until(() => thread.asked.length === 3);
+    await thread.idle();
+    await rest();
+    assert.equal(thread.asked.length, 3);
+    assert.deepEqual(thread.asked.at(-1), ["First", "Second", "C"]);
+    assert.deepEqual(thread.left(), aside("B"));
+  });
+
 await test("a correction that an extension still looks at when a Stop comes waits, and does not go out", async (t) => {
   const looking = pause(t);
   const thread = await working(t, (pi) => {

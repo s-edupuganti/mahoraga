@@ -256,6 +256,8 @@ type SendInput = SessionMessageInput & {
   readonly revivesArchived?: boolean;
   /** As it is kept until the thread has it. */
   readonly kept?: SessionQueuedMessage | undefined;
+  /** The Stops before it was asked for (see ManagedSessionRecord). */
+  readonly stops: number;
 };
 
 interface ManagedSessionRecord {
@@ -1205,6 +1207,7 @@ export class SessionSupervisor {
   }
 
   async sendUserMessage(sessionRef: SessionRef, input: SessionMessageInput): Promise<void> {
+    const stops = this.stopsOf(sessionRef);
     const record = await this.ensureRecord(sessionRef);
     // Counted until the send marks the session busy, so an idle-only archive cannot
     // slip in while it waits for reloads to settle.
@@ -1222,7 +1225,7 @@ export class SessionSupervisor {
         await this.settleBeforeSend(record, input.text);
       }
       record.queuedStartFailed = false;
-      sending = this.sendReadyMessage(record, { ...input, kept, revivesArchived: true });
+      sending = this.sendReadyMessage(record, { ...input, kept, stops, revivesArchived: true });
     } finally {
       record.sendsSettling -= 1;
     }
@@ -1468,9 +1471,10 @@ export class SessionSupervisor {
         // Added to pi's queue as it is, in a queue step so it can't interleave with a change.
         const entry = queuedMessageFromInput(input, record.updatedAt);
         let queued = false;
-        await this.queueStep(record, async (current, isStopped) => {
+        await this.queueStep(record, async (current) => {
           if (!current.isStreaming) throw finished();
-          if (isStopped()) this.stoppedMessages.add(entry);
+          const isStopped = record.stops !== input.stops;
+          if (isStopped) this.stoppedMessages.add(entry);
           this.setWaiting(record, [...record.queuedMessages, entry]);
           try {
             await this.giveToPi(current, entry);
@@ -1478,6 +1482,8 @@ export class SessionSupervisor {
             this.forgetMessage(record, entry);
             throw error;
           }
+          // What the Stop itself does to the queue can be over by now.
+          if (isStopped) this.setStoppedAside(record);
           queued = true;
         });
         // The step is skipped when the session closed while it waited.
@@ -1819,9 +1825,10 @@ export class SessionSupervisor {
     messageId: string,
     held: boolean,
   ): Promise<SessionQueuedMessage | undefined> {
+    const stops = this.stopsOf(sessionRef);
     const record = await this.ensureRecord(sessionRef);
     let found: SessionQueuedMessage | undefined;
-    await this.changeQueue(record, (waiting) =>
+    await this.changeQueue(record, stops, (waiting) =>
       waiting.map((message) => {
         if (message.id !== messageId) return message;
         const { held: _held, ...free } = message;
@@ -1838,9 +1845,10 @@ export class SessionSupervisor {
     sessionRef: SessionRef,
     change: (waiting: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
   ): Promise<void> {
+    const stops = this.stopsOf(sessionRef);
     const record = await this.ensureRecord(sessionRef);
     this.requireSession(record);
-    await this.changeQueue(record, (waiting) => {
+    await this.changeQueue(record, stops, (waiting) => {
       const next = change(waiting);
       // A newly queued message is a send, so it brings the thread back from the archive as a
       // direct send does. This undoes an agent archive that landed while the app was still
@@ -1868,9 +1876,10 @@ export class SessionSupervisor {
    */
   private changeQueue(
     record: ManagedSessionRecord,
+    stops: number,
     change: (waiting: readonly SessionQueuedMessage[]) => readonly SessionQueuedMessage[],
   ): Promise<void> {
-    return this.queueStep(record, async (session, isStopped) => {
+    return this.queueStep(record, async (session) => {
       const leaving = record.queuedMessages.filter((message) =>
         isLeaving(record, session, message),
       );
@@ -1885,28 +1894,30 @@ export class SessionSupervisor {
           `${command.text.trim().split(/\s/, 1)[0]} is a command of an extension and cannot wait.`,
         );
       }
-      if (isStopped()) for (const message of next) this.stoppedMessages.add(message);
+      // It was asked for before a Stop, so what it adds waited then, as everything else did.
+      if (record.stops !== stops) for (const message of next) this.stoppedMessages.add(message);
       this.setWaiting(record, [...leaving, ...next]);
       await this.fillPiQueue(record, session);
     });
   }
 
-  /**
-   * Runs `step` after every earlier queue step (see changeQueue). `isStopped` tells whether a Stop
-   * came since it was asked for: what it adds waited at that Stop then, as everything else did.
-   */
+  /** Asked as a request comes, before anything is awaited, so that no Stop after it is missed. */
+  private stopsOf(sessionRef: SessionRef): number {
+    return this.records.get(sessionKey(sessionRef))?.stops ?? 0;
+  }
+
+  /** Runs `step` after every earlier queue step (see changeQueue). */
   private queueStep(
     record: ManagedSessionRecord,
-    step: (session: AgentSession, isStopped: () => boolean) => Promise<void>,
+    step: (session: AgentSession) => Promise<void>,
   ): Promise<void> {
-    const { stops } = record;
     record.queueStepsPending += 1;
     const run = record.piQueueSync
       .catch(() => undefined)
       .then(async () => {
         const session = record.session;
         if (!session || record.closed) return;
-        await step(session, () => record.stops !== stops);
+        await step(session);
       })
       .finally(() => {
         record.queueStepsPending -= 1;
@@ -2027,6 +2038,7 @@ export class SessionSupervisor {
           // busy before its first await, so nothing else starts a turn in between.
           session.clearQueue();
           sent = this.sendReadyMessage(record, {
+            stops: record.stops,
             text: first.text,
             ...(first.attachments ? { attachments: first.attachments } : {}),
           });
