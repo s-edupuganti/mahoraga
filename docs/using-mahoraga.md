@@ -88,7 +88,7 @@ If you once gave Freefall an AI company of its own in Freefall's settings, Freef
 
 - **Send more.** Press <kbd>Enter</kbd>, and your message waits above the message box until the agent is done. **Send now** gives it to the agent after its current step. **Edit** and **Delete** change it or take it back.
 - **Stop.** Press the square button, or <kbd>⌘</kbd> <kbd>.</kbd>, also while you type a message.
-- **Messages left over.** If Mahoraga closes while messages wait, they are there again when you open the thread, marked **Not sent, because Mahoraga closed before.** They wait until you press **Send** or **Delete**. If Mahoraga does not know whether one was sent, it says so: check the thread before you send it again. Until none is left, the sidebar shows a small letter beside the thread's title.
+- **Messages left over.** Messages that still wait when you press Stop, or when Mahoraga closes, stay in the list, marked **Not sent, because the agent was stopped or Mahoraga closed. Send it or delete it.** They wait until you press **Send** or **Delete**. If Mahoraga does not know whether one was sent, it says so: check the thread before you send it again. Until none is left, the sidebar shows a small letter beside the thread's title.
 
 ## Reading a thread
 
