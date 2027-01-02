@@ -297,7 +297,7 @@ interface ManagedSessionRecord {
   /** Starting one failed, or was stopped; what waits is for the person's next send or change. */
   queuedStartFailed: boolean;
   closed: boolean;
-  /** Until the session that was closed last has ended and its lease was given back. */
+  /** While its session ends, until the lease was given back. */
   ending: Promise<void> | undefined;
   listeners: Set<SessionEventListener>;
   eventQueue: Promise<void>;
@@ -644,7 +644,7 @@ export class SessionSupervisor {
       record.unsubscribeAgent?.();
       record.unsubscribeAgent = undefined;
       record.listeners.clear();
-      await this.disposeRecordRuntimeSafely(record);
+      await this.disposeRecordRuntime(record);
       this.records.delete(key);
     }
 
@@ -712,7 +712,7 @@ export class SessionSupervisor {
         record.unsubscribeAgent?.();
         record.unsubscribeAgent = undefined;
         record.listeners.clear();
-        await this.disposeRecordRuntimeSafely(record);
+        await this.disposeRecordRuntime(record);
         this.records.delete(key);
       }
     });
@@ -2029,19 +2029,7 @@ export class SessionSupervisor {
     this.clearExtensionUiState(record);
     this.cancelPendingHostUiRequests(record);
 
-    const { session } = record;
-    if (session) {
-      const end = async () => {
-        await this.endRun(session);
-        record.unsubscribeAgent?.();
-        record.unsubscribeAgent = undefined;
-        // Guard dispose so a failure still lets us persist and emit sessionClosed
-        // below — otherwise the UI never learns the session closed.
-        await this.disposeRecordRuntimeSafely(record);
-      };
-      record.ending = end();
-      await record.ending;
-    }
+    await this.disposeRecordRuntime(record);
 
     // Whoever listens stops with that, so what came before has to be told first.
     await record.eventQueue;
@@ -2245,15 +2233,30 @@ export class SessionSupervisor {
   }
 
   /**
+   * Ends the session of a record, once: whoever comes while it ends waits for that. Never rejects,
+   * so one that fails to end keeps nobody from ending the others, or from telling that it is closed.
+   */
+  private disposeRecordRuntime(record: ManagedSessionRecord): Promise<void> {
+    return (record.ending ??= this.endSession(record)
+      .catch((error: unknown) => this.tellNotDisposed(record, error))
+      .finally(() => {
+        record.ending = undefined;
+      }));
+  }
+
+  /**
    * Another writer can have the file once the lease is given back. So that comes last: what a run and
    * the extensions save as they end is kept if it comes in time, and nothing is saved after it.
    */
-  private async disposeRecordRuntime(record: ManagedSessionRecord): Promise<void> {
+  private async endSession(record: ManagedSessionRecord): Promise<void> {
     const { runtime, session } = record;
     if (session) {
       markClosed(session.sessionManager);
       await this.endRun(session);
     }
+    // Whoever still listens has heard how the run ended.
+    record.unsubscribeAgent?.();
+    record.unsubscribeAgent = undefined;
     // Before the last try for the thread itself: what is still not in its file then waits.
     this.keepOrTell(record);
     record.runtime = undefined;
@@ -2269,19 +2272,6 @@ export class SessionSupervisor {
     } finally {
       if (session) stopSaving(session.sessionManager);
       await this.releaseSessionLease(record);
-    }
-  }
-
-  /**
-   * Dispose without letting a failure abort the caller. Used by bulk teardown
-   * loops (workspace removal/sync) and closeSession, where one runtime failing
-   * to dispose must not skip disposing the rest or skip the sessionClosed emit.
-   */
-  private async disposeRecordRuntimeSafely(record: ManagedSessionRecord): Promise<void> {
-    try {
-      await this.disposeRecordRuntime(record);
-    } catch (error) {
-      this.tellNotDisposed(record, error);
     }
   }
 
@@ -2544,7 +2534,7 @@ export class SessionSupervisor {
     try {
       await this.bindSessionRuntime(record);
     } catch (error) {
-      await this.disposeRecordRuntimeSafely(record);
+      await this.disposeRecordRuntime(record);
       throw error;
     }
   }

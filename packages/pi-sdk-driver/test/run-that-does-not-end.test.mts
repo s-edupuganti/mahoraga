@@ -179,8 +179,8 @@ await test("an extension that does not end holds nobody, and its late failure is
   assert.equal(told(), true);
 });
 
-/** A thread that is done, with an extension that saves something before and after `ending`. */
-async function slowToEnd(t: TestContext) {
+/** A thread with an extension that saves something before and after `ending`. Its run is over, or held. */
+async function slowToEnd(t: TestContext, { isDone = true } = {}) {
   const ending = pause(t);
   const over = pause(t);
   const thread = await stuck(t, {
@@ -194,9 +194,22 @@ async function slowToEnd(t: TestContext) {
       }
     },
   });
-  thread.held.release();
-  await thread.second;
-  return { ...thread, ending, over };
+  if (isDone) {
+    thread.held.release();
+    await thread.second;
+  }
+  /** That it was given back for good: the late entry does not come behind another writer's. */
+  const isGivenBack = async () => {
+    assert.equal(existsSync(thread.lease), false);
+    const next = SessionManager.open(thread.file);
+    const last = next.appendMessage({ role: "user", content: "From elsewhere", timestamp: 1 });
+    const before = thread.read();
+    ending.release();
+    await over.here();
+    assert.equal(thread.read(), before);
+    assert.equal(SessionManager.open(thread.file).getLeafId(), last);
+  };
+  return { ...thread, ending, over, isGivenBack };
 }
 
 await test("what an extension saves as it ends is kept in time, and is not added to another writer's late", async (t) => {
@@ -205,15 +218,31 @@ await test("what an extension saves as it ends is kept in time, and is not added
   await thread.ending.arrived;
   assert.equal(existsSync(thread.lease), true);
   assert.equal(await isOver(removed), true);
-  assert.equal(existsSync(thread.lease), false);
   assert.match(thread.read(), /"in-time"/);
-  const next = SessionManager.open(thread.file);
-  const last = next.appendMessage({ role: "user", content: "From elsewhere", timestamp: 1 });
-  const before = thread.read();
-  thread.ending.release();
-  await thread.over.here();
-  assert.equal(thread.read(), before);
-  assert.equal(SessionManager.open(thread.file).getLeafId(), last);
+  await thread.isGivenBack();
+});
+
+await test("a folder that is removed while its thread is being closed waits for that end", async (t) => {
+  const thread = await slowToEnd(t);
+  const closed = thread.close();
+  await thread.ending.arrived;
+  const removed = thread.driver().removeWorkspace("sent-workspace");
+  await setTimeout(200);
+  assert.equal(existsSync(thread.lease), true);
+  assert.equal(await isOver(removed), true);
+  await thread.isGivenBack();
+  await closed;
+});
+
+await test("a thread that is closed twice while its run does not end is ended once", async (t) => {
+  const thread = await slowToEnd(t, { isDone: false });
+  const first = thread.close();
+  await setTimeout(500);
+  const second = thread.close();
+  assert.equal(await isOver(second), true);
+  await thread.isGivenBack();
+  assert.deepEqual(thread.ends, ["told"]);
+  await first;
 });
 
 await test("a thread that is opened again while it still ends is held, and goes on", async (t) => {
@@ -229,6 +258,10 @@ await test("a thread that is opened again while it still ends is held, and goes 
   thread.ending.release();
   await thread.over.here();
   assert.equal(thread.read(), before);
+  // And it can be closed again.
+  await thread.close();
+  assert.deepEqual(thread.ends, ["told", "told"]);
+  assert.equal(existsSync(thread.lease), false);
 });
 
 await test("a session that fails to end gives its thread back", async (t) => {
