@@ -45,6 +45,7 @@ import { renderBuiltinToolPanel } from "../features/workbench/builtin-tools";
 import { useWorkbenchWidth } from "../features/workbench/use-workbench-width";
 import type { WorkspaceFileLine } from "../features/conversation/workspace-file-line";
 import { buildModelOptions } from "../features/conversation/composer-commands";
+import { withReturnedText } from "../../contracts/composer-commands";
 import { getDesktopShortcutLabel } from "../../contracts/ipc";
 import { CommandPaletteSurface } from "../features/command-palette/command-palette-surface";
 import {
@@ -803,7 +804,9 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
     void updateSnapshot(setSnapshot, () => api.setActiveView("threads")).catch((error: unknown) => {
       console.error("[renderer] setActiveView failed", error);
     });
-    slashMenu.fillComposerFromSlash(command);
+    // Before what is in the box, as Pi only knows a skill at the start of a message.
+    setComposerDraft((draft) => withReturnedText(command, draft));
+    focusComposer();
   };
 
   const handleSelectSession = (target: { workspaceId: string; sessionId: string }) => {
