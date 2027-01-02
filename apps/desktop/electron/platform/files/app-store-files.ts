@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { open, readdir, readFile } from "node:fs/promises";
+import { open, opendir, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -27,11 +27,25 @@ export async function listWorkspaceFiles(
   workspacePath: string,
   options: ListWorkspaceFilesOptions = {},
 ): Promise<string[]> {
+  await ensureDirectoryReadable(workspacePath);
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
   const tracked = (await hasNoGit(workspacePath))
     ? undefined
     : await listGitCheckoutFiles(workspacePath, maxFiles);
   return tracked ?? walkWorkspaceFiles(workspacePath, maxFiles);
+}
+
+async function ensureDirectoryReadable(workspacePath: string): Promise<void> {
+  let dir;
+  try {
+    dir = await opendir(workspacePath);
+  } catch (error) {
+    if (!isNotFound(error)) {
+      console.error("[main] listWorkspaceFiles failed", workspacePath, error);
+    }
+    throw error;
+  }
+  await dir.close();
 }
 
 export async function readWorkspaceFile(
@@ -164,7 +178,7 @@ async function walkDirectory(
   files: string[],
   maxFiles: number,
 ): Promise<void> {
-  if (relativeDir !== "" && files.length >= maxFiles) {
+  if (files.length >= maxFiles) {
     return;
   }
 

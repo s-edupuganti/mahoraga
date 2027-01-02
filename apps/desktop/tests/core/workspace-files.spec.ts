@@ -136,7 +136,7 @@ test("Files explorer drops the previous workspace tree after a folder switch", a
   }
 });
 
-async function denyReaddirInMain(
+async function denyDirReadInMain(
   harness: Awaited<ReturnType<typeof launchDesktop>>,
   deniedPath: string,
 ): Promise<{
@@ -146,20 +146,24 @@ async function denyReaddirInMain(
   await harness.electronApp.evaluate(({}, targetPath) => {
     const fs = process.getBuiltinModule("node:fs/promises") as typeof import("node:fs/promises");
     const mod = process.getBuiltinModule("node:module") as typeof import("node:module");
-    const original = fs.readdir;
+    const originalOpendir = fs.opendir;
+    const originalReaddir = fs.readdir;
     const state = globalThis as {
-      __originalReaddir?: typeof original;
+      __originalOpendir?: typeof originalOpendir;
+      __originalReaddir?: typeof originalReaddir;
       __deniedFolderReads?: number;
     };
-    state.__originalReaddir = original;
+    state.__originalOpendir = originalOpendir;
+    state.__originalReaddir = originalReaddir;
     state.__deniedFolderReads = 0;
-    fs.readdir = ((...args: Parameters<typeof original>) => {
-      if (args[0] === targetPath) {
-        state.__deniedFolderReads = (state.__deniedFolderReads ?? 0) + 1;
-        return Promise.reject(Object.assign(new Error("Cannot list folder"), { code: "EACCES" }));
-      }
-      return original(...args);
-    }) as typeof original;
+    const deny = () => {
+      state.__deniedFolderReads = (state.__deniedFolderReads ?? 0) + 1;
+      return Promise.reject(Object.assign(new Error("Cannot list folder"), { code: "EACCES" }));
+    };
+    fs.opendir = ((...args: Parameters<typeof originalOpendir>) =>
+      args[0] === targetPath ? deny() : originalOpendir(...args)) as typeof originalOpendir;
+    fs.readdir = ((...args: Parameters<typeof originalReaddir>) =>
+      args[0] === targetPath ? deny() : originalReaddir(...args)) as typeof originalReaddir;
     mod.syncBuiltinESMExports();
   }, deniedPath);
 
@@ -180,10 +184,22 @@ async function denyReaddirInMain(
             "node:fs/promises",
           ) as typeof import("node:fs/promises");
           const mod = process.getBuiltinModule("node:module") as typeof import("node:module");
-          const state = globalThis as { __originalReaddir?: typeof fs.readdir };
+          const state = globalThis as {
+            __originalOpendir?: typeof fs.opendir;
+            __originalReaddir?: typeof fs.readdir;
+          };
+          let changed = false;
+          if (state.__originalOpendir) {
+            fs.opendir = state.__originalOpendir;
+            delete state.__originalOpendir;
+            changed = true;
+          }
           if (state.__originalReaddir) {
             fs.readdir = state.__originalReaddir;
             delete state.__originalReaddir;
+            changed = true;
+          }
+          if (changed) {
             mod.syncBuiltinESMExports();
           }
         })
@@ -204,7 +220,7 @@ for (const problem of ["moved", "denied"] as const) {
       testMode: "background",
     });
     let moved = false;
-    let denied: Awaited<ReturnType<typeof denyReaddirInMain>> | null = null;
+    let denied: Awaited<ReturnType<typeof denyDirReadInMain>> | null = null;
     try {
       const window = await harness.firstWindow();
       await createNamedThread(window, "Files");
@@ -220,7 +236,7 @@ for (const problem of ["moved", "denied"] as const) {
         await rename(workspacePath, `${workspacePath}-moved`);
         moved = true;
       } else {
-        denied = await denyReaddirInMain(harness, workspacePath);
+        denied = await denyDirReadInMain(harness, workspacePath);
       }
 
       await explorer.getByLabel("Refresh").click();
@@ -277,7 +293,7 @@ test("Files shows an empty state for an empty folder and keeps readable siblings
     initialWorkspaces: [workspacePath],
     testMode: "background",
   });
-  let denied: Awaited<ReturnType<typeof denyReaddirInMain>> | null = null;
+  let denied: Awaited<ReturnType<typeof denyDirReadInMain>> | null = null;
   try {
     const window = await harness.firstWindow();
     await createNamedThread(window, "Empty and partial");
@@ -306,7 +322,7 @@ test("Files shows an empty state for an empty folder and keeps readable siblings
     await writeFile(join(workspacePath, "good", "child.txt"), "ok", "utf8");
     await writeFile(join(workspacePath, "blocked", "secret.txt"), "nope", "utf8");
 
-    denied = await denyReaddirInMain(harness, join(workspacePath, "blocked"));
+    denied = await denyDirReadInMain(harness, join(workspacePath, "blocked"));
 
     await explorer.getByLabel("Refresh").click();
     await expect(explorer.locator('[data-file-path="visible.txt"]')).toBeVisible();
