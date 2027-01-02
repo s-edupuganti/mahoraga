@@ -1,7 +1,10 @@
 import { readdir, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { readJsonWithBackup, writeFileAtomicQueued } from "./atomic-file-write";
 import type { ComposerAttachment } from "../../contracts/desktop-state";
+
+/** The system allows 255, and a file that is being written or kept beside has a longer name. */
+const LONGEST_NAME = 203;
 
 export class AttachmentStore {
   private readonly rootDir: string;
@@ -39,7 +42,7 @@ export class AttachmentStore {
   async listKeys(): Promise<string[]> {
     let entries: string[];
     try {
-      entries = await readdir(this.rootDir);
+      entries = await readdir(this.rootDir, { recursive: true });
     } catch (error) {
       if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT")
         return [];
@@ -48,7 +51,7 @@ export class AttachmentStore {
 
     const keys = new Set<string>();
     for (const name of entries) {
-      const encodedKey = /^(.*)\.json(?:\.bak)?$/.exec(name)?.[1];
+      const encodedKey = /^(.*)\.json(?:\.bak)?$/.exec(name.replaceAll(sep, ""))?.[1];
       if (encodedKey === undefined) {
         continue;
       }
@@ -92,8 +95,10 @@ export class AttachmentStore {
     }
   }
 
+  /** A key has the path of its folder in it. One too long for a name goes on in folders. */
   private filePath(sessionKey: string): string {
-    return join(this.rootDir, `${encodeURIComponent(sessionKey)}.json`);
+    const parts = encodeURIComponent(sessionKey).match(new RegExp(`.{1,${LONGEST_NAME}}`, "g"));
+    return `${join(this.rootDir, ...(parts ?? []))}.json`;
   }
 }
 
