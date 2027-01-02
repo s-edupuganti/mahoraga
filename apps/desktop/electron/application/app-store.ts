@@ -4496,10 +4496,15 @@ export class DesktopAppStore {
     attachments: readonly ComposerAttachment[],
   ): Promise<void> {
     const before = this.sessionState.queuedComposerEditsBySession.get(key)?.restoreAttachments;
+    // Nothing else has these yet, as with the text.
+    const leaving = [...this.sessionState.messagesOnTheirWay]
+      .filter(({ sessionRef, forget }) => !forget && sessionKey(sessionRef) === key)
+      .flatMap((message) => message.attachments)
+      .filter(({ id }) => !attachments.some((each) => each.id === id));
     try {
       await this.attachmentStore.write(
         key,
-        cloneComposerAttachments([...attachments, ...(before ?? [])]),
+        cloneComposerAttachments([...leaving, ...attachments, ...(before ?? [])]),
       );
       this.unsavedAttachments.delete(key);
     } catch (error) {
