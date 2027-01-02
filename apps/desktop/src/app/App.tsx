@@ -56,6 +56,7 @@ import {
   sessionThreadKey,
   type ThreadListEntry,
 } from "../features/threads/thread-groups";
+import { EmptyThreadCanvas } from "../features/threads/empty-thread-canvas";
 import { Sidebar } from "../features/threads/sidebar";
 import { ThreadSwitcher } from "../features/threads/thread-switcher";
 import {
@@ -954,6 +955,7 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
           threadGrouping={snapshot.threadGrouping}
           collapsedWorkspaceIds={snapshot.collapsedWorkspaceIds}
           linkedWorktreeByWorkspaceId={linkedWorktreeByWorkspaceId}
+          isWorkspaceWithoutGit={(workspaceId) => isWithoutGit(snapshot, workspaceId)}
           wsMenu={wsMenu}
           threadMenu={threadMenu}
           api={api}
@@ -1270,39 +1272,18 @@ export default function App({ isBackFromCrash }: { readonly isBackFromCrash: boo
                 />
               ) : null}
             </>
-          ) : selectedWorkspace ? (
-            <section className="canvas canvas--empty">
-              <div className="empty-panel">
-                <div className="session-header__eyebrow">Workspace</div>
-                <h1>{selectedWorkspace.name}</h1>
-                <p>Create a thread for this folder, then jump between sessions from the sidebar.</p>
-                <div className="empty-panel__actions">
-                  <button
-                    className="button button--primary"
-                    type="button"
-                    onClick={() =>
-                      newThread.openSurface(
-                        selectedWorkspace?.rootWorkspaceId ?? selectedWorkspace?.id,
-                        { onlyThere: true },
-                      )
-                    }
-                  >
-                    New thread
-                  </button>
-                </div>
-              </div>
-            </section>
           ) : (
-            <section className="canvas canvas--empty">
-              <div className="empty-panel">
-                <div className="session-header__eyebrow">Workspace</div>
-                <h1>Open a folder to start</h1>
-                <p>
-                  Add project folders, group sessions under them, and jump between threads from the
-                  sidebar.
-                </p>
-              </div>
-            </section>
+            <EmptyThreadCanvas
+              selectedWorkspace={selectedWorkspace}
+              onNewThread={(workspaceId) => newThread.openSurface(workspaceId, { onlyThere: true })}
+              onOpenFolder={() => {
+                void updateSnapshot(setSnapshot, () => api.pickWorkspace()).catch(
+                  (error: unknown) => {
+                    console.error("[renderer] pickWorkspace failed", error);
+                  },
+                );
+              }}
+            />
           )}
         </>
         {snapshot.activeView === "threads" ? null : (

@@ -28,6 +28,7 @@ export function ForkModal({
 }: ForkModalProps) {
   const { t } = useTranslation();
   const [environment, setEnvironment] = useState<NewThreadEnvironment>("local");
+  const effectiveEnvironment: NewThreadEnvironment = canUseWorktree ? environment : "local";
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const waits = useWaits(submitting, dialogRef);
 
@@ -69,11 +70,11 @@ export function ForkModal({
       >
         <div className="tree-modal__header">
           <div>
-            <div className="tree-modal__eyebrow">Fork conversation</div>
-            <h2 className="tree-modal__title">Start a new thread</h2>
+            <div className="tree-modal__eyebrow">{t("forkWindow.eyebrow")}</div>
+            <h2 className="tree-modal__title">{t("forkWindow.title")}</h2>
           </div>
           <button
-            aria-label="Close fork modal"
+            aria-label={t("forkWindow.close")}
             className="tree-modal__close"
             type="button"
             onClick={onClose}
@@ -89,11 +90,7 @@ export function ForkModal({
         ) : null}
 
         <div className="tree-modal__summary-step">
-          <div className="tree-modal__summary-copy">
-            Forks the conversation up to and including this response into a new sidebar thread with
-            an empty composer, so you can continue it in a different direction. The original thread
-            stays untouched.
-          </div>
+          <div className="tree-modal__summary-copy">{t("forkWindow.copy")}</div>
 
           {messagePreview ? (
             <div className="fork-modal__preview" data-testid="fork-modal-preview">
@@ -101,45 +98,45 @@ export function ForkModal({
             </div>
           ) : null}
 
-          <div
-            className="new-thread__environment-group"
-            role="radiogroup"
-            aria-label="Fork environment"
-          >
-            <button
-              aria-pressed={environment === "local"}
-              className={`new-thread__environment ${environment === "local" ? "new-thread__environment--active" : ""}`}
-              data-testid="fork-environment-local"
-              type="button"
-              onClick={() => setEnvironment("local")}
+          {canUseWorktree ? (
+            <div
+              className="new-thread__environment-group"
+              role="radiogroup"
+              aria-label={t("forkWindow.environmentLabel")}
             >
-              <span>Same worktree</span>
-            </button>
-            <button
-              aria-pressed={environment === "worktree"}
-              className={`new-thread__environment ${environment === "worktree" ? "new-thread__environment--active" : ""}`}
-              data-testid="fork-environment-worktree"
-              disabled={!canUseWorktree}
-              title={canUseWorktree ? undefined : "This workspace can't create worktrees."}
-              type="button"
-              onClick={() => setEnvironment("worktree")}
-            >
-              <span>New worktree</span>
-            </button>
-          </div>
+              <button
+                aria-pressed={effectiveEnvironment === "local"}
+                className={`new-thread__environment ${effectiveEnvironment === "local" ? "new-thread__environment--active" : ""}`}
+                data-testid="fork-environment-local"
+                type="button"
+                onClick={() => setEnvironment("local")}
+              >
+                <span>{t("forkWindow.sameFolder")}</span>
+              </button>
+              <button
+                aria-pressed={effectiveEnvironment === "worktree"}
+                className={`new-thread__environment ${effectiveEnvironment === "worktree" ? "new-thread__environment--active" : ""}`}
+                data-testid="fork-environment-worktree"
+                type="button"
+                onClick={() => setEnvironment("worktree")}
+              >
+                <span>{t("forkWindow.newWorktree")}</span>
+              </button>
+            </div>
+          ) : null}
 
           <div className="tree-modal__footer">
             <div className="tree-modal__hint">
               <span role="status">{hasBegun ? t("forkWindow.begun") : null}</span>
               {hasBegun
                 ? null
-                : environment === "worktree"
-                  ? "A fresh worktree is created and the forked thread opens there."
-                  : "The forked thread opens in the same folder as the original."}
+                : effectiveEnvironment === "worktree"
+                  ? t("forkWindow.hintWorktree")
+                  : t("forkWindow.hintLocal")}
             </div>
             <div className="tree-modal__actions">
               <button className="button button--secondary" type="button" onClick={onClose}>
-                Cancel
+                {t("settings.common.cancel")}
               </button>
               <button
                 className="button button--primary"
@@ -147,9 +144,9 @@ export function ForkModal({
                 data-testid="fork-modal-confirm"
                 disabled={submitting}
                 type="button"
-                onClick={() => onSubmit(environment)}
+                onClick={() => onSubmit(effectiveEnvironment)}
               >
-                {submitting ? "Forking…" : "Fork thread"}
+                {submitting ? t("forkWindow.forking") : t("forkWindow.confirm")}
               </button>
             </div>
           </div>

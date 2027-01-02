@@ -92,6 +92,7 @@ interface SidebarProps {
   readonly threadGrouping: ThreadGrouping;
   readonly collapsedWorkspaceIds: readonly string[];
   readonly linkedWorktreeByWorkspaceId: ReadonlyMap<string, WorktreeRecord>;
+  readonly isWorkspaceWithoutGit: (workspaceId: string) => boolean;
   readonly wsMenu: WorkspaceMenuState;
   readonly threadMenu: ThreadMenuState;
   readonly api: PiDesktopApi;
@@ -152,6 +153,7 @@ export function Sidebar(props: SidebarProps) {
     threadGrouping,
     collapsedWorkspaceIds,
     linkedWorktreeByWorkspaceId,
+    isWorkspaceWithoutGit,
     wsMenu,
     threadMenu,
     api,
@@ -574,8 +576,8 @@ export function Sidebar(props: SidebarProps) {
 
         {visibleWorkspaces.length === 0 ? (
           <div className="empty-state" data-testid="empty-state">
-            <h2>No folders yet</h2>
-            <p>Open a project folder to start building a workspace and session list.</p>
+            <h2>{t("sidebar.noFoldersTitle")}</h2>
+            <p>{t("sidebar.noFoldersBody")}</p>
             <button
               className="button button--primary"
               type="button"
@@ -587,7 +589,7 @@ export function Sidebar(props: SidebarProps) {
                 );
               }}
             >
-              Open first folder
+              {t("sidebar.openFirstFolder")}
             </button>
           </div>
         ) : (
@@ -629,6 +631,7 @@ export function Sidebar(props: SidebarProps) {
                       selectedWorkspace={selectedWorkspace}
                       selectedSession={selectedSession}
                       linkedWorktreeByWorkspaceId={linkedWorktreeByWorkspaceId}
+                      withoutGit={isWorkspaceWithoutGit(group.workspace.id)}
                       wsMenu={wsMenu}
                       api={api}
                       threadMenu={threadMenu}
@@ -665,6 +668,7 @@ export function Sidebar(props: SidebarProps) {
                       selectedWorkspace={selectedWorkspace}
                       selectedSession={selectedSession}
                       linkedWorktreeByWorkspaceId={linkedWorktreeByWorkspaceId}
+                      withoutGit={isWorkspaceWithoutGit(group.workspace.id)}
                       wsMenu={wsMenu}
                       api={api}
                       threadMenu={threadMenu}
@@ -743,6 +747,7 @@ export function Sidebar(props: SidebarProps) {
                       canDrag={false}
                       selectedWorkspace={selectedWorkspace}
                       linkedWorktreeByWorkspaceId={linkedWorktreeByWorkspaceId}
+                      withoutGit={isWorkspaceWithoutGit(activeFolder.id)}
                       wsMenu={wsMenu}
                       api={api}
                     />
@@ -770,6 +775,7 @@ interface WorkspaceFolderProps {
   readonly selectedWorkspace: WorkspaceRecord | undefined;
   readonly selectedSession?: SessionRecord;
   readonly linkedWorktreeByWorkspaceId: ReadonlyMap<string, WorktreeRecord>;
+  readonly withoutGit: boolean;
   readonly wsMenu: WorkspaceMenuState;
   readonly api: PiDesktopApi;
   readonly threadMenu?: ThreadMenuState;
@@ -829,6 +835,7 @@ function WorkspaceFolderContent(
     selectedWorkspace,
     selectedSession,
     linkedWorktreeByWorkspaceId,
+    withoutGit,
     wsMenu,
     api,
     threadMenu,
@@ -946,7 +953,7 @@ function WorkspaceFolderContent(
                   >
                     Remove worktree
                   </button>
-                ) : (
+                ) : !withoutGit ? (
                   <button
                     className="workspace-menu__item"
                     type="button"
@@ -958,7 +965,7 @@ function WorkspaceFolderContent(
                   >
                     Create permanent worktree
                   </button>
-                )}
+                ) : null}
                 <button
                   className="workspace-menu__item"
                   type="button"

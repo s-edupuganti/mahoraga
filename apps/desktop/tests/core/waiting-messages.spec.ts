@@ -122,7 +122,7 @@ test("a waiting message is not sent while it is changed, and then once, with the
     await thread.edit("Third");
     // One at a time, and the one in the box is steered from there.
     await expect(thread.window().getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
-    await expect(thread.button("Third", "Steer")).toHaveCount(0);
+    await expect(thread.button("Third", "Send now")).toHaveCount(0);
     await thread.box().fill("Third, changed");
     thread.answer();
     await thread.settle(3);

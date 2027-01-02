@@ -1457,7 +1457,7 @@ test("the agent's question stays under the history window, which only shows an e
   await expectNotCounting();
   expect(await waitsBegun()).toBe(before);
 
-  await history.getByRole("button", { name: "Close tree modal" }).click();
+  await history.getByRole("button", { name: "Close thread history" }).click();
   await window.keyboard.press("Escape");
   await expect(history).toHaveCount(0);
   await expectNoAnswer("Allow this?");
