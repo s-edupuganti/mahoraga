@@ -96,6 +96,7 @@ import {
 } from "../conversation/app-store-session-state";
 import { StreamingUiPublisher } from "../conversation/streaming-ui-publisher";
 import type { RefreshStateOptions } from "./refresh-state-options";
+import { SharedRuntimeRefresh, type SharedRuntimeChange } from "./shared-runtime-refresh";
 import {
   readPersistedUiState,
   type LegacyPersistedUiState,
@@ -195,7 +196,6 @@ function branchEnd(rows: readonly TranscriptMessage[]) {
   return rows;
 }
 
-type SharedRuntimeChange = "providers" | "resources" | "full";
 type StateListener = (state: DesktopAppState) => void;
 type SelectedTranscriptListener = (payload: SelectedTranscriptRecord | null) => void;
 type SessionEventListener = (
@@ -308,7 +308,7 @@ export class DesktopAppStore {
   /** Threads whose box holds other attachments than the disk, because saving them failed. */
   private readonly unsavedAttachments = new Set<string>();
   private readonly runtimeByWorkspace = new Map<string, RuntimeSnapshot>();
-  private latestSharedRefresh?: symbol;
+  private readonly sharedRefresh: SharedRuntimeRefresh;
   private readonly extensionCommandCompatibilityByWorkspace = new Map<
     string,
     Map<string, ExtensionCommandCompatibilityRecord>
@@ -375,6 +375,10 @@ export class DesktopAppStore {
     };
 
     this.driver = new PiSdkDriver(driverOptions);
+    this.sharedRefresh = new SharedRuntimeRefresh(
+      this.runtimeByWorkspace,
+      this.driver.runtimeSupervisor,
+    );
     this.worktreeRoot = join(options.userDataDir, "worktrees");
     this.isAppWorktreePath = appWorktreeRootMatcher(this.worktreeRoot);
     this.worktreeManager = new GitWorktreeManager({
@@ -1868,7 +1872,7 @@ export class DesktopAppStore {
       const snapshot = await this.driver.runtimeSupervisor.login(ws, providerId, callbacks);
       this.runtimeByWorkspace.set(workspaceId, snapshot);
       await this.autoEnableModelsForConnectedProvider(targetWorkspaceId, providerId, snapshot);
-      await this.refreshOtherWorkspaces(workspaceId, "providers");
+      await this.sharedRefresh.refreshOthers(workspaceId, "providers");
       await this.refreshSessionCommandsForWorkspace(workspaceId);
       return this.refreshState({ clearLastError: true });
     });
@@ -2169,7 +2173,7 @@ export class DesktopAppStore {
     return this.withErrorHandling(async () => {
       const snapshot = await this.driver.runtimeSupervisor.refreshRuntime(ws);
       this.runtimeByWorkspace.set(workspaceId, snapshot);
-      await this.refreshOtherWorkspaces(workspaceId, "full");
+      await this.sharedRefresh.refreshOthers(workspaceId, "full");
       const reloaded = await this.reloadOpenSessions(
         this.state.workspaces.map((workspace) => workspace.id),
       );
@@ -2328,7 +2332,7 @@ export class DesktopAppStore {
       await this.recordSettingsSelfWrite();
       this.runtimeByWorkspace.set(workspaceId, snapshot);
       if (options?.refreshPeers) {
-        await this.refreshOtherWorkspaces(workspaceId, options.refreshPeers);
+        await this.sharedRefresh.refreshOthers(workspaceId, options.refreshPeers);
       }
       const sharedResources =
         options?.refreshPeers === "resources" || options?.refreshPeers === "full";
@@ -2351,44 +2355,6 @@ export class DesktopAppStore {
             "Some open threads could not reload; they pick up the change when reopened.",
           );
     });
-  }
-
-  /** Account changes need only a fresh catalog. User skills and extensions also change the
-   * resources of open folders, but must not reapply defaults from the terminal. */
-  private async refreshOtherWorkspaces(
-    updatedWorkspaceId: string,
-    change: SharedRuntimeChange,
-  ): Promise<void> {
-    // Every shared update covers every open folder. An earlier read may finish in either order.
-    const refresh = Symbol();
-    this.latestSharedRefresh = refresh;
-    const supervisor = this.driver.runtimeSupervisor;
-    await Promise.all(
-      this.state.workspaces.map(async ({ id }) => {
-        if (id === updatedWorkspaceId) return;
-        const ws = this.workspaceRefFromState(id);
-        if (!ws) return;
-        const previous = this.runtimeByWorkspace.get(id);
-        if (!previous) return;
-        try {
-          const runtime =
-            change === "providers"
-              ? await supervisor.getRuntimeSnapshot(ws)
-              : change === "resources"
-                ? await supervisor.refreshResources(ws)
-                : await supervisor.refreshRuntime(ws);
-          // A newer update or folder removal during the read wins.
-          if (
-            this.latestSharedRefresh === refresh &&
-            this.runtimeByWorkspace.get(id) === previous
-          ) {
-            this.runtimeByWorkspace.set(id, runtime);
-          }
-        } catch (error) {
-          console.warn("[pi-gui] Could not refresh another folder after a shared change", error);
-        }
-      }),
-    );
   }
 
   private async refreshSessionCommandsForAllWorkspaces(): Promise<void> {
