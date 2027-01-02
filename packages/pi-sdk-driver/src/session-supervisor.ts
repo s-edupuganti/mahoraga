@@ -294,8 +294,8 @@ interface ManagedSessionRecord {
   runAwaitingSettle: boolean;
   /** The user stopped the run in runAwaitingSettle; only its agent_settled clears this. */
   stopBeforeSettle: boolean;
-  /** Steps that a Stop ended before they began, until the message that is saved says how. */
-  endedUnstarted: Set<string>;
+  /** Steps that a Stop ended before they began, and how, until the message that is saved says it. */
+  endedUnstarted: Map<string, unknown>;
   /** What waits. A message leaves this list when pi starts it, and only then (see setWaiting). */
   queuedMessages: readonly SessionQueuedMessage[];
   /** On their way to the model, and the thread may not have them yet. */
@@ -2449,7 +2449,7 @@ export class SessionSupervisor {
       stoppedReplyId: undefined,
       runAwaitingSettle: false,
       stopBeforeSettle: false,
-      endedUnstarted: new Set(),
+      endedUnstarted: new Map(),
       queuedMessages: [],
       leavingMessages: [],
       keptMessages: { leaving: [], waiting: [] },
@@ -3647,7 +3647,7 @@ export class SessionSupervisor {
           event.parentToolCallId === undefined &&
           record.session?.agent.signal?.aborted
         ) {
-          record.endedUnstarted.add(event.toolCallId);
+          record.endedUnstarted.set(event.toolCallId, event.result);
           return [sessionUpdatedEvent(record)];
         }
         return stepFinished(record, event.toolCallId, event.isError, event.result);
@@ -3720,7 +3720,13 @@ export class SessionSupervisor {
                 ),
               }
             : outcome;
-        return [sessionUpdatedEvent(record)];
+        // Pi sends no more messages of a reply after one that cannot be saved.
+        const untold = [...record.endedUnstarted];
+        record.endedUnstarted.clear();
+        return [
+          ...untold.flatMap(([callId, result]) => stepFinished(record, callId, true, result)),
+          sessionUpdatedEvent(record),
+        ];
       }
       case "agent_settled": {
         const outcome = record.cancellationRequested

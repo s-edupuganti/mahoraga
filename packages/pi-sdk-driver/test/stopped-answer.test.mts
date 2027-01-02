@@ -521,3 +521,31 @@ await test("what a saved step and reply say of a Stop", () => {
   // A thread from Pi 1.4 is not said to have failed for a reason that nobody knows.
   assert.deepEqual(rows({ isError: true }, "error"), ["screen_do error", LINE]);
 });
+
+test("a stopped step is told once, also when the result before it cannot be saved", async (t) => {
+  begun = new Set();
+  const thread = await setUp(
+    t,
+    [{ tool: "wrong", and: "quick" }, { text: "Another answer" }],
+    async (pi) => {
+      await asksFirst(pi);
+      // Pi sends the results in order, and ends the run at one that is no JSON.
+      pi.on("message_end", ({ message }) =>
+        message.role === "toolResult" && message.toolName === "wrong"
+          ? { message: { ...message, details: { bytes: 10n } } }
+          : undefined,
+      );
+    },
+  );
+  const sent = thread.send("Begin");
+  await stepBegan("question")();
+  await thread.stop();
+  await sent;
+  // Whatever is told of the stopped run is told before this.
+  await thread.send("Go on");
+  await has("runCompleted")(thread);
+  assert.deepEqual(
+    thread.events.flatMap((event) => (event.type === "toolFinished" ? [event.callId] : [])),
+    ["step-1", "step-1-1"],
+  );
+});
