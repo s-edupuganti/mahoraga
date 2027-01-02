@@ -205,6 +205,7 @@
   color: var(--muted-strong);
   font-size: 12px;
   font-weight: 650;
+  white-space: nowrap;
 }
 
 .file-workbench__mode--active {
@@ -219,7 +220,7 @@
 
 .file-workbench--split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, min(260px, 42%));
   min-height: 0;
   overflow: hidden;
 }
@@ -234,7 +235,7 @@
 
 .file-editor__tab-strip {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
   min-height: 36px;
   padding: 4px 8px 0;
@@ -244,8 +245,10 @@
 .file-editor__worktree-chip {
   display: inline-flex;
   align-items: center;
+  align-self: center;
   gap: 4px;
   max-width: 140px;
+  margin-bottom: 4px;
   padding: 2px 8px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -315,11 +318,23 @@
   background: var(--surface);
 }
 
+.file-editor__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
 .file-editor__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
 }
 
 .file-editor__breadcrumb {
@@ -327,8 +342,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--border);
+  flex: 1 1 80px;
+  min-width: 0;
   color: var(--muted-soft);
   font-size: 11px;
 }
@@ -1998,10 +2013,16 @@
 
 .view-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3) var(--space-4);
   margin-bottom: var(--space-5);
+}
+
+.view-header > :first-child {
+  min-width: 0;
+  flex: 1 1 240px;
 }
 
 .view-header__title {
@@ -2022,8 +2043,15 @@
 
 .view-header__actions {
   display: flex;
+  flex-wrap: wrap;
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   gap: var(--space-2);
+}
+
+.view-header__actions .button {
+  white-space: nowrap;
 }
 
 /* Codex-style settings page: a centred column of titled sections over grouped cards. */
